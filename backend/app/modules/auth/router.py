@@ -1,0 +1,244 @@
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.deps import get_current_session_id, get_current_user, require_full_access
+from app.core.rate_limit import login_attempt_limiter
+from app.core.security_middleware import (
+    ip_blocker,
+    validate_password_strength,
+    validate_pin_strength,
+)
+from app.db.session import get_db
+from app.modules.auth.identifiers import login_rate_key, resolve_identifier_type
+from app.modules.auth.models import User
+from app.modules.auth.schemas import (
+    LoginRequest,
+    OAuthLoginRequest,
+    PhoneOtpRequest,
+    PhoneOtpRequestResponse,
+    PhoneOtpVerifyRequest,
+    PinSetRequest,
+    PinVerifyRequest,
+    PinVerifyResponse,
+    RefreshRequest,
+    RegisterRequest,
+    SessionOut,
+    TokenResponse,
+    UserOut,
+)
+from app.modules.auth.service import (
+    authenticate_oauth_user,
+    authenticate_user,
+    list_user_sessions,
+    refresh_user_session,
+    register_user,
+    request_phone_link_otp,
+    revoke_all_sessions,
+    revoke_session,
+    set_user_pin,
+    to_user_out,
+    verify_phone_link_otp,
+    verify_user_pin,
+)
+
+router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+
+@router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
+async def register(
+    payload: RegisterRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> TokenResponse:
+    ip = request.client.host if request.client else None
+
+    # Cap account creation per IP: blocks mass fake-account registration.
+    signup_key = f"signup:ip:{ip or 'unknown'}"
+    if not await otp_request_limiter.allow(
+        signup_key, get_settings().SIGNUP_MAX_PER_IP, get_settings().SIGNUP_WINDOW_SECONDS
+    ):
+        retry = await otp_request_limiter.retry_after(
+            signup_key, get_settings().SIGNUP_WINDOW_SECONDS
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many accounts created from this network. Please try again later.",
+            headers={"Retry-After": str(retry)},
+        )
+
+    # Validate password strength
+    is_valid, errors = validate_password_strength(payload.password)
+    if not is_valid:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"message": "Password does not meet security requirements", "errors": errors},
+        )
+
+    return await register_user(db, payload, ip_address=ip)
+
+
+@router.post("/login", response_model=TokenResponse)
+async def login(
+    payload: LoginRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> TokenResponse:
+    ip = request.client.host if request.client else None
+    identifier = payload.phone_or_email.strip()
+    identifier_type = resolve_identifier_type(identifier, payload.identifier_type)
+    rate_key = login_rate_key(identifier, identifier_type, payload.country_code)
+
+    # Per-identifier lockout survives IP rotation.
+    if await login_attempt_limiter.is_locked(rate_key):
+        retry_after = await login_attempt_limiter.retry_after(rate_key)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    # Check if IP is blocked
+    if ip and ip_blocker.is_blocked(ip):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed attempts. Please try again later.",
+        )
+
+    try:
+        result = await authenticate_user(db, payload, ip_address=ip)
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+            await login_attempt_limiter.record_failure(rate_key)
+            if ip:
+                ip_blocker.record_failed_attempt(ip)
+        raise
+
+    await login_attempt_limiter.clear(rate_key)
+    if ip:
+        ip_blocker.record_success(ip)
+    return result
+
+
+@router.post(
+    "/phone/request-otp",
+    response_model=PhoneOtpRequestResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def request_phone_otp(
+    payload: PhoneOtpRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PhoneOtpRequestResponse:
+    return await request_phone_link_otp(db, current_user, payload)
+
+
+@router.post("/phone/verify-otp", response_model=TokenResponse)
+async def verify_phone_otp(
+    payload: PhoneOtpVerifyRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session_id: str = Depends(get_current_session_id),
+    db: AsyncSession = Depends(get_db),
+) -> TokenResponse:
+    ip = request.client.host if request.client else None
+    return await verify_phone_link_otp(
+        db,
+        current_user,
+        payload,
+        session_id,
+        ip_address=ip,
+    )
+
+
+@router.post("/oauth/login", response_model=TokenResponse)
+async def oauth_login(
+    payload: OAuthLoginRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> TokenResponse:
+    """
+    OAuth login for Google and Apple Sign-In.
+    Mobile app sends the ID token from Google/Apple SDK.
+    Backend verifies the token and creates/logs in the user.
+    """
+    ip = request.client.host if request.client else None
+    return await authenticate_oauth_user(db, payload, ip_address=ip)
+
+
+@router.post("/refresh", response_model=TokenResponse)
+async def refresh(
+    payload: RefreshRequest,
+    db: AsyncSession = Depends(get_db),
+) -> TokenResponse:
+    return await refresh_user_session(db, payload.refresh_token)
+
+
+@router.get("/me", response_model=UserOut)
+async def get_me(current_user: User = Depends(get_current_user)) -> UserOut:
+    return to_user_out(current_user)
+
+
+@router.get("/sessions", response_model=list[SessionOut])
+async def get_sessions(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[SessionOut]:
+    sessions = await list_user_sessions(db, current_user.id)
+    return [SessionOut.model_validate(s) for s in sessions]
+
+
+@router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def logout_session(
+    session_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    await revoke_session(db, current_user.id, session_id)
+
+
+@router.post("/logout-all", status_code=status.HTTP_200_OK)
+async def logout_all(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, int]:
+    revoked_count = await revoke_all_sessions(db, current_user.id)
+    return {"revoked_sessions": revoked_count}
+
+
+@router.post("/pin", status_code=status.HTTP_204_NO_CONTENT)
+async def set_pin(
+    payload: PinSetRequest,
+    current_user: User = Depends(require_full_access),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    errors = validate_pin_strength(payload.pin)
+    if errors:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={"message": "PIN is too easy to guess", "errors": errors},
+        )
+    await set_user_pin(db, current_user, payload.current_password, payload.pin)
+
+
+@router.post("/pin/verify", response_model=PinVerifyResponse)
+async def verify_pin(
+    payload: PinVerifyRequest,
+    current_user: User = Depends(require_full_access),
+) -> PinVerifyResponse:
+    key = f"pin:{current_user.id}"
+
+    if await login_attempt_limiter.is_locked(key):
+        retry_after = await login_attempt_limiter.retry_after(key)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many incorrect PIN attempts. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    verified = verify_user_pin(current_user, payload.pin)
+    if verified:
+        await login_attempt_limiter.clear(key)
+    else:
+        await login_attempt_limiter.record_failure(key)
+
+    return PinVerifyResponse(verified=verified)

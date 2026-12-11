@@ -1,0 +1,714 @@
+from datetime import datetime, timedelta
+import secrets
+import uuid
+from typing import Any
+
+from fastapi import HTTPException, status
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token as google_id_token
+import jwt
+from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.config import get_settings
+from app.core.rate_limit import otp_request_limiter
+from app.core.security import (
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    hash_secret,
+    verify_secret,
+)
+from app.core.sms import SmsDeliveryError, send_sms
+from app.core.time import utc_now
+from app.modules.auth.identifiers import resolve_identifier_type
+from app.modules.auth.models import User, UserSession
+from app.modules.auth.schemas import (
+    LoginRequest,
+    OAuthLoginRequest,
+    PhoneOtpRequest,
+    PhoneOtpRequestResponse,
+    PhoneOtpVerifyRequest,
+    RegisterRequest,
+    TokenResponse,
+    UserOut,
+    normalize_phone,
+)
+from app.modules.businesses.models import Business
+
+# A fixed hash used to equalize timing when an identifier does not exist.
+_DUMMY_PASSWORD_HASH = hash_secret("tradefair-timing-equalizer-not-a-real-password")
+
+
+def to_user_out(user: User) -> UserOut:
+    return UserOut(
+        id=user.id,
+        phone=user.phone,
+        email=user.email,
+        full_name=user.full_name,
+        access_tier="full" if user.phone and user.phone.startswith("+234") else "limited",
+        is_active=user.is_active,
+        is_phone_verified=user.is_phone_verified,
+        is_email_verified=user.is_email_verified,
+        has_pin=user.pin_hash is not None,
+        avatar_url=user.avatar_url,
+        google_id=user.google_id,
+        apple_id=user.apple_id,
+        created_at=user.created_at,
+    )
+
+
+async def _issue_session_tokens(
+    db: AsyncSession,
+    user: User,
+    device_name: str | None,
+    ip_address: str | None,
+) -> TokenResponse:
+    settings = get_settings()
+    jti = str(uuid.uuid4())
+    now = utc_now()
+    session = UserSession(
+        user_id=user.id,
+        refresh_jti=jti,
+        device_name=device_name,
+        ip_address=ip_address,
+        expires_at=now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
+        last_used_at=now,
+    )
+    db.add(session)
+    await db.flush()
+
+    scope = "full" if user.phone and user.is_phone_verified else "link_phone_only"
+    access_token = create_access_token(
+        subject=user.id,
+        session_id=session.id,
+        extra_claims={"scope": scope},
+    )
+    refresh_token = create_refresh_token(subject=user.id, session_id=session.id, jti=jti)
+    await db.commit()
+    await db.refresh(user)
+
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=refresh_token,
+        session_id=session.id,
+        access_scope=scope,
+        user=to_user_out(user),
+    )
+
+
+async def register_user(
+    db: AsyncSession,
+    payload: RegisterRequest,
+    ip_address: str | None = None,
+) -> TokenResponse:
+    existing = await db.scalar(
+        select(User).where(
+            or_(User.phone == payload.phone, User.email == payload.email)
+        )
+    )
+    if existing is not None:
+        if existing.phone == payload.phone:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account with this phone number already exists.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists.",
+        )
+
+    user = User(
+        phone=payload.phone,
+        email=payload.email,
+        full_name=payload.full_name.strip(),
+        password_hash=hash_secret(payload.password),
+    )
+    db.add(user)
+    await db.flush()
+    return await _issue_session_tokens(db, user, payload.device_name, ip_address)
+
+
+async def _find_user_by_business_name(
+    db: AsyncSession,
+    business_name: str,
+    password: str,
+) -> User | None:
+    """Resolve a business name to its owner, using the password as the tiebreaker.
+
+    Business names are not unique and matching is case-sensitive: the name
+    must match exactly what the user saved. When two owners share a name, the
+    password decides which account is signing in. All failures are reported
+    as generic invalid credentials so the endpoint cannot be used to
+    enumerate names.
+    """
+    candidates = (
+        await db.scalars(
+            select(User)
+            .join(Business, Business.owner_id == User.id)
+            .where(Business.name == business_name)
+            .distinct()
+            .limit(10)
+        )
+    ).all()
+
+    if not candidates:
+        return None
+
+    matches = [
+        candidate
+        for candidate in candidates
+        if candidate.password_hash is not None
+        and verify_secret(password, candidate.password_hash)
+    ]
+    if len(matches) > 1 or (not matches and len(candidates) == 10):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid credentials.",
+        )
+    return matches[0] if matches else None
+
+
+async def authenticate_user(
+    db: AsyncSession,
+    payload: LoginRequest,
+    ip_address: str | None = None,
+) -> TokenResponse:
+    identifier = payload.phone_or_email.strip()
+    identifier_type = resolve_identifier_type(identifier, payload.identifier_type)
+    user: User | None = None
+    password_verified = False
+
+    if identifier_type == "business_name":
+        user = await _find_user_by_business_name(db, identifier, payload.password)
+        password_verified = user is not None
+    elif identifier_type == "email":
+        user = await db.scalar(select(User).where(User.email == identifier.lower()))
+    else:
+        try:
+            normalized = normalize_phone(identifier, payload.country_code)
+        except ValueError:
+            normalized = identifier
+        user = await db.scalar(select(User).where(User.phone == normalized))
+
+    if user is None:
+        # Burn the same hashing work as a real account to blunt timing probes.
+        verify_secret(payload.password, _DUMMY_PASSWORD_HASH)
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid credentials.",
+        )
+
+    if not password_verified:
+        if user.password_hash is None:
+            verify_secret(payload.password, _DUMMY_PASSWORD_HASH)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid credentials.",
+            )
+        if not verify_secret(payload.password, user.password_hash):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid credentials.",
+            )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account has been deactivated.",
+        )
+
+    # Phone-less accounts sign in with a restricted token and finish linking.
+    return await _issue_session_tokens(db, user, payload.device_name, ip_address)
+
+
+def _clear_phone_otp(user: User) -> None:
+    user.pending_phone = None
+    user.phone_otp_hash = None
+    user.phone_otp_expires_at = None
+    user.phone_otp_attempts = 0
+
+
+def _as_utc(value: datetime | None) -> datetime | None:
+    from datetime import timezone
+
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
+async def request_phone_link_otp(
+    db: AsyncSession,
+    user: User,
+    payload: PhoneOtpRequest,
+) -> PhoneOtpRequestResponse:
+    settings = get_settings()
+
+    # Accounts verifying their own signup phone are allowed; accounts that
+    # already hold a verified number may not add or change it here.
+    if user.phone and user.is_phone_verified:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Your account already has a phone number.",
+        )
+
+    now = utc_now()
+    sent_at = _as_utc(user.phone_otp_sent_at)
+    if sent_at is not None:
+        elapsed = (now - sent_at).total_seconds()
+        if elapsed < settings.OTP_RESEND_SECONDS:
+            wait = int(settings.OTP_RESEND_SECONDS - elapsed) + 1
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Please wait {wait} seconds before requesting another code.",
+                headers={"Retry-After": str(wait)},
+            )
+
+    user_key = f"otp:user:{user.id}"
+    if not await otp_request_limiter.allow(
+        user_key,
+        settings.OTP_REQUESTS_PER_WINDOW,
+        settings.OTP_REQUEST_WINDOW_SECONDS,
+    ):
+        retry = await otp_request_limiter.retry_after(
+            user_key, settings.OTP_REQUEST_WINDOW_SECONDS
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many verification requests. Please try again later.",
+            headers={"Retry-After": str(retry)},
+        )
+
+    phone_key = f"otp:phone:{payload.phone}"
+    if not await otp_request_limiter.allow(
+        phone_key,
+        settings.OTP_REQUESTS_PER_WINDOW,
+        settings.OTP_REQUEST_WINDOW_SECONDS,
+    ):
+        retry = await otp_request_limiter.retry_after(
+            phone_key, settings.OTP_REQUEST_WINDOW_SECONDS
+        )
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many verification requests. Please try again later.",
+            headers={"Retry-After": str(retry)},
+        )
+
+    taken = await db.scalar(
+        select(User).where(User.phone == payload.phone, User.id != user.id)
+    )
+    if taken is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This phone number is already linked to another account.",
+        )
+
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    user.pending_phone = payload.phone
+    user.phone_otp_hash = hash_secret(otp)
+    user.phone_otp_expires_at = now + timedelta(seconds=settings.OTP_TTL_SECONDS)
+    user.phone_otp_attempts = 0
+    user.phone_otp_sent_at = now
+    await db.commit()
+
+    message = (
+        f"Your TradeFair verification code is {otp}. "
+        f"It expires in {max(1, settings.OTP_TTL_SECONDS // 60)} minutes."
+    )
+    try:
+        await send_sms(payload.phone, message)
+    except SmsDeliveryError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="We could not send the code right now. Please try again.",
+        ) from exc
+
+    return PhoneOtpRequestResponse(
+        message="Verification code sent.",
+        expires_in=settings.OTP_TTL_SECONDS,
+        resend_after=settings.OTP_RESEND_SECONDS,
+    )
+
+
+async def verify_phone_link_otp(
+    db: AsyncSession,
+    user: User,
+    payload: PhoneOtpVerifyRequest,
+    current_session_id: str,
+    ip_address: str | None = None,
+) -> TokenResponse:
+    settings = get_settings()
+
+    if user.phone and user.is_phone_verified:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Your account already has a phone number.",
+        )
+
+    if (
+        user.pending_phone != payload.phone
+        or user.phone_otp_hash is None
+        or user.phone_otp_expires_at is None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Request a new verification code.",
+        )
+
+    now = utc_now()
+    expires_at = _as_utc(user.phone_otp_expires_at)
+    if expires_at is None or expires_at <= now:
+        _clear_phone_otp(user)
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This code has expired. Request a new one.",
+        )
+
+    if user.phone_otp_attempts >= settings.OTP_MAX_ATTEMPTS:
+        _clear_phone_otp(user)
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many attempts. Request a new code.",
+        )
+
+    user.phone_otp_attempts += 1
+    if not verify_secret(payload.otp, user.phone_otp_hash):
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid verification code.",
+        )
+
+    # Re-check at verification time in case another account claimed it meanwhile.
+    taken = await db.scalar(
+        select(User).where(User.phone == payload.phone, User.id != user.id)
+    )
+    if taken is not None:
+        _clear_phone_otp(user)
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This phone number is already linked to another account.",
+        )
+
+    user.phone = payload.phone
+    user.is_phone_verified = True
+    user.phone_verified_at = now
+    _clear_phone_otp(user)
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This phone number is already linked to another account.",
+        ) from exc
+
+    # The restricted session is replaced by a full-access session.
+    await revoke_session(db, user.id, current_session_id)
+    return await _issue_session_tokens(db, user, None, ip_address)
+
+
+async def refresh_user_session(
+    db: AsyncSession,
+    refresh_token: str,
+) -> TokenResponse:
+    try:
+        claims = decode_token(refresh_token)
+    except jwt.PyJWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired refresh token.",
+        ) from exc
+
+    if claims.get("type") != "refresh":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token type.",
+        )
+
+    session_id = claims.get("sid")
+    jti = claims.get("jti")
+    user_id = claims.get("sub")
+    if not isinstance(session_id, str) or not isinstance(jti, str) or not isinstance(user_id, str):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Malformed refresh token.",
+        )
+
+    session = await db.scalar(select(UserSession).where(UserSession.id == session_id))
+    now = utc_now()
+    if (
+        session is None
+        or session.user_id != user_id
+        or session.revoked_at is not None
+        or session.refresh_jti != jti
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session is no longer valid.",
+        )
+
+    expires_at = session.expires_at
+    if expires_at.tzinfo is None:
+        from datetime import timezone
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at <= now:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has expired.",
+        )
+
+    user = await db.scalar(select(User).where(User.id == user_id))
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User not found or inactive.",
+        )
+
+    # Rotate refresh JTI
+    new_jti = str(uuid.uuid4())
+    session.refresh_jti = new_jti
+    session.last_used_at = now
+    await db.commit()
+
+    access_token = create_access_token(subject=user.id, session_id=session.id)
+    new_refresh_token = create_refresh_token(subject=user.id, session_id=session.id, jti=new_jti)
+    return TokenResponse(
+        access_token=access_token,
+        refresh_token=new_refresh_token,
+        session_id=session.id,
+        user=to_user_out(user),
+    )
+
+
+async def list_user_sessions(db: AsyncSession, user_id: str) -> list[UserSession]:
+    result = await db.scalars(
+        select(UserSession)
+        .where(UserSession.user_id == user_id)
+        .order_by(UserSession.created_at.desc())
+    )
+    return list(result.all())
+
+
+async def revoke_session(db: AsyncSession, user_id: str, session_id: str) -> None:
+    session = await db.scalar(
+        select(UserSession).where(
+            UserSession.id == session_id,
+            UserSession.user_id == user_id,
+        )
+    )
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found.",
+        )
+    if session.revoked_at is None:
+        session.revoked_at = utc_now()
+        await db.commit()
+
+
+async def revoke_all_sessions(db: AsyncSession, user_id: str) -> int:
+    sessions = await list_user_sessions(db, user_id)
+    now = utc_now()
+    count = 0
+    for s in sessions:
+        if s.revoked_at is None:
+            s.revoked_at = now
+            count += 1
+    await db.commit()
+    return count
+
+
+async def set_user_pin(
+    db: AsyncSession,
+    user: User,
+    current_password: str,
+    pin: str,
+) -> None:
+    if not verify_secret(current_password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Current password is incorrect.",
+        )
+    user.pin_hash = hash_secret(pin)
+    await db.commit()
+
+
+def verify_user_pin(user: User, pin: str) -> bool:
+    if user.pin_hash is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="PIN has not been configured for this account.",
+        )
+    return verify_secret(pin, user.pin_hash)
+
+
+async def _verify_google_token(id_token: str) -> dict[str, Any]:
+    """Verify Google ID token and return user info."""
+    settings = get_settings()
+    try:
+        # Verify the ID token
+        idinfo = google_id_token.verify_oauth2_token(
+            id_token,
+            google_requests.Request(),
+            settings.GOOGLE_CLIENT_ID,
+        )
+
+        # Verify the token is from the correct issuer
+        if idinfo["iss"] not in ["accounts.google.com", "https://accounts.google.com"]:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid token issuer.",
+            )
+
+        return {
+            "provider_id": idinfo["sub"],
+            "email": idinfo.get("email"),
+            "full_name": idinfo.get("name"),
+            "avatar_url": idinfo.get("picture"),
+            "email_verified": idinfo.get("email_verified", False),
+        }
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Google ID token.",
+        ) from exc
+
+
+async def _verify_apple_token(id_token: str) -> dict[str, Any]:
+    """Verify Apple ID token and return user info.
+
+    Apple uses a different approach - we need to fetch their public keys
+    and verify the JWT signature. For simplicity, we use the PyJWT library
+    with the Apple public keys endpoint.
+    """
+    settings = get_settings()
+    try:
+        # Fetch Apple's public keys
+        import httpx
+        async with httpx.AsyncClient() as client:
+            keys_response = await client.get("https://appleid.apple.com/auth/keys")
+            keys_response.raise_for_status()
+            keys = keys_response.json()["keys"]
+
+        # Find the matching key
+        unverified_header = jwt.get_unverified_header(id_token)
+        key = None
+        for k in keys:
+            if k["kid"] == unverified_header.get("kid"):
+                key = jwt.algorithms.RSAAlgorithm.from_jwk(k)
+                break
+
+        if key is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Unable to find matching key for Apple token.",
+            )
+
+        # Verify and decode the token
+        payload = jwt.decode(
+            id_token,
+            key,
+            algorithms=["RS256"],
+            audience=settings.APPLE_CLIENT_ID,
+            issuer="https://appleid.apple.com",
+        )
+
+        return {
+            "provider_id": payload["sub"],
+            "email": payload.get("email"),
+            "full_name": None,  # Apple doesn't provide name in token
+            "avatar_url": None,
+            "email_verified": payload.get("email_verified", False),
+        }
+    except jwt.PyJWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Apple ID token.",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Apple token verification failed.",
+        ) from exc
+
+
+async def authenticate_oauth_user(
+    db: AsyncSession,
+    payload: OAuthLoginRequest,
+    ip_address: str | None = None,
+) -> TokenResponse:
+    """Authenticate user via Google or Apple OAuth."""
+    settings = get_settings()
+
+    if payload.provider == "google":
+        if not settings.GOOGLE_CLIENT_ID:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Google OAuth not configured.",
+            )
+        user_info = await _verify_google_token(payload.id_token)
+    elif payload.provider == "apple":
+        if not settings.APPLE_CLIENT_ID:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Apple OAuth not configured.",
+            )
+        user_info = await _verify_apple_token(payload.id_token)
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Unsupported OAuth provider.",
+        )
+
+    provider_id = user_info["provider_id"]
+    email = user_info.get("email")
+    full_name = payload.full_name or user_info.get("full_name") or "User"
+    avatar_url = payload.avatar_url or user_info.get("avatar_url")
+
+    # Try to find existing user by OAuth provider ID
+    if payload.provider == "google":
+        user = await db.scalar(select(User).where(User.google_id == provider_id))
+    else:
+        user = await db.scalar(select(User).where(User.apple_id == provider_id))
+
+    # If not found by provider ID, try by email
+    if user is None and email:
+        user = await db.scalar(select(User).where(User.email == email.lower()))
+
+    if user is None:
+        # Create new user
+        user = User(
+            phone=None,
+            email=email,
+            full_name=full_name.strip(),
+            password_hash=None,  # OAuth users don't have passwords initially
+            is_phone_verified=False,
+            is_email_verified=user_info.get("email_verified", False),
+        )
+        if payload.provider == "google":
+            user.google_id = provider_id
+        else:
+            user.apple_id = provider_id
+        user.avatar_url = avatar_url
+        db.add(user)
+        await db.flush()
+    else:
+        # Update existing user with OAuth info
+        if payload.provider == "google" and not user.google_id:
+            user.google_id = provider_id
+        elif payload.provider == "apple" and not user.apple_id:
+            user.apple_id = provider_id
+        if avatar_url and not user.avatar_url:
+            user.avatar_url = avatar_url
+        if email and not user.is_email_verified and user_info.get("email_verified"):
+            user.is_email_verified = True
+        await db.flush()
+
+    return await _issue_session_tokens(db, user, payload.device_name, ip_address)

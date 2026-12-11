@@ -1,0 +1,392 @@
+"""
+Security middleware and utilities for multi-layer protection.
+"""
+from datetime import timedelta
+from typing import Callable, Optional
+import hashlib
+import json
+import re
+import time
+
+from fastapi import Request, Response, HTTPException, status
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
+
+from app.core.config import get_settings
+from app.core.security import decode_token
+from app.core.time import utc_now
+
+
+class RateLimiter:
+    """In-memory rate limiter with sliding window."""
+
+    def __init__(self):
+        self._requests: dict[str, list[float]] = {}
+        self._cleanup_interval = 300  # 5 minutes
+        self._last_cleanup = time.time()
+
+    def _cleanup(self) -> None:
+        """Remove expired entries."""
+        now = time.time()
+        if now - self._last_cleanup > self._cleanup_interval:
+            cutoff = now - 3600  # Keep 1 hour of history
+            self._requests = {
+                k: [t for t in v if t > cutoff]
+                for k, v in self._requests.items()
+            }
+            self._last_cleanup = now
+
+    def is_allowed(
+        self,
+        key: str,
+        max_requests: int,
+        window_seconds: int,
+    ) -> tuple[bool, dict[str, int]]:
+        """Check if request is allowed under rate limit."""
+        self._cleanup()
+        now = time.time()
+        window_start = now - window_seconds
+
+        if key not in self._requests:
+            self._requests[key] = []
+
+        # Filter to window
+        self._requests[key] = [t for t in self._requests[key] if t > window_start]
+
+        allowed = len(self._requests[key]) < max_requests
+        if allowed:
+            self._requests[key].append(now)
+
+        return allowed, {
+            "limit": max_requests,
+            "remaining": max(0, max_requests - len(self._requests[key])),
+            "reset": int(now + window_seconds),
+        }
+
+
+# Global rate limiter instance
+rate_limiter = RateLimiter()
+
+
+def get_client_identifier(request: Request) -> str:
+    """Get unique identifier for client (IP + User-Agent hash)."""
+    ip = request.client.host if request.client else "unknown"
+    user_agent = request.headers.get("user-agent", "")
+    ua_hash = hashlib.sha256(user_agent.encode()).hexdigest()[:16]
+    return f"{ip}:{ua_hash}"
+
+
+def get_device_fingerprint(request: Request) -> str:
+    """Generate device fingerprint from request headers."""
+    components = [
+        request.headers.get("user-agent", ""),
+        request.headers.get("accept-language", ""),
+        request.headers.get("accept-encoding", ""),
+        request.headers.get("sec-ch-ua", ""),
+        request.headers.get("sec-ch-ua-platform", ""),
+        request.headers.get("sec-ch-ua-mobile", ""),
+    ]
+    fingerprint = hashlib.sha256("|".join(components).encode()).hexdigest()
+    return fingerprint
+
+
+async def rate_limit_middleware(
+    request: Request,
+    call_next: Callable,
+    max_requests: int = 100,
+    window_seconds: int = 60,
+) -> Response:
+    """Rate limiting middleware."""
+    # Skip rate limiting for health checks
+    if request.url.path == "/health":
+        return await call_next(request)
+
+    # Get client identifier
+    client_id = get_client_identifier(request)
+
+    # Check rate limit
+    allowed, headers = rate_limiter.is_allowed(client_id, max_requests, window_seconds)
+
+    if not allowed:
+        return JSONResponse(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            content={
+                "detail": "Rate limit exceeded. Please slow down.",
+                "retry_after": window_seconds,
+            },
+            headers={
+                "X-RateLimit-Limit": str(headers["limit"]),
+                "X-RateLimit-Remaining": str(headers["remaining"]),
+                "X-RateLimit-Reset": str(headers["reset"]),
+                "Retry-After": str(window_seconds),
+            },
+        )
+
+    response = await call_next(request)
+    response.headers["X-RateLimit-Limit"] = str(headers["limit"])
+    response.headers["X-RateLimit-Remaining"] = str(headers["remaining"])
+    response.headers["X-RateLimit-Reset"] = str(headers["reset"])
+    return response
+
+
+class SecurityMiddleware(BaseHTTPMiddleware):
+    """Comprehensive security middleware."""
+
+    def __init__(self, app, excluded_paths: list[str] = None):
+        super().__init__(app)
+        self.excluded_paths = excluded_paths or ["/health", "/docs", "/redoc", "/openapi.json"]
+        self.settings = get_settings()
+
+    async def dispatch(self, request: Request, call_next: Callable) -> Response:
+        # Skip security checks for excluded paths
+        if request.url.path in self.excluded_paths:
+            return await call_next(request)
+
+        # Check for suspicious patterns
+        if self._is_suspicious_request(request):
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"detail": "Suspicious request detected"},
+            )
+
+        # Add security headers
+        response = await call_next(request)
+        self._add_security_headers(response)
+
+        return response
+
+    def _is_suspicious_request(self, request: Request) -> bool:
+        """Detect suspicious request patterns."""
+        # Check for SQL injection patterns in query params
+        sql_patterns = [
+            r"(\bunion\b.*\bselect\b)",
+            r"(\bselect\b.*\bfrom\b)",
+            r"(\binsert\b.*\binto\b)",
+            r"(\bupdate\b.*\bset\b)",
+            r"(\bdelete\b.*\bfrom\b)",
+            r"(\bdrop\b.*\btable\b)",
+            r"(--|;|/\*|\*/)",
+            r"(\bor\b\s+\d+\s*=\s*\d+)",
+            r"(\band\b\s+\d+\s*=\s*\d+)",
+        ]
+
+        query_string = str(request.query_params).lower()
+        for pattern in sql_patterns:
+            if re.search(pattern, query_string, re.IGNORECASE):
+                return True
+
+        # Check for XSS patterns
+        xss_patterns = [
+            r"<script[^>]*>",
+            r"javascript:",
+            r"on\w+\s*=",
+            r"<iframe[^>]*>",
+            r"<object[^>]*>",
+            r"<embed[^>]*>",
+        ]
+
+        for pattern in xss_patterns:
+            if re.search(pattern, query_string, re.IGNORECASE):
+                return True
+
+        return False
+
+    def _add_security_headers(self, response: Response) -> None:
+        """Add security headers to response."""
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-XSS-Protection"] = "1; mode=block"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+
+        if self.settings.APP_ENV == "production":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'self'; "
+                "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+                "style-src 'self' 'unsafe-inline'; "
+                "img-src 'self' data: https:; "
+                "font-src 'self'; "
+                "connect-src 'self'; "
+                "frame-ancestors 'none';"
+            )
+
+
+_COMMON_PASSWORDS = {
+    "password", "password1", "password123", "passw0rd",
+    "12345678", "123456789", "1234567890",
+    "qwerty123", "qwertyuiop", "abc12345", "abcd1234",
+    "letmein1", "welcome1", "welcome123", "administrator1",
+    "iloveyou1", "sunshine1", "princess1", "football1",
+    "nigeria123", "naija123", "lagos123", "abuja123",
+    "admin123", "admin1234", "root123", "test1234",
+    "trade123", "tradefair1", "tradefair123",
+    "money123", "cash123", "bank123", "banking123",
+    "11111111", "22222222", "33333333", "12341234", "10203040",
+    "qw123456", "qazwsx123", "asdasd123", "zxcvbnm123",
+}
+
+_COMMON_PINS = {
+    "1234", "0000", "1111", "2222", "3333", "4444", "5555",
+    "6666", "7777", "8888", "9999", "1212", "2121", "1122",
+    "1314", "2000", "1004", "4321", "6969", "1010",
+    "12345", "54321", "123456", "654321", "111111", "000000",
+    "121212", "112233", "789456", "159753",
+}
+
+
+def validate_password_strength(password: str) -> tuple[bool, list[str]]:
+    """Validate password: min 8 chars, at least one letter and one digit.
+
+    Symbols are allowed (and encouraged). Blocks trivially guessable
+    passwords used en masse against real accounts.
+    """
+    errors: list[str] = []
+
+    if len(password) < 8:
+        errors.append("Password must be at least 8 characters long")
+
+    if len(password) > 128:
+        errors.append("Password must be at most 128 characters long")
+
+    if not re.search(r"[A-Za-z]", password):
+        errors.append("Password must contain at least one letter")
+
+    if not re.search(r"\d", password):
+        errors.append("Password must contain at least one number")
+
+    if " " in password:
+        errors.append("Password must not contain spaces")
+
+    if len(errors) == 0 and password.lower() in _COMMON_PASSWORDS:
+        errors.append("This password is too common. Choose something less guessable")
+
+    return len(errors) == 0, errors
+
+
+def validate_pin_strength(pin: str) -> list[str]:
+    """Validate a PIN: 4-6 digits, not a trivially guessable sequence."""
+    errors: list[str] = []
+
+    if pin in _COMMON_PINS:
+        errors.append("This PIN is too easy to guess. Choose a less obvious combination")
+
+    if len(set(pin)) == 1 and len(errors) == 0:
+        errors.append("This PIN is too easy to guess. Choose a less obvious combination")
+
+    if len(pin) >= 4 and pin == pin[0] * len(pin) and len(errors) == 0:
+        errors.append("This PIN is too easy to guess. Choose a less obvious combination")
+
+    return errors
+
+
+def sanitize_input(value: str, max_length: int = 1000) -> str:
+    """Sanitize user input to prevent injection attacks."""
+    if not value:
+        return ""
+
+    # Truncate
+    value = value[:max_length]
+
+    # Remove null bytes
+    value = value.replace("\x00", "")
+
+    # Remove control characters except newlines/tabs
+    value = "".join(
+        char for char in value
+        if ord(char) >= 32 or char in "\n\t"
+    )
+
+    return value.strip()
+
+
+class SessionSecurity:
+    """Session security utilities."""
+
+    @staticmethod
+    def verify_session_freshness(session_created: float, max_age_seconds: int = 3600) -> bool:
+        """Check if session is fresh enough (for sensitive operations)."""
+        return (time.time() - session_created) < max_age_seconds
+
+    @staticmethod
+    def generate_csrf_token() -> str:
+        """Generate CSRF token."""
+        import secrets
+        return secrets.token_urlsafe(32)
+
+    @staticmethod
+    def verify_csrf_token(token: str, expected: str) -> bool:
+        """Verify CSRF token using constant-time comparison."""
+        import hmac
+        return hmac.compare_digest(token, expected)
+
+
+async def get_current_user_id(request: Request) -> Optional[str]:
+    """Extract user ID from access token in request."""
+    auth_header = request.headers.get("authorization")
+    if not auth_header or not auth_header.startswith("Bearer "):
+        return None
+
+    token = auth_header[7:]
+    try:
+        claims = decode_token(token)
+        if claims.get("type") == "access":
+            return claims.get("sub")
+    except Exception:
+        pass
+    return None
+
+
+# IP-based blocking for abuse prevention
+class IPBlocker:
+    """Track and block abusive IPs."""
+
+    def __init__(self):
+        self._failed_attempts: dict[str, list[float]] = {}
+        self._blocked_ips: dict[str, float] = {}
+        self._max_failed = 10
+        self._window = 300  # 5 minutes
+        self._block_duration = 3600  # 1 hour
+
+    def record_failed_attempt(self, ip: str) -> bool:
+        """Record a failed login attempt. Returns True if IP should be blocked."""
+        now = time.time()
+
+        # Clean old attempts
+        if ip in self._failed_attempts:
+            self._failed_attempts[ip] = [
+                t for t in self._failed_attempts[ip]
+                if now - t < self._window
+            ]
+        else:
+            self._failed_attempts[ip] = []
+
+        self._failed_attempts[ip].append(now)
+
+        if len(self._failed_attempts[ip]) >= self._max_failed:
+            self._blocked_ips[ip] = now + self._block_duration
+            return True
+
+        return False
+
+    def is_blocked(self, ip: str) -> bool:
+        """Check if IP is currently blocked."""
+        if ip in self._blocked_ips:
+            if time.time() < self._blocked_ips[ip]:
+                return True
+            else:
+                # Block expired
+                del self._blocked_ips[ip]
+        return False
+
+    def record_success(self, ip: str) -> None:
+        """Record successful login, clear failed attempts."""
+        if ip in self._failed_attempts:
+            del self._failed_attempts[ip]
+
+    def reset(self) -> None:
+        self._failed_attempts.clear()
+        self._blocked_ips.clear()
+
+
+ip_blocker = IPBlocker()

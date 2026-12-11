@@ -1,0 +1,188 @@
+import secrets
+import string
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.modules.auth.models import User
+from app.modules.businesses.models import (
+    ALL_PERMISSIONS,
+    Branch,
+    Business,
+    BusinessMembership,
+    Role,
+)
+from app.modules.businesses.schemas import (
+    BranchCreate,
+    BusinessCreate,
+    BusinessUpdate,
+    OnboardingStatusOut,
+)
+
+_SELLER_CODE_ALPHABET = string.ascii_uppercase + string.digits
+
+
+async def _generate_unique_seller_code(db: AsyncSession) -> str:
+    for _ in range(10):
+        suffix = "".join(secrets.choice(_SELLER_CODE_ALPHABET) for _ in range(8))
+        candidate = f"TF-{suffix}"
+        exists = await db.scalar(select(Business.id).where(Business.seller_code == candidate))
+        if exists is None:
+            return candidate
+    raise RuntimeError("Failed to generate a unique seller_code after 10 attempts.")
+
+
+async def create_business(
+    db: AsyncSession,
+    owner: User,
+    payload: BusinessCreate,
+) -> Business:
+    seller_code = await _generate_unique_seller_code(db)
+    business = Business(
+        owner_id=owner.id,
+        seller_code=seller_code,
+        name=payload.name.strip(),
+        category=payload.category.strip(),
+        operating_type=payload.operating_type.value,
+        description=payload.description,
+        country_code=payload.country_code.upper(),
+        currency=payload.currency.upper(),
+        timezone=payload.timezone,
+        state=payload.state,
+        city=payload.city,
+        address=payload.address,
+        phone=payload.phone or owner.phone,
+        email=payload.email or owner.email,
+        operating_hours=payload.operating_hours,
+        bank_names=payload.bank_names,
+        has_employees=payload.has_employees,
+        employees_have_phones=payload.employees_have_phones,
+        has_multiple_branches=payload.has_multiple_branches,
+        uses_existing_software=payload.uses_existing_software,
+        existing_software_name=payload.existing_software_name,
+    )
+    db.add(business)
+    await db.flush()
+
+    hq_branch = Branch(
+        business_id=business.id,
+        name="Main Branch",
+        is_headquarters=True,
+        country_code=business.country_code,
+        state=business.state,
+        city=business.city,
+        address=business.address,
+        phone=business.phone,
+        operating_hours=business.operating_hours,
+    )
+    owner_role = Role(
+        business_id=business.id,
+        name="Owner",
+        is_system=True,
+        permissions=list(ALL_PERMISSIONS),
+    )
+    staff_role = Role(
+        business_id=business.id,
+        name="Cashier",
+        is_system=True,
+        permissions=["sales:create", "sales:read", "inventory:read", "customers:read"],
+    )
+    db.add_all([hq_branch, owner_role, staff_role])
+    await db.flush()
+
+    membership = BusinessMembership(
+        business_id=business.id,
+        user_id=owner.id,
+        branch_id=None,
+        role_id=owner_role.id,
+        is_owner=True,
+        is_active=True,
+    )
+    db.add(membership)
+    await db.commit()
+    await db.refresh(business)
+    return business
+
+
+async def list_user_businesses(db: AsyncSession, user_id: str) -> list[Business]:
+    result = await db.scalars(
+        select(Business)
+        .join(BusinessMembership, BusinessMembership.business_id == Business.id)
+        .where(
+            BusinessMembership.user_id == user_id,
+            BusinessMembership.is_active.is_(True),
+            Business.is_active.is_(True),
+        )
+        .order_by(Business.created_at.desc())
+    )
+    return list(result.all())
+
+
+async def update_business(
+    db: AsyncSession,
+    business: Business,
+    payload: BusinessUpdate,
+) -> Business:
+    updates = payload.model_dump(exclude_unset=True)
+    for field, value in updates.items():
+        if field == "operating_type" and value is not None:
+            setattr(business, field, value.value)
+        else:
+            setattr(business, field, value)
+    await db.commit()
+    await db.refresh(business)
+    return business
+
+
+async def list_branches(db: AsyncSession, business_id: str) -> list[Branch]:
+    result = await db.scalars(
+        select(Branch)
+        .where(Branch.business_id == business_id, Branch.is_active.is_(True))
+        .order_by(Branch.is_headquarters.desc(), Branch.created_at.asc())
+    )
+    return list(result.all())
+
+
+async def create_branch(
+    db: AsyncSession,
+    business: Business,
+    payload: BranchCreate,
+) -> Branch:
+    branch = Branch(
+        business_id=business.id,
+        name=payload.name.strip(),
+        is_headquarters=False,
+        country_code=(payload.country_code or business.country_code).upper(),
+        state=payload.state,
+        city=payload.city,
+        address=payload.address,
+        phone=payload.phone,
+        operating_hours=payload.operating_hours,
+    )
+    if not business.has_multiple_branches:
+        business.has_multiple_branches = True
+    db.add(branch)
+    await db.commit()
+    await db.refresh(branch)
+    return branch
+
+
+def compute_onboarding_status(business: Business) -> OnboardingStatusOut:
+    checks: list[tuple[str, bool]] = [
+        ("basic_profile", bool(business.name and business.category and business.operating_type)),
+        ("location", bool(business.state and business.city)),
+        ("description", bool(business.description)),
+        ("contact_info", bool(business.phone)),
+        ("operating_hours", bool(business.operating_hours)),
+        ("banks_configured", bool(business.bank_names)),
+        ("verification_submitted", business.verification_status in ("pending", "verified")),
+    ]
+    completed = [step for step, done in checks if done]
+    remaining = [step for step, done in checks if not done]
+    pct = int(round((len(completed) / len(checks)) * 100))
+    return OnboardingStatusOut(
+        business_id=business.id,
+        completed_steps=completed,
+        remaining_steps=remaining,
+        completion_percentage=pct,
+    )

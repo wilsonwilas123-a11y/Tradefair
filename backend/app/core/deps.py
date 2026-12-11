@@ -1,0 +1,189 @@
+from dataclasses import dataclass
+from typing import Callable
+
+from fastapi import Depends, HTTPException, Path, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+import jwt
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.security import decode_token
+from app.core.time import utc_now
+from app.db.session import get_db
+from app.modules.auth.models import User, UserSession
+from app.modules.businesses.models import Business, BusinessMembership
+
+_bearer_scheme = HTTPBearer(auto_error=False)
+
+
+@dataclass(frozen=True)
+class BusinessContext:
+    business: Business
+    membership: BusinessMembership
+    permissions: set[str]
+
+
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+        )
+
+    try:
+        claims = decode_token(credentials.credentials)
+    except jwt.PyJWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired access token.",
+        ) from exc
+
+    if claims.get("type") != "access":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid token type.",
+        )
+
+    user_id = claims.get("sub")
+    session_id = claims.get("sid")
+    if not isinstance(user_id, str) or not isinstance(session_id, str):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Malformed access token.",
+        )
+
+    session = await db.scalar(select(UserSession).where(UserSession.id == session_id))
+    if session is None or session.user_id != user_id or session.revoked_at is not None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has been revoked or does not exist.",
+        )
+
+    expires_at = session.expires_at
+    if expires_at.tzinfo is None:
+        from datetime import timezone
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at <= utc_now():
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session has expired.",
+        )
+
+    user = await db.scalar(select(User).where(User.id == user_id))
+    if user is None or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User not found or inactive.",
+        )
+    return user
+
+
+async def get_current_session_id(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+) -> str:
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+        )
+    try:
+        claims = decode_token(credentials.credentials)
+    except jwt.PyJWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired access token.",
+        ) from exc
+    session_id = claims.get("sid")
+    if not isinstance(session_id, str):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Malformed access token.",
+        )
+    return session_id
+
+
+async def require_full_access(
+    current_user: User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+) -> User:
+    """Allow only sessions that have completed phone linking.
+
+    Tokens issued before scoping existed have no ``scope`` claim; they are
+    treated as full access so existing sessions are not broken.
+    """
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required.",
+        )
+    try:
+        claims = decode_token(credentials.credentials)
+    except jwt.PyJWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired access token.",
+        ) from exc
+
+    if claims.get("scope", "full") != "full":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Verify your phone number to continue.",
+        )
+    return current_user
+
+
+def require_business_access(
+    permission: str | None = None,
+) -> Callable[..., BusinessContext]:
+    async def _dependency(
+        business_id: str = Path(...),
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> BusinessContext:
+        business = await db.scalar(
+            select(Business).where(
+                Business.id == business_id,
+                Business.is_active.is_(True),
+            )
+        )
+        if business is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Business not found.",
+            )
+
+        membership = await db.scalar(
+            select(BusinessMembership)
+            .options(selectinload(BusinessMembership.role))
+            .where(
+                BusinessMembership.business_id == business_id,
+                BusinessMembership.user_id == current_user.id,
+                BusinessMembership.is_active.is_(True),
+            )
+        )
+        if membership is None:
+            # Same 404 as a missing business: reveal neither existence
+            # nor ownership to outsiders probing UUIDs.
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Business not found.",
+            )
+
+        perms: set[str] = set(membership.role.permissions or [])
+        if permission is not None and not membership.is_owner and permission not in perms:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Missing required permission: {permission}",
+            )
+
+        return BusinessContext(
+            business=business,
+            membership=membership,
+            permissions=perms,
+        )
+
+    return _dependency

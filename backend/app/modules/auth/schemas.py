@@ -1,0 +1,198 @@
+from datetime import datetime
+import re
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+# Dial codes for supported countries (ISO-3166 alpha-2 -> calling code).
+_DIAL_CODES: dict[str, str] = {
+    "NG": "234",
+    "GH": "233",
+    "KE": "254",
+    "ZA": "27",
+    "EG": "20",
+    "US": "1",
+    "CA": "1",
+    "GB": "44",
+    "AE": "971",
+    "IN": "91",
+    "CN": "86",
+    "BR": "55",
+    "FR": "33",
+    "DE": "49",
+    "IT": "39",
+    "ES": "34",
+    "NL": "31",
+    "TR": "90",
+    "SA": "966",
+    "PK": "92",
+}
+
+
+def normalize_phone(raw: str, country_code: str = "NG") -> str:
+    """Normalize a phone number to E.164 using the given country.
+
+    - Accepts full international numbers (``+234...``, ``+44...``).
+    - Nigerian local formats: ``08012345678`` (11 digits) or ``8012345678``.
+    - Other countries: national number is prefixed with the country's dial code.
+    """
+    cleaned = re.sub(r"[\s\-()]", "", raw.strip())
+    cc = (country_code or "NG").upper()
+
+    if cleaned.startswith("+"):
+        if not re.fullmatch(r"\+[1-9]\d{7,14}", cleaned):
+            raise ValueError(
+                "Enter a valid phone number in international format (e.g. +2348012345678)."
+            )
+        return cleaned
+
+    if not cleaned.isdigit():
+        raise ValueError("Enter a valid phone number (digits only).")
+
+    if cc == "NG":
+        # Nigerian local formats: 08012345678 (11) or 8012345678 (10).
+        if len(cleaned) == 11 and cleaned.startswith("0"):
+            national = cleaned[1:]
+        elif len(cleaned) == 13 and cleaned.startswith("234"):
+            national = cleaned[3:]
+        elif len(cleaned) == 10:
+            national = cleaned
+        else:
+            raise ValueError(
+                "Enter a valid 11-digit Nigerian phone number (e.g. 08012345678)."
+            )
+        return "+234" + national
+
+    dial = _DIAL_CODES.get(cc)
+    if dial is None:
+        raise ValueError(f"Unsupported country code: {cc}.")
+    national = cleaned[1:] if cleaned.startswith("0") else cleaned
+    if national.startswith(dial) and len(national) > len(dial) + 4:
+        candidate = "+" + national
+    else:
+        candidate = "+" + dial + national
+    if not re.fullmatch(r"\+[1-9]\d{7,14}", candidate):
+        raise ValueError("Enter a valid phone number for the selected country.")
+    return candidate
+
+
+class RegisterRequest(BaseModel):
+    country_code: str = Field(default="NG", pattern=r"^[A-Za-z]{2}$")
+    phone: str = Field(..., min_length=7, max_length=20)
+    full_name: str = Field(..., min_length=2, max_length=120)
+    password: str = Field(..., min_length=6, max_length=128)
+    email: str = Field(..., max_length=255)
+    device_name: str | None = Field(default=None, max_length=120)
+
+    @model_validator(mode="after")
+    def validate_and_normalize(self):
+        if not self.full_name.strip():
+            raise ValueError("Enter your name.")
+        self.country_code = self.country_code.upper()
+        self.phone = normalize_phone(self.phone, self.country_code)
+        return self
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if not _EMAIL_RE.fullmatch(cleaned):
+            raise ValueError("Enter a valid email address.")
+        return cleaned
+
+
+class LoginRequest(BaseModel):
+    phone_or_email: str = Field(..., min_length=3, max_length=255)
+    password: str = Field(..., min_length=1, max_length=128)
+    device_name: str | None = Field(default=None, max_length=120)
+    country_code: str = Field(default="NG", pattern=r"^[A-Za-z]{2}$")
+    identifier_type: Literal["phone", "email", "business_name"] | None = None
+
+
+class PhoneOtpRequest(BaseModel):
+    phone: str = Field(..., min_length=7, max_length=20)
+    country_code: str = Field(default="NG", pattern=r"^[A-Za-z]{2}$")
+
+    @model_validator(mode="after")
+    def normalize(self):
+        self.country_code = self.country_code.upper()
+        self.phone = normalize_phone(self.phone, self.country_code)
+        return self
+
+
+class PhoneOtpVerifyRequest(PhoneOtpRequest):
+    otp: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+
+class PhoneOtpRequestResponse(BaseModel):
+    message: str
+    expires_in: int
+    resend_after: int
+
+
+class OAuthLoginRequest(BaseModel):
+    """Request for OAuth login (Google/Apple)"""
+    provider: str = Field(..., pattern="^(google|apple)$")
+    id_token: str = Field(..., min_length=10)
+    full_name: str | None = Field(default=None, min_length=2, max_length=120)
+    email: str | None = Field(default=None, max_length=255)
+    avatar_url: str | None = Field(default=None, max_length=512)
+    device_name: str | None = Field(default=None, max_length=120)
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(..., min_length=10)
+
+
+class PinSetRequest(BaseModel):
+    pin: str = Field(..., pattern=r"^\d{4,6}$")
+    current_password: str = Field(..., min_length=1, max_length=128)
+
+
+class PinVerifyRequest(BaseModel):
+    pin: str = Field(..., pattern=r"^\d{4,6}$")
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    phone: str | None
+    email: str | None
+    full_name: str
+    access_tier: Literal["full", "limited"] = "limited"
+    is_active: bool
+    is_phone_verified: bool
+    is_email_verified: bool
+    has_pin: bool = False
+    avatar_url: str | None = None
+    google_id: str | None = None
+    apple_id: str | None = None
+    created_at: datetime
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str = "bearer"
+    session_id: str
+    access_scope: Literal["full", "link_phone_only"] = "full"
+    user: UserOut
+
+
+class SessionOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    device_name: str | None
+    ip_address: str | None
+    last_used_at: datetime
+    expires_at: datetime
+    revoked_at: datetime | None
+    created_at: datetime
+
+
+class PinVerifyResponse(BaseModel):
+    verified: bool

@@ -1,0 +1,90 @@
+from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator
+
+from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
+import time
+
+from app.core.config import get_settings
+from app.core.security_middleware import SecurityMiddleware, rate_limit_middleware
+from app.core.time import lagos_now
+from app.db.base import Base
+from app.db.session import engine
+from app.modules.auth.router import router as auth_router
+from app.modules.businesses.router import router as businesses_router
+
+# Ensure all models are registered on Base.metadata
+import app.modules.auth.models  # noqa: F401
+import app.modules.businesses.models  # noqa: F401
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    yield
+
+
+def create_app() -> FastAPI:
+    settings = get_settings()
+
+    if settings.APP_ENV == "production":
+        # Fail fast rather than silently running with the checked-in dev secret.
+        if "dev-only-insecure" in settings.SECRET_KEY or len(settings.SECRET_KEY) < 32:
+            raise RuntimeError(
+                "SECRET_KEY must be set to a strong random value in production."
+            )
+
+    app = FastAPI(
+        title=settings.APP_NAME,
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url=None if settings.APP_ENV == "production" else "/docs",
+        redoc_url=None if settings.APP_ENV == "production" else "/redoc",
+        openapi_url=None if settings.APP_ENV == "production" else "/openapi.json",
+    )
+
+    # Add security middleware (must be first to catch all requests)
+    app.add_middleware(SecurityMiddleware, excluded_paths=["/health", "/docs", "/redoc", "/openapi.json"])
+
+    # Add rate limiting middleware
+    @app.middleware("http")
+    async def rate_limiter(request: Request, call_next):
+        return await rate_limit_middleware(request, call_next, max_requests=100, window_seconds=60)
+
+    # Request timing middleware
+    @app.middleware("http")
+    async def add_timing_header(request: Request, call_next):
+        start_time = time.time()
+        response = await call_next(request)
+        process_time = time.time() - start_time
+        response.headers["X-Process-Time"] = str(process_time)
+        return response
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:3000", "http://localhost:8081"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # GZip compression
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+    @app.get("/health", tags=["System"])
+    async def health_check() -> dict[str, str]:
+        return {
+            "status": "ok",
+            "currency": settings.DEFAULT_CURRENCY,
+            "timezone": settings.DEFAULT_TIMEZONE,
+            "lagos_time": lagos_now().isoformat(),
+        }
+
+    app.include_router(auth_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(businesses_router, prefix=settings.API_V1_PREFIX)
+    return app
+
+
+app = create_app()

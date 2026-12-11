@@ -1,0 +1,61 @@
+{
+    "compilerOptions":  {
+                            "target":  "esnext",
+                            "module":  "esnext",
+                            "lib":  [
+                                        "es2017"
+                                    ],
+                            "allowJs":  true,
+                            "jsx":  "react-native",
+                            "noEmit":  true,
+                            "isolatedModules":  true,
+                            "strict":  true,
+                            "moduleResolution":  "bundler",
+                            "resolveJsonModule":  true,
+                            "allowSyntheticDefaultImports":  true,
+                            "esModuleInterop":  true,
+                            "skipLibCheck":  true,
+                            "forceConsistentCasingInFileNames":  true,
+                            "paths":  {
+                                          "@theme":  [
+                                                         "./src/theme/index"
+                                                     ],
+                                          "@theme/*":  [
+                                                           "./src/theme/*"
+                                                       ],
+                                          "@components/*":  [
+                                                                "./src/components/*"
+                                                            ],
+                                          "@screens/*":  [
+                                                             "./src/screens/*"
+                                                         ],
+                                          "@utils/*":  [
+                                                           "./src/utils/*"
+                                                       ],
+                                          "@types/*":  [
+                                                           "./src/types/*"
+                                                       ],
+                                          "@constants/*":  [
+                                                               "./src/constants/*"
+                                                           ],
+                                          "@services/*":  [
+                                                              "./src/services/*"
+                                                          ]
+                                          ,"@assets/*":  [
+                                                              "./src/assets/*"
+                                                          ]
+                                      }
+                        },
+    "include":  [
+                    "src/**/*",
+                    "index.js",
+                    "App.tsx"
+                ],
+    "exclude":  [
+                    "node_modules",
+                    "babel.config.js",
+                    "metro.config.js",
+                    "jest.config.js"
+                ],
+    "extends":  "expo/tsconfig.base"
+}

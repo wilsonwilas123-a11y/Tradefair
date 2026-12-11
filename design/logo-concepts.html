@@ -1,0 +1,615 @@
+<title>TradeFair mark studies</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="A logo exploration page for TradeFair, a Nigerian small-business commerce app. It shows four candidate marks — a balance beam, a market awning, a price tag, and a market stall — each tested from 16px to 120px and on paper, brand green, and ink grounds, with rationale and a recommendation. Also called logo concepts, brand marks, or identity studies.">
+<style>
+  * { box-sizing: border-box; }
+
+  :root {
+    /* Specimen-sheet palette derived from the app's own brand tokens. */
+    --paper: #F6F8F4;
+    --surface: #FFFFFF;
+    --ink: #10221F;
+    --muted: #5D6E68;
+    --line: #DCE5DE;
+    --line-strong: #C3D1C8;
+    --green: #005641;
+    --mint: #A7F3D0;
+    --mint-soft: #D5EEE4;
+    --ground-green: #005641;
+    --ground-ink: #0C1311;
+    --on-ink: #F4FAF6;
+    --sans: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+    color-scheme: light;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --paper: #0C1311;
+      --surface: #131D1A;
+      --ink: #EDF5F0;
+      --muted: #9DB0A7;
+      --line: #23322C;
+      --line-strong: #34473F;
+      --green: #005641;
+      --mint: #A7F3D0;
+      --mint-soft: #17332A;
+      --ground-green: #005641;
+      --ground-ink: #050908;
+      --on-ink: #F4FAF6;
+      color-scheme: dark;
+    }
+  }
+
+  :root[data-theme="dark"] {
+    --paper: #0C1311;
+    --surface: #131D1A;
+    --ink: #EDF5F0;
+    --muted: #9DB0A7;
+    --line: #23322C;
+    --line-strong: #34473F;
+    --green: #005641;
+    --mint: #A7F3D0;
+    --mint-soft: #17332A;
+    --ground-green: #005641;
+    --ground-ink: #050908;
+    --on-ink: #F4FAF6;
+    color-scheme: dark;
+  }
+
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 16px;
+    line-height: 1.5;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+  }
+
+  .page {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding-block: clamp(36px, 6vw, 76px) 48px;
+  }
+
+  .eyebrow {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin: 0 0 16px;
+  }
+
+  h1 {
+    font-size: clamp(36px, 6vw, 60px);
+    line-height: 1.02;
+    letter-spacing: -0.035em;
+    font-weight: 800;
+    margin: 0;
+    max-width: 18ch;
+    text-wrap: balance;
+  }
+
+  .lede {
+    font-size: clamp(17px, 2vw, 19px);
+    line-height: 1.6;
+    color: var(--muted);
+    max-width: 62ch;
+    margin: 22px 0 0;
+  }
+
+  .masthead {
+    padding-bottom: 40px;
+    border-bottom: 1px solid var(--line-strong);
+  }
+
+  .current {
+    display: flex;
+    align-items: flex-start;
+    gap: 18px;
+    margin-top: 32px;
+    padding-left: 18px;
+    border-left: 3px solid var(--mint);
+    max-width: 680px;
+  }
+
+  .current svg { flex: none; display: block; }
+  .current p { margin: 0; }
+
+  .label {
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .current .label { margin-bottom: 4px; }
+
+  .current .note {
+    font-size: 14px;
+    line-height: 1.55;
+    color: var(--muted);
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-bottom: 1px solid var(--line-strong);
+  }
+
+  .concept {
+    min-width: 0;
+    padding-block: 36px 40px;
+  }
+
+  .concept:nth-child(odd) {
+    padding-right: 36px;
+    border-right: 1px solid var(--line);
+  }
+
+  .concept:nth-child(even) { padding-left: 36px; }
+
+  .concept:not(:nth-last-child(-n + 2)) {
+    border-bottom: 1px solid var(--line);
+  }
+
+  .concept-head {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+  }
+
+  .index {
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+  }
+
+  h2 {
+    font-size: 24px;
+    letter-spacing: -0.02em;
+    margin: 0;
+    font-weight: 700;
+  }
+
+  .thesis {
+    font-size: 15px;
+    color: var(--muted);
+    margin: 6px 0 0 28px;
+  }
+
+  .specimen {
+    display: flex;
+    align-items: flex-start;
+    gap: 22px;
+    margin-top: 24px;
+  }
+
+  .mark-lg { width: 120px; height: 120px; flex: none; display: block; }
+
+  .specimen-meta { min-width: 0; }
+
+  .rationale {
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--muted);
+    margin: 6px 0 0;
+  }
+
+  .tests {
+    display: grid;
+    gap: 16px;
+    margin-top: 24px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+  }
+
+  .test {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    min-width: 0;
+  }
+
+  .test .label { width: 70px; flex: none; }
+
+  .sizes {
+    display: flex;
+    align-items: flex-end;
+    gap: 14px;
+  }
+
+  .sizes svg { display: block; }
+
+  .grounds { display: flex; gap: 8px; }
+
+  .ground {
+    display: grid;
+    place-items: center;
+    width: 58px;
+    height: 58px;
+    border-radius: 10px;
+  }
+
+  .ground-paper {
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+
+  .ground-green { background: var(--ground-green); }
+  .ground-ink { background: var(--ground-ink); }
+
+  .verdict {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.8fr);
+    gap: 40px;
+    align-items: start;
+    padding-top: 44px;
+  }
+
+  .verdict h2 {
+    font-size: clamp(28px, 4vw, 40px);
+    line-height: 1.1;
+    max-width: 18ch;
+  }
+
+  .verdict p {
+    margin: 16px 0 0;
+    color: var(--muted);
+    font-size: 16px;
+    line-height: 1.65;
+    max-width: 58ch;
+  }
+
+  .lockups { display: grid; gap: 14px; }
+
+  .lockup {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 18px 20px;
+    border-radius: 14px;
+  }
+
+  .lockup-paper {
+    background: var(--surface);
+    box-shadow: inset 0 0 0 1px var(--line);
+  }
+
+  .lockup-ink {
+    background: var(--ground-ink);
+    color: var(--on-ink);
+  }
+
+  .wordmark {
+    font-size: 26px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+  }
+
+  .footer {
+    margin-top: 56px;
+    padding-top: 18px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  @media (max-width: 760px) {
+    .grid { grid-template-columns: 1fr; }
+
+    .concept:nth-child(odd),
+    .concept:nth-child(even) {
+      padding-left: 0;
+      padding-right: 0;
+      border-right: 0;
+    }
+
+    .concept:not(:last-child) {
+      border-bottom: 1px solid var(--line);
+    }
+
+    .specimen { flex-direction: column; }
+
+    .test {
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .test .label { width: 100%; }
+
+    .verdict { grid-template-columns: 1fr; }
+  }
+</style>
+
+<svg aria-hidden="true" focusable="false" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="mark-current" viewBox="0 0 48 48">
+    <rect width="48" height="48" rx="11" fill="#005641" />
+    <rect x="12" y="13" width="24" height="8.5" rx="2.5" fill="#FFFFFF" />
+    <rect x="12" y="25" width="14" height="9" rx="2.5" fill="#FFFFFF" />
+    <rect x="30" y="25" width="6" height="9" rx="2.5" fill="#A7F3D0" />
+  </symbol>
+
+  <symbol id="mark-beam" viewBox="0 0 48 48">
+    <rect width="48" height="48" rx="11" fill="#005641" />
+    <rect x="12" y="13.4" width="24" height="2.6" rx="1.3" fill="#FFFFFF" />
+    <rect x="22.7" y="13.4" width="2.6" height="21.2" rx="1.3" fill="#FFFFFF" />
+    <rect x="17" y="34.6" width="14" height="2.6" rx="1.3" fill="#FFFFFF" />
+    <rect x="11.7" y="15.8" width="1.6" height="4.4" fill="#A7F3D0" />
+    <rect x="34.7" y="15.8" width="1.6" height="4.4" fill="#A7F3D0" />
+    <circle cx="12.5" cy="22.2" r="3.4" fill="#A7F3D0" />
+    <circle cx="35.5" cy="22.2" r="3.4" fill="#A7F3D0" />
+  </symbol>
+
+  <symbol id="mark-awning" viewBox="0 0 48 48">
+    <rect width="48" height="48" rx="11" fill="#005641" />
+    <rect x="12" y="23" width="24" height="16" rx="2.5" fill="none" stroke="#FFFFFF" stroke-width="2.4" />
+    <rect x="10" y="13" width="28" height="5.5" fill="#FFFFFF" />
+    <circle cx="14.67" cy="18.5" r="4.67" fill="#FFFFFF" />
+    <circle cx="24" cy="18.5" r="4.67" fill="#FFFFFF" />
+    <circle cx="33.33" cy="18.5" r="4.67" fill="#FFFFFF" />
+    <rect x="17" y="13" width="1.8" height="5.5" fill="#005641" />
+    <rect x="29.2" y="13" width="1.8" height="5.5" fill="#005641" />
+    <rect x="21" y="30" width="6" height="9" rx="1.5" fill="#A7F3D0" />
+  </symbol>
+
+  <symbol id="mark-tag" viewBox="0 0 48 48">
+    <rect width="48" height="48" rx="11" fill="#005641" />
+    <path d="M20 11H36A4 4 0 0 1 40 15V31A4 4 0 0 1 36 35H20L11 26V20L20 11Z" fill="#FFFFFF" />
+    <circle cx="17" cy="18" r="2.2" fill="#005641" />
+    <rect x="22" y="18" width="12" height="2.4" rx="1.2" fill="#005641" />
+    <rect x="26.8" y="18" width="2.4" height="10" rx="1.2" fill="#005641" />
+  </symbol>
+
+  <symbol id="mark-stall" viewBox="0 0 48 48">
+    <rect width="48" height="48" rx="11" fill="#005641" />
+    <circle cx="24" cy="8" r="2.7" fill="#A7F3D0" />
+    <path d="M10 22L24 11L38 22Z" fill="#FFFFFF" />
+    <rect x="13" y="25" width="22" height="2.6" rx="1.3" fill="#FFFFFF" />
+    <rect x="16" y="27.6" width="2.6" height="9" rx="1.3" fill="#FFFFFF" />
+    <rect x="29.4" y="27.6" width="2.6" height="9" rx="1.3" fill="#FFFFFF" />
+  </symbol>
+</svg>
+
+<div class="page">
+  <header class="masthead">
+    <p class="eyebrow">Identity study · December 2026</p>
+    <h1>Four directions for the TradeFair mark</h1>
+    <p class="lede">
+      The current mark is three abstract shelves. It reads as a generic grid, says nothing about
+      trade or fairness, and the mint block disappears below 24px. Each direction below is a
+      different answer to the same question: what does a fair market look like at 16px?
+    </p>
+
+    <div class="current">
+      <svg width="52" height="52" viewBox="0 0 48 48" role="img" aria-label="The current TradeFair mark: three abstract shelves">
+        <use href="#mark-current" />
+      </svg>
+      <div>
+        <p class="label">Current mark</p>
+        <p class="note">
+          Abstract shelves. No trade signal, and the mint block collapses into the white at small
+          sizes. Keep the green tile and the mint accent; replace the contents.
+        </p>
+      </div>
+    </div>
+  </header>
+
+  <main class="grid">
+    <article class="concept">
+      <header class="concept-head">
+        <span class="index">01</span>
+        <h2>The Beam</h2>
+      </header>
+      <p class="thesis">Fairness you can see.</p>
+
+      <div class="specimen">
+        <svg class="mark-lg" viewBox="0 0 48 48" role="img" aria-label="The Beam mark at large size">
+          <use href="#mark-beam" />
+        </svg>
+        <div class="specimen-meta">
+          <p class="label">Primary form</p>
+          <p class="rationale">
+            A T-shaped balance beam with two equal pans. It puts “fair” into the mark without
+            spelling it out, and the T anchors the name. At 16px it reduces to a T with two dots:
+            still legible, still balanced. The risk is that scales can read as law or finance; the
+            rounded geometry and mint pans keep it commercial rather than legal.
+          </p>
+        </div>
+      </div>
+
+      <div class="tests">
+        <div class="test">
+          <span class="label">At size</span>
+          <div class="sizes">
+            <svg width="16" height="16" viewBox="0 0 48 48" role="img" aria-label="The Beam at 16 pixels"><use href="#mark-beam" /></svg>
+            <svg width="24" height="24" viewBox="0 0 48 48" role="img" aria-label="The Beam at 24 pixels"><use href="#mark-beam" /></svg>
+            <svg width="32" height="32" viewBox="0 0 48 48" role="img" aria-label="The Beam at 32 pixels"><use href="#mark-beam" /></svg>
+            <svg width="56" height="56" viewBox="0 0 48 48" role="img" aria-label="The Beam at 56 pixels"><use href="#mark-beam" /></svg>
+          </div>
+        </div>
+        <div class="test">
+          <span class="label">On ground</span>
+          <div class="grounds">
+            <span class="ground ground-paper"><svg width="40" height="40" viewBox="0 0 48 48" role="img" aria-label="The Beam on paper"><use href="#mark-beam" /></svg></span>
+            <span class="ground ground-green"><svg width="40" height="40" viewBox="0 0 48 48" role="img" aria-label="The Beam on green"><use href="#mark-beam" /></svg></span>
+            <span class="ground ground-ink"><svg width="40" height="40" viewBox="0 0 48 48" role="img" aria-label="The Beam on ink"><use href="#mark-beam" /></svg></span>
+          </div>
+        </div>
+      </div>
+    </article>
+
+    <article class="concept">
+      <header class="concept-head">
+        <span class="index">02</span>
+        <h2>The Awning</h2>
+      </header>
+      <p class="thesis">Open for business.</p>
+
+      <div class="specimen">
+        <svg class="mark-lg" viewBox="0 0 48 48" role="img" aria-label="The Awning mark at large size">
+          <use href="#mark-awning" />
+        </svg>
+        <div class="specimen-meta">
+          <p class="label">Primary form</p>
+          <p class="rationale">
+            A market canopy over an open shop. It is the warmest and most local of the four, and it
+            says “shop” before it says anything else. The scallops and stripes carry at large sizes
+            but soften below 24px, so a small-size cut would drop the stripes and widen the door.
+          </p>
+        </div>
+      </div>
+
+      <div class="tests">
+        <div class="test">
+          <span class="label">At size</span>
+          <div class="sizes">
+            <svg width="16" height="16" viewBox="0 0 48 48" role="img" aria-label="The Awning at 16 pixels"><use href="#mark-awning" /></svg>
+            <svg width="24" height="24" viewBox="0 0 48 48" role="img" aria-label="The Awning at 24 pixels"><use href="#mark-awning" /></svg>
+            <svg width="32" height="32" viewBox="0 0 48 48" role="img" aria-label="The Awning at 32 pixels"><use href="#mark-awning" /></svg>
+            <svg width="56" height="56" viewBox="0 0 48 48" role="img" aria-label="The Awning at 56 pixels"><use href="#mark-awning" /></svg>
+          </div>
+        </div>
+        <div class="test">
+          <span class="label">On ground</span>
+          <div class="grounds">
+            <span class="ground ground-paper"><svg width="40" height="40" viewBox="0 0 48 48" role="img" aria-label="The Awning on paper"><use href="#mark-awning" /></svg></span>
+            <span class="ground ground-green"><svg width="40" height="40" viewBox="0 0 48 48" role="img" aria-label="The Awning on green"><use href="#mark-awning" /></svg></span>
+            <span class="ground ground-ink"><svg width="40" height="40" viewBox="0 0 48 48" role="img" aria-label="The Awning on ink"><use href="#mark-awning" /></svg></span>
+          </div>
+        </div>
+      </div>
+    </article>
+
+    <article class="concept">
+      <header class="concept-head">
+        <span class="index">03</span>
+        <h2>The Tag</h2>
+      </header>
+      <p class="thesis">A fair price, marked.</p>
+
+      <div class="specimen">
+        <svg class="mark-lg" viewBox="0 0 48 48" role="img" aria-label="The Tag mark at large size">
+          <use href="#mark-tag" />
+        </svg>
+        <div class="specimen-meta">
+          <p class="label">Primary form</p>
+          <p class="rationale">
+            A price tag cut with a T. Commerce is explicit, the silhouette is distinctive, and it
+            survives small sizes better than the awning. The hole and the letter compete slightly
+            at 16px; the final cut would widen the tag body and thicken the T. This is the most
+            direct “trade” read of the four.
+          </p>
+        </div>
+      </div>
+
+      <div class="tests">
+        <div class="test">
+          <span class="label">At size</span>
+          <div class="sizes">
+            <svg width="16" height="16" viewBox="0 0 48 48" role="img" aria-label="The Tag at 16 pixels"><use href="#mark-tag" /></svg>
+            <svg width="24" height="24" viewBox="0 0 48 48" role="img" aria-label="The Tag at 24 pixels"><use href="#mark-tag" /></svg>
+            <svg width="32" height="32" viewBox="0 0 48 48" role="img" aria-label="The Tag at 32 pixels"><use href="#mark-tag" /></svg>
+            <svg width="56" height="56" viewBox="0 0 48 48" role="img" aria-label="The Tag at 56 pixels"><use href="#mark-tag" /></svg>
+          </div>
+        </div>
+        <div class="test">
+          <span class="label">On ground</span>
+          <div class="grounds">
+            <span class="ground ground-paper"><svg width="40" height="40" viewBox="0 0 48 48" role="img" aria-label="The Tag on paper"><use href="#mark-tag" /></svg></span>
+            <span class="ground ground-green"><svg width="40" height="40" viewBox="0 0 48 48" role="img" aria-label="The Tag on green"><use href="#mark-tag" /></svg></span>
+            <span class="ground ground-ink"><svg width="40" height="40" viewBox="0 0 48 48" role="img" aria-label="The Tag on ink"><use href="#mark-tag" /></svg></span>
+          </div>
+        </div>
+      </div>
+    </article>
+
+    <article class="concept">
+      <header class="concept-head">
+        <span class="index">04</span>
+        <h2>The Stall</h2>
+      </header>
+      <p class="thesis">Stock, counter, trade.</p>
+
+      <div class="specimen">
+        <svg class="mark-lg" viewBox="0 0 48 48" role="img" aria-label="The Stall mark at large size">
+          <use href="#mark-stall" />
+        </svg>
+        <div class="specimen-meta">
+          <p class="label">Primary form</p>
+          <p class="rationale">
+            A stall roof over a counter, with a coin above. It reads as a market stand and scales
+            cleanly because the silhouette is three simple shapes. It is the most literal of the
+            four, which makes it friendly but less ownable; it needs a distinctive detail to avoid
+            looking like a generic shop icon.
+          </p>
+        </div>
+      </div>
+
+      <div class="tests">
+        <div class="test">
+          <span class="label">At size</span>
+          <div class="sizes">
+            <svg width="16" height="16" viewBox="0 0 48 48" role="img" aria-label="The Stall at 16 pixels"><use href="#mark-stall" /></svg>
+            <svg width="24" height="24" viewBox="0 0 48 48" role="img" aria-label="The Stall at 24 pixels"><use href="#mark-stall" /></svg>
+            <svg width="32" height="32" viewBox="0 0 48 48" role="img" aria-label="The Stall at 32 pixels"><use href="#mark-stall" /></svg>
+            <svg width="56" height="56" viewBox="0 0 48 48" role="img" aria-label="The Stall at 56 pixels"><use href="#mark-stall" /></svg>
+          </div>
+        </div>
+        <div class="test">
+          <span class="label">On ground</span>
+          <div class="grounds">
+            <span class="ground ground-paper"><svg width="40" height="40" viewBox="0 0 48 48" role="img" aria-label="The Stall on paper"><use href="#mark-stall" /></svg></span>
+            <span class="ground ground-green"><svg width="40" height="40" viewBox="0 0 48 48" role="img" aria-label="The Stall on green"><use href="#mark-stall" /></svg></span>
+            <span class="ground ground-ink"><svg width="40" height="40" viewBox="0 0 48 48" role="img" aria-label="The Stall on ink"><use href="#mark-stall" /></svg></span>
+          </div>
+        </div>
+      </div>
+    </article>
+  </main>
+
+  <section class="verdict">
+    <div>
+      <p class="eyebrow">Chosen</p>
+      <h2>The Stall.</h2>
+      <p>
+        Picked from this study. A market-stall roof over a counter, with a coin above: it reads as
+        a stand before it reads as an app, and the three simple shapes hold at 16px. The Beam and
+        the Tag remain the strongest alternatives if the mark is ever revisited.
+      </p>
+      <p>
+        One finding from the ground tests: the green tile disappears on green surfaces. For
+        marketing placements the icon needs a 1px light ring or a reversed tile. That applies to
+        every direction, not just the pick.
+      </p>
+    </div>
+
+    <div class="lockups">
+      <div class="lockup lockup-paper">
+        <svg width="44" height="44" viewBox="0 0 48 48" role="img" aria-label="The Stall lockup on paper"><use href="#mark-stall" /></svg>
+        <span class="wordmark">TradeFair</span>
+      </div>
+      <div class="lockup lockup-ink">
+        <svg width="44" height="44" viewBox="0 0 48 48" role="img" aria-label="The Stall lockup on ink"><use href="#mark-stall" /></svg>
+        <span class="wordmark">TradeFair</span>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer">
+    <span>TradeFair · mark study</span>
+    <span>Not final artwork</span>
+  </footer>
+</div>
