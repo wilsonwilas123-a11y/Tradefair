@@ -22,3 +22,6 @@ export type { SelectFieldProps, SelectOption } from './SelectField';
 
 export { BusinessTypeSelector } from './BusinessTypeSelector';
 export type { BusinessTypeSelectorProps, BusinessTypeOption } from './BusinessTypeSelector';
+
+export { AnimatedInput } from './AnimatedInput';
+export type { AnimatedInputProps } from './AnimatedInput';
