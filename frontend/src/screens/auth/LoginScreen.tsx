@@ -18,7 +18,8 @@ import CountryPicker, {
   type CountryCode,
 } from 'react-native-country-picker-modal';
 import { Input } from '@components/common';
-import { fontFamily } from '@theme';
+import { fontFamily, maxFontSizeMultipliers, typography, spacing } from '@theme';
+import { useResponsive, getMaxFontSizeMultiplier } from '@utils/scaling';
 import type { LoginCredentials, LoginIdentifierType } from '@services/api';
 import { AuthBrandHeader, authPalette, GoogleLogo } from './AuthShared';
 
@@ -27,6 +28,7 @@ interface LoginScreenProps {
   onLogin: (credentials: LoginCredentials) => Promise<void>;
   onGoogleLogin?: () => Promise<void>;
   onAppleLogin?: () => Promise<void>;
+  role?: 'business' | 'buyer';
 }
 
 const LOGIN_MODES: { id: LoginIdentifierType; label: string }[] = [
@@ -40,10 +42,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onLogin,
   onGoogleLogin,
   onAppleLogin,
+  role = 'business',
 }) => {
+  const { scale, verticalScale, scaleFont } = useResponsive();
+  const styles = makeStyles();
+  const isBuyer = role === 'buyer';
+  const modes = isBuyer ? LOGIN_MODES.filter((m) => m.id !== 'business_name') : LOGIN_MODES;
   const [mode, setMode] = useState<LoginIdentifierType>('phone');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [identifierError, setIdentifierError] = useState<string | undefined>(undefined);
+  const [passwordError, setPasswordError] = useState<string | undefined>(undefined);
   const [countryCode, setCountryCode] = useState<CountryCode>('NG');
   const [dialCode, setDialCode] = useState('234');
   const [countryPickerVisible, setCountryPickerVisible] = useState(false);
@@ -66,6 +75,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const handleModeChange = (nextMode: LoginIdentifierType) => {
     setMode(nextMode);
     setIdentifier('');
+    setIdentifierError(undefined);
+    setPasswordError(undefined);
   };
 
   const modeLabel =
@@ -80,24 +91,48 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         ? 'name@business.ng'
         : 'e.g. Adaeze Cold Room';
 
-  const handleLogin = async () => {
+  const validateLogin = (): boolean => {
     const raw = identifier.trim();
-    if (!raw || !password) {
-      Alert.alert('Missing details', `Enter your ${modeLabel.toLowerCase()} and password.`);
+    let ok = true;
+
+    if (!raw) {
+      setIdentifierError(`Enter your ${modeLabel.toLowerCase()}.`);
+      ok = false;
+    } else if (mode === 'email' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(raw)) {
+      setIdentifierError('Enter a valid email address.');
+      ok = false;
+    } else if (
+      mode === 'phone' &&
+      !/^\+?\d{7,15}$/.test(raw.replace(/[\s\-()]/g, ''))
+    ) {
+      setIdentifierError('Enter a valid phone number.');
+      ok = false;
+    } else if (mode === 'business_name' && raw.length < 2) {
+      setIdentifierError('Enter the name of your business.');
+      ok = false;
+    } else {
+      setIdentifierError(undefined);
+    }
+
+    if (!password) {
+      setPasswordError('Enter your password.');
+      ok = false;
+    } else {
+      setPasswordError(undefined);
+    }
+
+    return ok;
+  };
+
+  const handleLogin = async () => {
+    setIdentifierError(undefined);
+    setPasswordError(undefined);
+
+    if (!validateLogin()) {
       return;
     }
-    if (mode === 'email' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(raw)) {
-      Alert.alert('Invalid email', 'Enter a valid email address.');
-      return;
-    }
-    if (mode === 'phone' && !/^\+?\d{7,15}$/.test(raw.replace(/[\s\-()]/g, ''))) {
-      Alert.alert('Invalid phone number', 'Enter a valid phone number.');
-      return;
-    }
-    if (mode === 'business_name' && raw.length < 2) {
-      Alert.alert('Invalid business name', 'Enter the name of your business.');
-      return;
-    }
+
+    const raw = identifier.trim();
 
     setLoading(true);
     try {
@@ -150,13 +185,19 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             showsVerticalScrollIndicator={false}
           >
             <View style={styles.formIntro}>
-              <Text style={styles.title}>Welcome back</Text>
-              <Text style={styles.subtitle}>Sign in to continue to your business account.</Text>
+              <Text style={styles.title} maxFontSizeMultiplier={maxFontSizeMultipliers.headlineLg}>
+                Welcome back
+              </Text>
+              <Text style={styles.subtitle} maxFontSizeMultiplier={maxFontSizeMultipliers.bodyMd}>
+                {isBuyer
+                  ? 'Sign in to continue shopping with TradeFair.'
+                  : 'Sign in to continue to your business account.'}
+              </Text>
             </View>
 
             <View style={styles.form}>
               <View style={styles.modeRow} accessibilityRole="tablist">
-                {LOGIN_MODES.map((option) => {
+                {modes.map((option) => {
                   const selected = mode === option.id;
                   return (
                     <TouchableOpacity
@@ -170,6 +211,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                       <Text
                         style={[styles.modeText, selected && styles.modeTextSelected]}
                         numberOfLines={1}
+                        maxFontSizeMultiplier={maxFontSizeMultipliers.labelMd}
                       >
                         {option.label}
                       </Text>
@@ -181,7 +223,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <Input
                 label={modeLabel}
                 value={identifier}
-                onChangeText={setIdentifier}
+                error={identifierError}
+                onChangeText={(text) => {
+                  setIdentifier(text);
+                  setIdentifierError(undefined);
+                }}
                 placeholder={identifierPlaceholder}
                 keyboardType={
                   mode === 'phone' ? 'phone-pad' : mode === 'email' ? 'email-address' : 'default'
@@ -215,6 +261,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   )
                 }
               />
+
+              {identifierError && (
+                <Text style={styles.fieldError} maxFontSizeMultiplier={getMaxFontSizeMultiplier('badge')}>
+                  {identifierError}
+                </Text>
+              )}
 
               {mode === 'phone' && countryCode !== 'NG' && (
                 <View style={styles.regionNote}>
@@ -264,14 +316,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <Input
                 label="Password"
                 value={password}
-                onChangeText={setPassword}
+                error={passwordError}
+                onChangeText={(text) => {
+                  setPassword(text);
+                  setPasswordError(undefined);
+                }}
                 placeholder="Enter your password"
                 secureTextEntry={!showPassword}
                 autoCapitalize="none"
                 autoComplete="current-password"
                 leftAdornment={
                   <View style={styles.fieldIcon}>
-                    <Ionicons name="lock-closed-outline" size={19} color={authPalette.icon} />
+                    <Ionicons name="lock-closed-outline" size={scaleFont(16)} color={authPalette.icon} />
                   </View>
                 }
                 rightAdornment={
@@ -284,18 +340,26 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   >
                     <Ionicons
                       name={showPassword ? 'eye-off-outline' : 'eye-outline'}
-                      size={20}
+                      size={scaleFont(17)}
                       color={authPalette.icon}
                     />
                   </TouchableOpacity>
                 }
               />
 
+              {passwordError && (
+                <Text style={styles.fieldError} maxFontSizeMultiplier={getMaxFontSizeMultiplier('badge')}>
+                  {passwordError}
+                </Text>
+              )}
+
               <TouchableOpacity
                 style={styles.forgotPassword}
                 onPress={() => Alert.alert('Password reset', 'Password reset is not available yet.')}
               >
-                <Text style={styles.forgotText}>Forgot password?</Text>
+                <Text style={styles.forgotText} maxFontSizeMultiplier={maxFontSizeMultipliers.labelMd}>
+                  Forgot password?
+                </Text>
               </TouchableOpacity>
 
               <TouchableOpacity
@@ -304,17 +368,19 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 disabled={loading}
                 activeOpacity={0.82}
               >
-                <Text style={styles.primaryButtonText}>
+                <Text style={styles.primaryButtonText} maxFontSizeMultiplier={maxFontSizeMultipliers.button}>
                   {loading ? 'Signing in…' : 'Sign In'}
                 </Text>
                 {!loading && (
-                  <Ionicons name="arrow-forward" size={18} color={authPalette.white} />
+                  <Ionicons name="arrow-forward" size={scaleFont(15)} color={authPalette.white} />
                 )}
               </TouchableOpacity>
 
               <View style={styles.divider}>
                 <View style={styles.dividerRule} />
-                <Text style={styles.dividerLabel}>or continue with</Text>
+                <Text style={styles.dividerLabel} maxFontSizeMultiplier={maxFontSizeMultipliers.bodyMd}>
+                  or continue with
+                </Text>
                 <View style={styles.dividerRule} />
               </View>
 
@@ -325,8 +391,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   disabled={oauthLoading !== null}
                   activeOpacity={0.8}
                 >
-                  <GoogleLogo size={20} />
-                  <Text style={styles.socialText}>
+                  <GoogleLogo size={scaleFont(17)} />
+                  <Text style={styles.socialText} maxFontSizeMultiplier={maxFontSizeMultipliers.labelMd}>
                     {oauthLoading === 'google' ? 'Connecting…' : 'Google'}
                   </Text>
                 </TouchableOpacity>
@@ -336,8 +402,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                   disabled={oauthLoading !== null}
                   activeOpacity={0.8}
                 >
-                  <Ionicons name="logo-apple" size={20} color="#111814" />
-                  <Text style={styles.socialText}>
+                  <Ionicons name="logo-apple" size={scaleFont(17)} color="#111814" />
+                  <Text style={styles.socialText} maxFontSizeMultiplier={maxFontSizeMultipliers.labelMd}>
                     {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
                   </Text>
                 </TouchableOpacity>
@@ -346,9 +412,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </ScrollView>
 
           <View style={styles.footer}>
-            <Text style={styles.footerText}>Don&apos;t have an account? </Text>
-            <TouchableOpacity onPress={() => navigation.navigate('Signup')}>
-              <Text style={styles.footerLink}>Sign up</Text>
+            <Text style={styles.footerText} maxFontSizeMultiplier={maxFontSizeMultipliers.bodyMd}>
+              Don&apos;t have an account? </Text>
+            <TouchableOpacity onPress={() => navigation.navigate(isBuyer ? 'BuyerSignup' : 'Signup')}>
+              <Text style={styles.footerLink} maxFontSizeMultiplier={maxFontSizeMultipliers.labelMd}>
+                Sign up
+              </Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -357,143 +426,151 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  flex: { flex: 1 },
-  safeArea: { flex: 1, backgroundColor: authPalette.pale },
-  screen: { flex: 1, backgroundColor: authPalette.pale },
-  loginContent: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    paddingHorizontal: 24,
-    paddingVertical: 28,
-  },
-  formIntro: { marginBottom: 28 },
-  title: {
-    fontFamily: fontFamily.display,
-    color: authPalette.ink,
-    fontSize: 34,
-    lineHeight: 42,
-    fontWeight: '700',
-    letterSpacing: -0.6,
-  },
-  subtitle: {
-    fontFamily: fontFamily.body,
-    color: authPalette.muted,
-    fontSize: 16,
-    lineHeight: 24,
-    marginTop: 6,
-  },
-  form: { gap: 18 },
-  modeRow: {
-    flexDirection: 'row',
-    gap: 6,
-    backgroundColor: authPalette.headerBg,
-    borderRadius: 12,
-    padding: 4,
-  },
-  modePill: {
-    flex: 1,
-    minHeight: 40,
-    borderRadius: 9,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 4,
-  },
-  modePillSelected: { backgroundColor: authPalette.green },
-  modeText: {
-    fontFamily: fontFamily.label,
-    color: authPalette.muted,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  modeTextSelected: { color: authPalette.white },
-  fieldIcon: { width: 44, alignItems: 'center', justifyContent: 'center' },
-  countryAdornment: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    alignSelf: 'stretch',
-    paddingHorizontal: 12,
-    borderRightWidth: 1,
-    borderRightColor: '#E3E8E4',
-  },
-  countryFlag: { fontSize: 20, lineHeight: 24 },
-  countryDial: {
-    fontFamily: fontFamily.label,
-    color: authPalette.ink,
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  regionNote: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 7,
-    marginTop: -8,
-  },
-  regionNoteText: {
-    flex: 1,
-    fontFamily: fontFamily.body,
-    color: authPalette.muted,
-    fontSize: 13,
-    lineHeight: 19,
-  },
-  eyeButton: {
-    width: 48,
-    alignSelf: 'stretch',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  forgotPassword: {
-    alignSelf: 'flex-end',
-    marginTop: -6,
-    marginBottom: 2,
-    paddingVertical: 2,
-  },
-  forgotText: { fontFamily: fontFamily.label, color: authPalette.green, fontSize: 15, fontWeight: '600' },
-  primaryButton: {
-    minHeight: 56,
-    borderRadius: 12,
-    backgroundColor: authPalette.green,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 9,
-    marginTop: 2,
-  },
-  primaryButtonText: { fontFamily: fontFamily.headline, color: authPalette.white, fontSize: 18, fontWeight: '700' },
-  disabled: { opacity: 0.65 },
-  divider: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    marginTop: 10,
-    marginBottom: 2,
-  },
-  dividerRule: { flex: 1, height: 1, backgroundColor: authPalette.line },
-  dividerLabel: { fontFamily: fontFamily.body, color: authPalette.muted, fontSize: 14 },
-  socialRow: { flexDirection: 'row', gap: 12 },
-  socialButton: {
-    flex: 1,
-    minHeight: 56,
-    borderWidth: 1,
-    borderColor: authPalette.line,
-    borderRadius: 12,
-    backgroundColor: authPalette.white,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 9,
-  },
-  socialText: { fontFamily: fontFamily.label, color: '#111814', fontSize: 16, fontWeight: '600' },
-  footer: {
-    minHeight: 66,
-    borderTopWidth: 1,
-    borderTopColor: authPalette.border,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: authPalette.footerBg,
-  },
-  footerText: { fontFamily: fontFamily.body, color: authPalette.muted, fontSize: 16 },
-  footerLink: { fontFamily: fontFamily.label, color: authPalette.green, fontSize: 16, fontWeight: '700' },
-});
+function makeStyles() {
+  const { scale, verticalScale, scaleFont } = useResponsive();
+  return StyleSheet.create({
+    flex: { flex: 1 },
+    safeArea: { flex: 1, backgroundColor: authPalette.pale },
+    screen: { flex: 1, backgroundColor: authPalette.pale },
+    loginContent: {
+      flexGrow: 1,
+      justifyContent: 'center',
+      paddingHorizontal: scale(24),
+      paddingVertical: verticalScale(28),
+      maxWidth: 440,
+      alignSelf: 'center',
+      width: '100%',
+    },
+    formIntro: { marginBottom: verticalScale(28) },
+    title: {
+      fontFamily: fontFamily.display,
+      color: authPalette.ink,
+      fontSize: scaleFont(31),
+      lineHeight: scaleFont(39),
+      fontWeight: '700',
+      letterSpacing: -0.6,
+    },
+    subtitle: {
+      fontFamily: fontFamily.body,
+      color: authPalette.muted,
+      fontSize: scaleFont(13),
+      lineHeight: scaleFont(21),
+      marginTop: verticalScale(6),
+    },
+    form: { gap: verticalScale(18) },
+    modeRow: {
+      flexDirection: 'row',
+      gap: scale(6),
+      backgroundColor: authPalette.headerBg,
+      borderRadius: scale(12),
+      padding: scale(4),
+    },
+    modePill: {
+      flex: 1,
+      minHeight: Math.max(44, verticalScale(44)),
+      borderRadius: scale(9),
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: scale(4),
+    },
+    modePillSelected: { backgroundColor: authPalette.green },
+    modeText: {
+      fontFamily: fontFamily.label,
+      color: authPalette.muted,
+      fontSize: scaleFont(10),
+      fontWeight: '600',
+    },
+    modeTextSelected: { color: authPalette.white },
+    fieldIcon: { width: scale(44), alignItems: 'center', justifyContent: 'center' },
+    fieldError: { ...typography.labelSm, color: authPalette.error, marginTop: spacing.gutterXs },
+    countryAdornment: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: scale(5),
+      alignSelf: 'stretch',
+      paddingHorizontal: scale(12),
+      borderRightWidth: scale(1),
+      borderRightColor: '#E3E8E4',
+    },
+    countryFlag: { fontSize: scaleFont(17), lineHeight: scaleFont(21) },
+    countryDial: {
+      fontFamily: fontFamily.label,
+      color: authPalette.ink,
+      fontSize: scaleFont(12),
+      fontWeight: '600',
+    },
+    regionNote: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: scale(7),
+      marginTop: verticalScale(-8),
+    },
+    regionNoteText: {
+      flex: 1,
+      minWidth: 0,
+      fontFamily: fontFamily.body,
+      color: authPalette.muted,
+      fontSize: scaleFont(13),
+      lineHeight: scaleFont(19),
+    },
+    eyeButton: {
+      width: scale(48),
+      alignSelf: 'stretch',
+      justifyContent: 'center',
+      alignItems: 'center',
+    },
+    forgotPassword: {
+      alignSelf: 'flex-end',
+      marginTop: verticalScale(-6),
+      marginBottom: verticalScale(2),
+      paddingVertical: verticalScale(2),
+    },
+    forgotText: { fontFamily: fontFamily.label, color: authPalette.green, fontSize: scaleFont(12), fontWeight: '600' },
+    primaryButton: {
+      minHeight: verticalScale(56),
+      borderRadius: scale(12),
+      backgroundColor: authPalette.green,
+      flexDirection: 'row',
+      justifyContent: 'center',
+      alignItems: 'center',
+      gap: scale(9),
+      marginTop: verticalScale(2),
+    },
+    primaryButtonText: { fontFamily: fontFamily.headline, color: authPalette.white, fontSize: scaleFont(15), fontWeight: '700' },
+    disabled: { opacity: 0.65 },
+    divider: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: scale(12),
+      marginTop: verticalScale(10),
+      marginBottom: verticalScale(2),
+    },
+    dividerRule: { flex: 1, height: scale(1), backgroundColor: authPalette.line },
+    dividerLabel: { fontFamily: fontFamily.body, color: authPalette.muted, fontSize: scaleFont(14) },
+    socialRow: { flexDirection: 'row', gap: scale(12) },
+    socialButton: {
+      flex: 1,
+      minHeight: verticalScale(56),
+      borderWidth: scale(1),
+      borderColor: authPalette.line,
+      borderRadius: scale(12),
+      backgroundColor: authPalette.white,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: scale(9),
+    },
+    socialText: { fontFamily: fontFamily.label, color: '#111814', fontSize: scaleFont(13), fontWeight: '600' },
+    footer: {
+      minHeight: verticalScale(66),
+      borderTopWidth: scale(1),
+      borderTopColor: authPalette.border,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: authPalette.footerBg,
+    },
+    footerText: { fontFamily: fontFamily.body, color: authPalette.muted, fontSize: scaleFont(13) },
+    footerLink: { fontFamily: fontFamily.label, color: authPalette.green, fontSize: scaleFont(13), fontWeight: '700' },
+  });
+}
