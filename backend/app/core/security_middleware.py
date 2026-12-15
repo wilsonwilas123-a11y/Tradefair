@@ -3,6 +3,7 @@ Security middleware and utilities for multi-layer protection.
 """
 from datetime import timedelta
 from typing import Callable, Optional
+from urllib.parse import unquote
 import hashlib
 import json
 import re
@@ -12,7 +13,7 @@ from fastapi import Request, Response, HTTPException, status
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
 from app.core.security import decode_token
 from app.core.time import utc_now
 
@@ -89,6 +90,95 @@ def is_health_path(path: str) -> bool:
     return path == HEALTH_PREFIX or path.startswith(HEALTH_PREFIX + "/")
 
 
+# Injection patterns matched against the DECODED path + query string.
+#
+# Deliberately narrower than the original list in two places, both verified:
+#   * The old bare `;` and `--` clauses rejected ordinary text — a search for
+#     "ACME--co" and a filter "rice;beans" both returned 400. Comment tokens are
+#     kept (`--` at a word end, `/*`, `*/`) because they do appear in injection
+#     payloads, but a lone semicolon is matched only when a SQL keyword follows.
+#   * The old `on\w+\s*=` matched any parameter whose name started with "on", so
+#     "?on_sale=true" and "?online=1" were rejected. Inline handlers are detected
+#     only when a script call follows, e.g. `onerror=alert(1)`.
+# Everything the old list caught that is a real attack is still caught: the
+# corpus comparison for this change is recorded in
+# tests/test_security_middleware.py::test_no_regression_against_previous_pattern_set.
+_SUSPICIOUS_RE = re.compile(
+    "|".join(
+        [
+            # --- SQL injection ---
+            r"\bunion\b[\s\S]{0,80}?\bselect\b",
+            r"\bselect\b[\s\S]{0,80}?\bfrom\b",
+            r"\binsert\b[\s\S]{0,40}?\binto\b",
+            r"\bupdate\b[\s\S]{0,60}?\bset\b",
+            r"\bdelete\b[\s\S]{0,40}?\bfrom\b",
+            r"\bdrop\b[\s\S]{0,20}?\b(table|database|schema)\b",
+            r"\balter\b[\s\S]{0,20}?\btable\b",
+            r"\btruncate\b[\s\S]{0,20}?\btable\b",
+            r"\b(exec|execute)\b[\s\S]{0,20}?\b(sp_|xp_)",
+            r"\bgrant\b[\s\S]{0,20}?\b(select|insert|update|delete|all)\b",
+            r"\binformation_schema\b",
+            r"\b(sleep|benchmark|pg_sleep)\s*\(",
+            r";\s*(select|insert|update|delete|drop|alter|create|grant|truncate)\b",
+            r"'\s*(or|and)\s+'?\d+'?\s*=\s*'?\d+'?",
+            r"\b(or|and)\s+\d+\s*=\s*\d+",
+            # Comment/terminator tokens, but only where they read as SQL: "--"
+            # must be followed by whitespace or end of input, so an ordinary
+            # product name like "ACME--co" is not rejected.
+            r"--(\s|$)",
+            r"/\*|\*/",
+            # --- HTML / script injection ---
+            r"<\s*/?\s*script\b",
+            r"<\s*(iframe|object|embed|meta|link|style|svg|img|body|form|base)\b",
+            r"(javascript|vbscript|livescript)\s*:",
+            r"data\s*:\s*text\s*/\s*html",
+            r"\bon[a-z]{3,}\s*=\s*[\"']?[a-z0-9_.]*\s*\(",
+            r"expression\s*\(",
+            r"@\{[^}]*\}|\$\{[^}]*\}",
+        ]
+    ),
+    re.IGNORECASE,
+)
+
+
+def _scan_text(request: Request) -> str:
+    """Decoded path + query parameters, as one string for pattern matching."""
+    parts = [unquote(request.scope.get("path") or request.url.path)]
+    try:
+        # multi_items() yields values the parser already percent-decoded.
+        parts += [f"{key}={value}" for key, value in request.query_params.multi_items()]
+    except Exception:  # pragma: no cover - malformed encoding
+        parts.append(unquote(request.url.query))
+    return "\n".join(parts)
+
+
+def apply_security_headers(response: Response, settings: "Settings | None" = None) -> Response:
+    """Add the baseline security headers to a response.
+
+    Shared because the rate limiter short-circuits outside SecurityMiddleware:
+    without this, a 429 leaves with no headers at all.
+    """
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-XSS-Protection"] = "1; mode=block"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+
+    app_settings = settings if settings is not None else get_settings()
+    if app_settings.APP_ENV == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
+            "style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: https:; "
+            "font-src 'self'; "
+            "connect-src 'self'; "
+            "frame-ancestors 'none';"
+        )
+    return response
+
+
 def get_client_identifier(request: Request) -> str:
     """Get unique identifier for client (IP + User-Agent hash)."""
     ip = request.client.host if request.client else "unknown"
@@ -131,7 +221,7 @@ async def rate_limit_middleware(
     allowed, headers = rate_limiter.is_allowed(client_id, max_requests, window_seconds)
 
     if not allowed:
-        return JSONResponse(
+        throttled = JSONResponse(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             content={
                 "detail": "Rate limit exceeded. Please slow down.",
@@ -144,6 +234,9 @@ async def rate_limit_middleware(
                 "Retry-After": str(window_seconds),
             },
         )
+        # The rate limiter sits outside SecurityMiddleware, so nothing else would
+        # add these headers to a throttled response.
+        return apply_security_headers(throttled, get_settings())
 
     response = await call_next(request)
     response.headers["X-RateLimit-Limit"] = str(headers["limit"])
@@ -188,60 +281,24 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         return response
 
     def _is_suspicious_request(self, request: Request) -> bool:
-        """Detect suspicious request patterns."""
-        # Check for SQL injection patterns in query params
-        sql_patterns = [
-            r"(\bunion\b.*\bselect\b)",
-            r"(\bselect\b.*\bfrom\b)",
-            r"(\binsert\b.*\binto\b)",
-            r"(\bupdate\b.*\bset\b)",
-            r"(\bdelete\b.*\bfrom\b)",
-            r"(\bdrop\b.*\btable\b)",
-            r"(--|;|/\*|\*/)",
-            r"(\bor\b\s+\d+\s*=\s*\d+)",
-            r"(\band\b\s+\d+\s*=\s*\d+)",
-        ]
+        """Detect injection attempts in the path and query string.
 
-        query_string = str(request.query_params).lower()
-        for pattern in sql_patterns:
-            if re.search(pattern, query_string, re.IGNORECASE):
-                return True
+        The text is matched **decoded**. `str(request.query_params)` re-applies
+        percent-encoding (Starlette's `QueryParams.__str__` calls `urlencode`), so
+        `<script>` used to arrive as `%3Cscript%3E` and every HTML pattern below was
+        dead code. Query values are read from `multi_items()` (already decoded by
+        the parser) and the path is unquoted explicitly.
 
-        # Check for XSS patterns
-        xss_patterns = [
-            r"<script[^>]*>",
-            r"javascript:",
-            r"on\w+\s*=",
-            r"<iframe[^>]*>",
-            r"<object[^>]*>",
-            r"<embed[^>]*>",
-        ]
-
-        for pattern in xss_patterns:
-            if re.search(pattern, query_string, re.IGNORECASE):
-                return True
-
-        return False
+        Scope note: this is defence in depth for query strings and paths only. The
+        real SQLi control is SQLAlchemy's bound parameters; the real XSS control is
+        output encoding on any surface that renders stored text. Request bodies are
+        validated by Pydantic and are not pattern-scanned here.
+        """
+        return bool(_SUSPICIOUS_RE.search(_scan_text(request)))
 
     def _add_security_headers(self, response: Response) -> None:
-        """Add security headers to response."""
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["X-Frame-Options"] = "DENY"
-        response.headers["X-XSS-Protection"] = "1; mode=block"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
-
-        if self.settings.APP_ENV == "production":
-            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
-            response.headers["Content-Security-Policy"] = (
-                "default-src 'self'; "
-                "script-src 'self' 'unsafe-inline' 'unsafe-eval'; "
-                "style-src 'self' 'unsafe-inline'; "
-                "img-src 'self' data: https:; "
-                "font-src 'self'; "
-                "connect-src 'self'; "
-                "frame-ancestors 'none';"
-            )
+        """Add security headers to response (shared with the rate limiter)."""
+        apply_security_headers(response, self.settings)
 
 
 _COMMON_PASSWORDS = {
