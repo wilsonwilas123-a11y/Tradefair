@@ -1,8 +1,10 @@
 # TradeFair — Implementation Status
 
 **As of:** 2026-12-15 · **Branch:** `main` · **Stage 5 code:** `343b09c`, repaired by the
-defect pass `99e7ddb`. **Stage reached:** Stage 5 of the execution sequence (business
-management APIs) — code done except employee/role endpoints, both engines green.
+defect pass `99e7ddb`, completed by the staff/role endpoints `00f5b60`. **Stage reached:**
+Stage 5 of the execution sequence (business management APIs) — **complete except branch-scoped
+access control**, which is not enforced anywhere (see "Named gaps"). Both engines green:
+200 passed + 2 skipped on SQLite, 202 passed on Postgres 18.6.
 Supersedes `TRADEFAIR_PROGRESS.md` (2026-12-09) and the "What Works Right Now"
 section of `BUILD_COMPLETE.md`, both of which are stale; both now carry a banner pointing here
 instead of being deleted.
@@ -23,7 +25,7 @@ no deployments, no paid infrastructure, no cloud accounts were created.
 | 3c | Auth modernization: HS256 → RS256, kid/rotation/revocation, JWKS; password reset made real | ✅ **done this session** |
 | 3d | International eligibility: entitlement engine, plans/subscriptions/overrides, verified payment callbacks, audit trail | ✅ **done this session** → `docs/ENTITLEMENTS.md` |
 | 4 | Five-service preparation (registry, channel, health, schemas, roles, guide) | ✅ **done and verified this session** |
-| 5 | Business management APIs (products, sales, expenses, customers, debts, employees, branches) | ⚠️ **mostly done this session** — catalogue, stock, sales/payments, expenses, bills, dashboard, debts, audit (27 routes) landed as `343b09c`, then read back and repaired in a defect pass (see below); **employee and role management endpoints are not built**, roles are still created by onboarding and by operators |
+| 5 | Business management APIs (products, sales, expenses, customers, debts, employees, branches) | ✅ **done this session** — catalogue, stock, sales/payments, expenses, bills, dashboard, debts, audit (27 routes) landed as `343b09c`, read back and repaired in a defect pass (`99e7ddb`, 17 bugs), then completed by employee and role management (`00f5b60`, 10 operations). **Caveat that keeps this off the "fully done" list:** `membership.branch_id` is recorded but never enforced, so multi-branch access control does not exist yet |
 | 6 | Offline synchronization | ❌ not started |
 | 7 | Marketplace & communication | ❌ not started |
 | 8 | Analytics & AI | ❌ not started |
@@ -64,6 +66,8 @@ deviations recorded in its "Execution notes" section).
 
 | `fe2a563` | feat(billing): entitlement engine, subscription model and verified payment path |
 | `343b09c` | feat(trade): business management APIs — catalogue, sales, expenses, bills, reporting |
+| `99e7ddb` | fix(trade): seventeen defects found by reading the stage 5 code back |
+| `00f5b60` | feat(staff): employee and role endpoints, plus the permission tests they unblocked |
 
 ## Stage 5 defect pass
 
@@ -96,7 +100,69 @@ pattern builder and the query-count level rather than at the HTTP edge).
 Nothing here was found by a test that was already written — the original 40 trade tests
 passed with all of these present, which is the point of the pass.
 
-## Test inventory — 180 collected
+## Stage 5b — employees, roles, and the tests that needed them
+
+`00f5b60`. Stage 5 was marked "code done except employee/role endpoints", and that exception
+mattered more than it sounded: it was the reason the permission tests were weak. This section
+records what was found when the endpoints were built, because two of the six findings were
+invisible to the suite that was already passing.
+
+| Finding | How it showed up | Fix |
+| --- | --- | --- |
+| No employee or role surface existed | `businesses/router.py` had business CRUD, onboarding and branches only — roles could be created by nothing except `create_business()` or a test writing rows | `app/modules/businesses/staff.py` + 10 operations: list/add/get/patch staff, deactivate/restore, list/create/update/delete roles |
+| Built-in roles were mutable | `tests/trade_support.add_member()` reused the role named `Cashier` and **overwrote its permissions**, because `roles` is unique on `(business_id, name)`. Two tests did this, so the "cashier cannot read the books" cases were asserting against a role the test had just edited — green either way, proving nothing | `is_system` rows refuse rename, re-permission and deletion (409, with the reason). The helper now raises instead of rewriting; the two tests use a custom role or the shipped one, unchanged assertions |
+| `list_roles` would 500 in production | Membership counts were computed with a LEFT JOIN + `GROUP BY roles.permissions`. **Runs on SQLite, fails on Postgres**: `json` has no equality operator so it cannot be a grouping key — `could not identify an equality operator for type json` | Correlated scalar subqueries in one statement (`held_now` / `held_ever`). Locked by `tests/test_staff_postgres.py`: verified to fail when the join form is put back, while the SQLite suite stays green |
+| Money records never said who made them | `created_by` / `actor_id` were written on every sale, expense, bill and movement, and returned by no response model — "who sold this?" had no answer over HTTP | Exposed on `SaleOut`, `ExpenseOut`, `BillOut`, `MovementOut`. Plain columns, so no join, no extra query, and the `/debts` query-count bound is untouched |
+| The generic PATCH field routed around the reason guard | `PATCH /employees/{id} {"is_active": false}` performs the same change the guarded `/deactivate` route does, but has no reason field | Deactivation through PATCH is refused (422) with a pointer to the route that records why; restoring stays allowed |
+| An audit row pointed at nothing | `employee.add` stored `entity_id="pending"`: a new membership has no id until flush, and `write_audit` evaluates its argument before it runs | Explicit `flush()` before the audit call. The test asserting `entity_id == membership_id` fails when the flush is removed |
+
+Each of the last four was checked by **reverting the fix and re-running the test**, not by
+reading the diff: escalation check off → `test_a_manager_cannot_grant_permissions_they_do_not_hold`
+fails; built-in immutability off → `test_owner_role_holds_every_permission_and_cannot_be_diluted`
+fails; owner-deactivation guard off → `test_the_owner_cannot_be_demoted_or_removed` fails; join+group
+back → the Postgres test fails and the SQLite suite does not.
+
+The rules the endpoints enforce, with the reason each exists (all four are in the module
+docstring too):
+
+- **Grant only what you hold.** `_assert_no_escalation` runs on role creation, role editing
+  *and* role assignment — an existing over-privileged role is as good a ladder as a new one.
+  Without it, `roles:manage` is a skeleton key: add `financials:read` to your own role, read
+  the P&L you were hired to be kept from, hand that role to a friend.
+- **System roles are immutable.** Owner and Cashier are the shape every business starts with.
+  A manager who could re-permission Cashier could demote (or widen) every cashier at once.
+- **Ownership is a column on the membership, never a role.** No route here writes `is_owner`,
+  so role editing cannot mint an owner and an owner cannot be demoted, deactivated or removed
+  through the API — the refusal names the reason instead of pretending it is supported.
+- **People are deactivated, not deleted.** Invoices, payments and stock movements point at
+  them; `audit_events.actor_label` snapshots the name at the time of the action.
+
+Also new: `employees:read` and `roles:manage` in `ALL_PERMISSIONS` (18 keys), so seeing the
+staff list is separable from editing it; and alembic `20261215_06`, which backfills those two
+keys into existing built-in Owner rows so `GET /roles` stops understating an owner's access.
+That migration duplicates the registry rather than importing it — a migration has to mean the
+same thing in five years — and `test_owner_backfill_matches_the_live_registry` fails if the two
+lists drift apart. It leaves hand-edited rows, the Cashier role, and non-system roles that
+happen to be called "Owner" untouched, which the roundtrip test seeds and asserts.
+
+## Named gaps this stage did not close
+
+- **Branch scoping does not exist.** `business_memberships.branch_id` is stored and returned,
+  and nothing reads it for enforcement: `grep -rn "\.membership\b" app/modules/` returns one
+  hit, the `is_owner` check in `staff.py`. `resolve_branch()` validates that a branch belongs to
+  the *business*, never to the caller. So an employee pinned to one stall can still write against
+  another in the same business, and `GET /sales?branch_id=` returns any branch's records. The
+  field is therefore honest only as assignment metadata, and the staff endpoints should not be
+  read as having implemented per-branch permissions.
+- **No invitations.** `POST /employees` needs an existing account and says so in the 404
+  ("Ask them to register first — invitations are not supported yet").
+- **No ownership transfer, and no way to remove an owner.** Deliberate: `roles.role_id` is
+  `RESTRICT`, so deleting the owner's row would strand the business rather than hand it over.
+- `employees_have_phones` is now set to `true` by inference when the first hired person has a
+  phone number, which overwrites a "no" the owner gave in the survey with a fact about the
+  staff they then hired. Defensible, but it is a silent change of meaning for that column.
+
+## Test inventory — 202 collected
 
 | File | Tests | Nature |
 | --- | --- | --- |
@@ -107,7 +173,9 @@ passed with all of these present, which is the point of the pass.
 | `test_service_registry.py` | 3 | new (task 2) |
 | `test_service_channel.py` | 2 | new (task 3) |
 | `test_service_health.py` | 15 | new (task 4) |
-| `test_service_schemas_migration.py` | 4 | new (task 5); 1 needs a live Postgres |
+| `test_service_schemas_migration.py` | 6 | new (task 5), 2 added by `00f5b60` (the Owner-role backfill: registry-match guard + a seeded-database roundtrip); 2 need a live Postgres |
+| `test_staff.py` | 19 | new (`00f5b60`): built-in roles immutable, owner role = registry, hire/validate/reinstate, real cashier gating, immediate role effect, deactivate keeps history, owner cannot be demoted, escalation refused, unknown keys refused, deletion guards, outsider 404s, migration roundtrip |
+| `test_staff_postgres.py` | 1 | new (`00f5b60`): the staff queries against a migrated Postgres 18.6 schema — skipped without `TF_TEST_PG_ADMIN_URL` |
 | `test_security_middleware.py` | 29 | new (security pass): blocked vs. allowed corpus, throttled-response headers, regression guard vs. the old pattern list |
 | `test_auth_keys.py` | 18 | new (auth stage): RS256 + kid, JWKS has no private material, algorithm-confusion forgery, `alg:none`, unknown kid, rotation, revocation, HS256 window on/off, prod refuses to boot, tampered payload |
 | `test_password_reset.py` | 9 | new (auth stage): full reset flow, single use, attempt burn, sessions revoked, hashed at rest, token unusable for API access |
@@ -118,8 +186,9 @@ passed with all of these present, which is the point of the pass.
 | `test_service_schemas_migration.py` | 4 | five assertion sites updated across three tests this stage: expected head `20261215_05`, the trade table set enumerated by name, `public_tables == 23`, `fks == 52`; the eight baseline FKs are still pinned separately so a dropped one cannot hide inside a larger total |
 | `test_entitlements.py` | 20 | new (eligibility stage): the brief's ten mandatory cases plus override/deny-all precedence, admin-only surfaces, self-grant refusal, unsigned, mis-signed, replayed and cross-account payment callbacks, plan-carried full access, expiry and cancellation, inactive account, phone-change recalculation + audit + rate cap, provider-absent 503, empty free-feature set |
 
-**59 stage-5 tests** are new (9 + 15 + 16 + 19); no pre-existing test was deleted to make
-room for them.
+**79 stage-5 tests** are new (9 + 15 + 16 + 19 + 19 + 1), counting `00f5b60`; no pre-existing
+test was deleted to make room for them. The suite grew 100 → 120 → 180 → 202 across the
+session, and the two skips are the opt-in Postgres tier.
 One **vacuous** test written earlier in this stage (`test_dashboard_period_is_lagos_days`,
 whose body was `x = (...) if False else None`) was removed and replaced by a real
 `test_dashboard_days_are_lagos_days` that asserts a 00:30 Lagos sale lands on the 14th and
@@ -156,15 +225,16 @@ $ TF_TEST_PG_ADMIN_URL=postgresql+psycopg://tf@127.0.0.1:55432/postgres python -
 
 | Engine | Command | Result |
 | --- | --- | --- |
-| SQLite (dev/CI default) | `python -m pytest -q` | **179 passed, 1 skipped** (97s) |
-| PostgreSQL 18.6 (local, throwaway) | `TF_TEST_PG_ADMIN_URL=postgresql+psycopg://... python -m pytest -q` | **180 passed, 0 skipped** (96s) |
+| SQLite (dev/CI default) | `python -m pytest -q` | **200 passed, 2 skipped** (120s) — as of `00f5b60`. Stage 5's defect pass recorded 179 passed + 1 skipped (97s) |
+| PostgreSQL 18.6 (local, throwaway) | `TF_TEST_PG_ADMIN_URL=postgresql+psycopg://tf@127.0.0.1:55432/postgres python -m pytest -q` | **202 passed, 0 skipped** (123s) — as of `00f5b60`. Stage 5's defect pass recorded 180 passed (96s) |
 | Migrations on Postgres (as of the eligibility stage) | `alembic upgrade head` on a fresh `tf_ent` DB | 4 revisions applied; `schemas=5 public_tables=13 fks=15 head=20261215_04`; the six entitlement tables present (`plans` 11 cols … `eligibility_audit_logs` 7). Superseded for the current head by the trade-migration row below |
 | Migration rollback on Postgres | `alembic downgrade 20261215_03` → `upgrade head` **with a pre-existing user row** | tables and `users.is_admin` dropped then recreated; the seed row survived and came back with `is_admin = false` (server default) |
-| Trade migration on Postgres | fresh `tf_trade` DB, `alembic upgrade head` | `schemas=5 app_tables=23 fks=52 head=20261215_05 tables_in_schemas=0`; money columns are `bigint`, quantities `numeric(14,3)`, timestamps `timestamptz`; enum columns are `varchar` (no native Postgres enum, so no type-change migration later) |
+| Staff migration on Postgres (`00f5b60`) | fresh `tf_staff` DB, `alembic upgrade head` | 6 revisions; `head = 20261215_06`; data-only revision applies cleanly and `GET /roles` reports 18 permissions for Owner |
+| Trade migration on Postgres (as of `343b09c`) | fresh `tf_trade` DB, `alembic upgrade head` | `schemas=5 app_tables=23 fks=52 head=20261215_05 tables_in_schemas=0`; money columns are `bigint`, quantities `numeric(14,3)`, timestamps `timestamptz`; enum columns are `varchar` (no native Postgres enum, so no type-change migration later) |
 | Trade migration is reversible with data present | insert user/business/branch/products/movement, `downgrade 20261215_04`, `upgrade head` | 23 → 12 → 23 tables; `users` and `businesses` rows survived both directions (1/1); trade rows are gone by definition — the tables they lived in were dropped |
 | No accidental FK loss | baseline-only FK count on the migrated DB | still exactly 8, asserted in-test |
 | Defect pass proof | each suspicion was reproduced against the running app before being fixed (`probe_bugs.py`, since removed — the findings survive as `test_trade_defects.py`) | 17 confirmed bugs, each failing before its fix and passing after; e.g. the duplicate-line sale returned **201 with on_hand −3.0**, and `/debts` with 12 invoices issued **38 SELECTs** |
-| Route surface | `create_app()` + `/openapi.json` | **68 operations on 57 paths**, of which 27 are business-scoped trade routes; `docs/API_DOCUMENTATION.md` tables are generated from this and a test fails if they drift |
+| Route surface | `create_app()` + `/openapi.json` | **78 operations on 63 paths** (was 68 on 57). 34 of the paths are business-scoped and carry 48 operations: 38 trade + the **10 staff operations** on 6 paths added by `00f5b60`; `docs/API_DOCUMENTATION.md` tables are generated from this and a test fails if they drift |
 | Stock cannot go negative | receive 4 yams, sell 6 | `409` whose detail names the available quantity (`4.0`); afterwards `count(Sale) == 0` and `count(StockMovement) == 1` — the receipt only, nothing half-written |
 | A stock count cannot push below zero | 3 garri on hand, adjust by −5 | `409`, detail contains `below zero` |
 | Payment state is derived | invoice total 400,000, pay 150,000, then 250,000 | after the first: `received_minor` 150,000, `balance_minor` 250,000, `status` `partial`; after the second: `settled`, `balance_minor` 0, payment rows `[150000, 250000]`. No request ever set `status` |
@@ -224,14 +294,14 @@ Every row below was executed; the result column is the literal outcome.
 
 ## Honest limitations
 
-0. **Stage 5 is not finished.** Employee and role management has no HTTP API: `roles` and
-   `business_memberships` are written only by `create_business()` (Owner + Cashier) and by
-   direct database access in tests. Until that exists, a seller cannot add a cashier at all.
-   Because `roles(business_id, name)` is unique and every business already owns a Cashier
-   role, `tests/trade_support.add_member()` **overwrites the permissions on that existing
-   role** instead of creating one. That is a test-support shortcut, not product behaviour, and
-   it is one reason the role API should come next: permission tests cannot currently hold two
-   different cashier roles in one business.
+0. **Stage 5's employee/role gap is closed (`00f5b60`); the branch half of it is not.** The
+   limitation recorded here until this commit was exactly right: `roles` and
+   `business_memberships` were written only by `create_business()` and by direct database
+   access in tests, and `tests/trade_support.add_member()` **overwrote the permissions on the
+   existing Cashier role** because `roles(business_id, name)` is unique. There are now ten
+   staff operations, the helper refuses to rewrite a role, and the two tests that relied on the
+   rewrite assert the same outcomes against roles they did not edit. What remains is item 7:
+   branch assignment exists as data, and no query enforces it.
 
 1. **Co-located by design.** All five services still run in one FastAPI process; no
    service was extracted and no deployment exists. The plan delivered seams, not splits.
@@ -247,8 +317,17 @@ Every row below was executed; the result column is the literal outcome.
 5. **The gateway does not exist.** `/health/services` is the routing table of record;
    there is no router enforcing it.
 6. **Postgres tier of the test suite is opt-in** (`TF_TEST_PG_ADMIN_URL`), so a CI run
-   without a database validates the SQLite path only.
-7. **Frontend checks not run** here — no `node_modules` in the sandbox; no frontend file
+   without a database validates the SQLite path only. That is not cosmetic: the `GROUP BY`
+   on a `json` column in the new roles query was a Postgres-only 500, and only the opt-in
+   tier sees it. Two tests now depend on that tier, so a green CI run without a database is
+   a weaker claim than a green run with one.
+7. **Branch access control does not exist** — see "Named gaps". Employee branch assignment is
+   stored and displayed, and no query filters on it.
+8. **The stage-5b suite runs against in-memory SQLite for the HTTP cases.** The Postgres test
+   exercises the same service functions through a session, not through the ASGI app, so an
+   engine-specific problem in a *request path* (dependency caching, JSON response encoding)
+   would still only be caught by SQLite.
+9. **Frontend checks not run** here — no `node_modules` in the sandbox; no frontend file
    was modified by any of the six tasks.
 
 ## Next stage
@@ -260,40 +339,20 @@ closes G10; `client_reference` uniqueness is the guard G4/P10 will build on).
 
 Recommended order from here:
 
-1. **Employee and role management (the rest of Priority 9)** — `POST /businesses/{id}/employees`,
-   role CRUD and permission editing. Everything downstream of it (a cashier who cannot see the
-   P&L) is already gated and tested, but today only onboarding's two built-in roles exist and a
-   seller cannot hire anyone. Tests also need this: `add_member` currently overwrites the
-   built-in Cashier role's permissions because `(business_id, name)` is unique.
-2. **Offline synchronization (Priority 10, gaps G4/G5)** — the tables are already shaped for it
-   (`client_reference`, `business_id` on every row, void-instead-of-delete, derived stock).
-   What is missing is the sync protocol itself: a device identity, an `updated_at`-based
-   delta endpoint per table, conflict rules, and a queue drain on the client.
-3. **Per-service Dockerfiles + independent startup, then the gateway (P3, P4)** — evidence
-   in `docs/MULTICLOUD_MIGRATION.md` currently shows RS256/JWKS as the only satisfied
-   portability prerequisite.
-4. **Phase A schema separation + Postgres in CI (P5, P7)** — the trade tables joined the
-   entitlement ones in `public` and use the same `String(36)` id convention, so the move stays
-   mechanical once CI can run Postgres.
-2. **Per-service Dockerfiles + independent startup, then the gateway (P3, P4)** — evidence
-   in `docs/MULTICLOUD_MIGRATION.md` currently shows RS256/JWKS as the only satisfied
-   portability prerequisite.
-3. **Phase A schema separation + Postgres in CI (P5, P7)** — the entitlement tables are in
-   `public` like the rest and carry the same `String(36)` id convention, so the move is
-   mechanical once CI can run Postgres.
+1. **Branch-scoped access control** (the remaining half of Priority 9's "employees").
+   `require_business_access` should return the caller's branch, and every business-scoped
+   query should filter by it unless the actor holds a business-wide permission. This is a
+   change to code that is already tested, so it needs new tests at the same time — including
+   on Postgres.
+2. **Offline synchronization (stage 6)** — the client is built for it and the server is not.
+   `client_reference` uniqueness on sales/expenses/bills is the idempotency handle it needs
+   (`409` carrying the existing id on retry), and `audit_events.created_at` plus
+   `stock_movements` append-only rows give a change feed to sync against.
+3. **Invitations** — `POST /employees` currently requires the employee to have registered.
+4. Frontend integration onto these endpoints, then deployment readiness (nothing is deployed;
+   no CI runs the Postgres tier today).
 
-Also queued from the brief: `InternalServiceChannel` call sites with retries/tracing (P6),
-device signatures + replay protection (P8, gap G4), marketplace/chat (P11), analytics/AI
-(P12), frontend screens against real APIs (P13), deployment (P14). Still-absent documents
-from the eleven required: `DATABASE_ARCHITECTURE.md`, `DEPLOYMENT.md`, `OFFLINE_SYNC.md`.
-`API_DOCUMENTATION.md` was written this stage and is generated from the app's own OpenAPI
-document (`backend/scripts/dump_api_docs.py`), with a test that fails if it drifts.
-
-Open items I created this stage, deliberately left undone rather than faked:
-
-- No live payment provider adapter (no account, and guessing signature schemes is worse
-  than admitting the gap). `POST /billing/checkout` answers 503 until one exists.
-- No admin UI; `is_admin` is set with SQL by an operator, on purpose.
-- No email delivery for number-change notification (gap G7 still applies).
-- The 30-day phone-change cap counts audit rows, so clearing that log would reset it —
-  the log is append-only from the app's side but has no DB-level protection yet.
+The employee and role work that used to head this list is done: `00f5b60`
+(`GET|POST /businesses/{id}/employees`, `GET|PATCH /businesses/{id}/employees/{membership_id}`,
+`POST .../{membership_id}/deactivate|restore`, `GET|POST /businesses/{id}/roles`,
+`PATCH|DELETE /businesses/{id}/roles/{role_id}`), with 19 HTTP tests and 1 Postgres test.
