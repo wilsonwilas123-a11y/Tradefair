@@ -14,6 +14,7 @@ import {
   ActivityIndicator,
 } from 'react-native';
 import { colors, typography, spacing, borderRadius } from '@theme';
+import { getMaxFontSizeMultiplier } from '@utils/scaling';
 
 export interface ButtonProps {
   title: string;
@@ -61,13 +62,16 @@ export const Button: React.FC<ButtonProps> = ({
       onPress={onPress}
       disabled={disabled || loading}
       activeOpacity={0.7}
+      accessibilityRole="button"
     >
       {loading ? (
         <ActivityIndicator
           color={variant === 'primary' ? colors.onPrimary : colors.primary}
         />
       ) : (
-        <Text style={textStyles}>{title}</Text>
+        <Text style={textStyles} maxFontSizeMultiplier={getMaxFontSizeMultiplier('button')}>
+          {title}
+        </Text>
       )}
     </TouchableOpacity>
   );

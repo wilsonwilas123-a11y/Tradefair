@@ -4,30 +4,29 @@
  * Interstitial for accounts that signed in without a phone number
  * (legacy email-only and OAuth users). The session is restricted until the
  * number is verified with a one-time code.
+ *
+ * Now uses the same building blocks as the other auth screens
+ * (AuthLayout, AnimatedInput, OtpInput) so it is pure white, has the same
+ * error ring + shake, and shows each error exactly once.
  */
 
 import React, { useEffect, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  SafeAreaView,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TouchableOpacity,
-  View,
-} from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import CountryPicker, {
   getEmojiFlag,
   type Country,
   type CountryCode,
 } from 'react-native-country-picker-modal';
-import { Input } from '@components/common';
-import { fontFamily, maxFontSizeMultipliers, typography, spacing } from '@theme';
-import { useResponsive, getMaxFontSizeMultiplier } from '@utils/scaling';
+import { AnimatedInput } from '@components/common';
+import { authTokens } from '@theme/auth-tokens';
+import { useResponsive } from '@utils/scaling';
 import { apiService } from '@services/api';
-import { AuthBrandHeader, authPalette } from './AuthShared';
+import { AuthLayout } from './AuthLayout';
+import { OtpInput } from './OtpInput';
+
+const WHITE = '#FFFFFF';
+const OTP_LENGTH = 6;
 
 interface LinkPhoneScreenProps {
   onLinked: () => void;
@@ -37,8 +36,7 @@ interface LinkPhoneScreenProps {
 type Step = 'phone' | 'otp';
 
 export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({ onLinked, onLogout }) => {
-  const { scale, verticalScale, scaleFont } = useResponsive();
-  const styles = makeStyles();
+  const { scaleFont } = useResponsive();
   const [step, setStep] = useState<Step>('phone');
   const [phone, setPhone] = useState('');
   const [normalizedPhone, setNormalizedPhone] = useState('');
@@ -47,7 +45,8 @@ export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({ onLinked, onLo
   const [countryPickerVisible, setCountryPickerVisible] = useState(false);
   const [otp, setOtp] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | undefined>(undefined);
+  const [errorKey, setErrorKey] = useState(0);
   const [resendIn, setResendIn] = useState(0);
 
   useEffect(() => {
@@ -57,6 +56,11 @@ export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({ onLinked, onLo
     const timer = setTimeout(() => setResendIn((seconds) => seconds - 1), 1000);
     return () => clearTimeout(timer);
   }, [step, resendIn]);
+
+  const fail = (message: string) => {
+    setError(message);
+    setErrorKey((k) => k + 1);
+  };
 
   const buildPhoneNumber = (raw: string): string => {
     const compact = raw.replace(/[\s\-()]/g, '');
@@ -71,6 +75,9 @@ export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({ onLinked, onLo
   };
 
   const handleSendCode = async (isResend = false) => {
+    if (loading) {
+      return;
+    }
     const normalized = isResend ? normalizedPhone : buildPhoneNumber(phone);
     if (!/^\+?\d{7,15}$/.test(normalized.replace('+', ''))) {
       setError('Enter a valid phone number.');
@@ -78,44 +85,60 @@ export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({ onLinked, onLo
     }
 
     setLoading(true);
-    setError(null);
+    setError(undefined);
     const response = await apiService.requestPhoneOtp(normalized, countryCode);
     setLoading(false);
 
     if (!response.success || !response.data) {
-      setError(response.error || 'Could not send the code. Please try again.');
+      const message = response.error || 'Could not send the code. Please try again.';
+      if (step === 'otp') {
+        fail(message);
+      } else {
+        setError(message);
+      }
       return;
     }
 
     setNormalizedPhone(normalized);
     setStep('otp');
     setOtp('');
+    setErrorKey(0);
     setResendIn(response.data.resend_after);
   };
 
-  const handleVerify = async () => {
-    if (otp.length !== 6) {
-      setError('Enter the 6-digit code.');
+  // Takes the code as an argument so auto-submit never uses stale state
+  const handleVerify = async (value: string) => {
+    if (loading || value.length !== OTP_LENGTH) {
       return;
     }
 
     setLoading(true);
-    setError(null);
-    const response = await apiService.verifyPhoneOtp(normalizedPhone, otp, countryCode);
+    setError(undefined);
+    const response = await apiService.verifyPhoneOtp(normalizedPhone, value, countryCode);
     setLoading(false);
 
     if (!response.success) {
-      setError(response.error || 'That code did not work. Try again.');
+      fail(response.error || 'That code is not right. Try again.');
+      setOtp('');
       return;
     }
 
     onLinked();
   };
 
+  const handleOtpChange = (digits: string) => {
+    setOtp(digits);
+    setError(undefined);
+    if (digits.length === OTP_LENGTH) {
+      handleVerify(digits);
+    }
+  };
+
   const handleChangeNumber = () => {
     setStep('phone');
     setOtp('');
-    setError(null);
+    setError(undefined);
+    setErrorKey(0);
     setResendIn(0);
   };
 
@@ -125,144 +148,118 @@ export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({ onLinked, onLo
     return `${minutes}:${String(remainder).padStart(2, '0')}`;
   };
 
+  const footer = (
+    <>
+      <Text style={styles.footerText}>Wrong account? </Text>
+      <TouchableOpacity onPress={onLogout} activeOpacity={0.6} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
+        <Text style={styles.footerLink}>Sign out</Text>
+      </TouchableOpacity>
+    </>
+  );
+
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    <>
+      <AuthLayout
+        // No back button on the phone step: this session is restricted until the
+        // number is linked. On the code step, back returns to the phone step.
+        showBack={step === 'otp'}
+        onBack={handleChangeNumber}
+        title={step === 'phone' ? 'Link your phone number' : 'Enter the code'}
+        subtitle={
+          step === 'phone'
+            ? 'TradeFair needs a phone number to secure your account and unlock the full app.'
+            : `We sent a 6-digit code to ${normalizedPhone}.`
+        }
+        footer={footer}
       >
-        <View style={styles.screen}>
-          <AuthBrandHeader />
-
-          <ScrollView
-            contentContainerStyle={styles.content}
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-          >
-            <View style={styles.intro}>
-              <View style={styles.stepBadge}>
-                <Ionicons name="shield-checkmark-outline" size={scaleFont(11)} color={authPalette.green} />
-                <Text style={styles.stepBadgeText} maxFontSizeMultiplier={maxFontSizeMultipliers.labelSm}>
-                  {step === 'phone' ? 'Secure your account' : 'Verify your number'}
-                </Text>
-              </View>
-              <Text style={styles.title} maxFontSizeMultiplier={maxFontSizeMultipliers.headlineLg}>
-                {step === 'phone' ? 'Link your phone number' : 'Enter the code'}
-              </Text>
-              <Text style={styles.subtitle} maxFontSizeMultiplier={maxFontSizeMultipliers.bodyMd}>
-                {step === 'phone'
-                  ? 'TradeFair needs a phone number to secure your account and unlock the full app.'
-                  : `We sent a 6-digit code to ${normalizedPhone}.`}
-              </Text>
-            </View>
-
-            {step === 'phone' ? (
-              <View style={styles.form}>
-                <Input
-                  label="Phone Number"
-                  value={phone}
-                  onChangeText={setPhone}
-                  placeholder={countryCode === 'NG' ? '080 1234 5678' : 'Phone number'}
-                  keyboardType="phone-pad"
-                  autoComplete="tel"
-                  leftAdornment={
-                    <TouchableOpacity
-                      style={styles.countryAdornment}
-                      onPress={() => setCountryPickerVisible(true)}
-                      activeOpacity={0.7}
-                      accessibilityRole="button"
-                      accessibilityLabel="Select country code"
-                    >
-                      <Text style={styles.countryFlag}>{getEmojiFlag(countryCode)}</Text>
-                      <Text style={styles.countryDial}>+{dialCode}</Text>
-                      <Ionicons name="chevron-down" size={scaleFont(14)} color={authPalette.icon} />
-                    </TouchableOpacity>
-                  }
-                />
-
-                {error && (
-                  <View style={styles.errorBox}>
-                    <Ionicons name="alert-circle-outline" size={scaleFont(16)} color={authPalette.error} />
-                    <Text style={styles.errorText} maxFontSizeMultiplier={getMaxFontSizeMultiplier('badge')}>{error}</Text>
-                  </View>
-                )}
-
+        {step === 'phone' ? (
+          <View style={styles.form}>
+            {/* Error is shown by AnimatedInput, once, under the field */}
+            <AnimatedInput
+              label="Phone Number"
+              value={phone}
+              error={error}
+              placeholder={countryCode === 'NG' ? '080 1234 5678' : 'Phone number'}
+              onChangeText={(text: string) => {
+                setPhone(text);
+                setError(undefined);
+              }}
+              keyboardType="phone-pad"
+              autoComplete="tel"
+              isPhoneField
+              countrySelector={
                 <TouchableOpacity
-                  style={[styles.primaryButton, loading && styles.disabled]}
-                  onPress={() => handleSendCode(false)}
-                  disabled={loading}
-                  activeOpacity={0.82}
+                  style={styles.countryAdornment}
+                  onPress={() => setCountryPickerVisible(true)}
+                  activeOpacity={0.7}
+                  accessibilityRole="button"
+                  accessibilityLabel="Select country code"
                 >
-                  <Text style={styles.primaryButtonText} maxFontSizeMultiplier={maxFontSizeMultipliers.button}>
-                    {loading ? 'Sending…' : 'Send Verification Code'}
-                  </Text>
-                  {!loading && (
-                    <Ionicons name="arrow-forward" size={scaleFont(15)} color={authPalette.white} />
-                  )}
+                  <Text style={styles.countryFlag}>{getEmojiFlag(countryCode)}</Text>
+                  <Text style={styles.countryDial}>+{dialCode}</Text>
+                  <Ionicons name="chevron-down" size={scaleFont(14)} color={authTokens.colors.icon} />
                 </TouchableOpacity>
-              </View>
-            ) : (
-              <View style={styles.form}>
-                <Input
-                  label="Verification Code"
-                  value={otp}
-                  onChangeText={(value) => setOtp(value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="000000"
-                  keyboardType="number-pad"
-                  maxLength={6}
-                  autoComplete="one-time-code"
-                  style={styles.otpInput}
-                />
+              }
+            />
 
-                {error && (
-                  <View style={styles.errorBox}>
-                    <Ionicons name="alert-circle-outline" size={scaleFont(16)} color={authPalette.error} />
-                    <Text style={styles.errorText} maxFontSizeMultiplier={getMaxFontSizeMultiplier('badge')}>{error}</Text>
-                  </View>
-                )}
-
-                <TouchableOpacity
-                  style={[styles.primaryButton, loading && styles.disabled]}
-                  onPress={handleVerify}
-                  disabled={loading}
-                  activeOpacity={0.82}
-                >
-                  <Text style={styles.primaryButtonText} maxFontSizeMultiplier={maxFontSizeMultipliers.button}>
-                    {loading ? 'Verifying…' : 'Verify & Continue'}
-                  </Text>
-                  {!loading && (
-                    <Ionicons name="checkmark" size={scaleFont(16)} color={authPalette.white} />
-                  )}
-                </TouchableOpacity>
-
-                <View style={styles.secondaryRow}>
-                  <TouchableOpacity
-                    onPress={() => handleSendCode(true)}
-                    disabled={resendIn > 0 || loading}
-                    hitSlop={8}
-                    activeOpacity={0.6}
-                  >
-                    <Text style={[styles.linkText, (resendIn > 0 || loading) && styles.linkMuted]} maxFontSizeMultiplier={maxFontSizeMultipliers.labelMd}>
-                      {resendIn > 0 ? `Resend code in ${formatCountdown(resendIn)}` : 'Resend code'}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity onPress={handleChangeNumber} hitSlop={8} activeOpacity={0.6}>
-                    <Text style={styles.linkText} maxFontSizeMultiplier={maxFontSizeMultipliers.labelMd}>Change number</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            )}
-          </ScrollView>
-
-          <View style={styles.footer}>
-            <Text style={styles.footerText} maxFontSizeMultiplier={maxFontSizeMultipliers.bodyMd}>Wrong account? </Text>
-            <TouchableOpacity onPress={onLogout} activeOpacity={0.6}>
-              <Text style={styles.footerLink} maxFontSizeMultiplier={maxFontSizeMultipliers.labelMd}>Sign out</Text>
+            <TouchableOpacity
+              style={[styles.primaryButton, loading && styles.disabled]}
+              onPress={() => handleSendCode(false)}
+              disabled={loading}
+              activeOpacity={0.82}
+            >
+              <Text style={styles.primaryButtonText}>
+                {loading ? 'Sending…' : 'Send Verification Code'}
+              </Text>
+              {!loading && (
+                <Ionicons name="arrow-forward" size={scaleFont(16)} color={authTokens.colors.buttonPrimaryText} />
+              )}
             </TouchableOpacity>
           </View>
-        </View>
-      </KeyboardAvoidingView>
+        ) : (
+          <View style={styles.form}>
+            <OtpInput
+              value={otp}
+              onChangeText={handleOtpChange}
+              error={error}
+              errorKey={errorKey}
+              editable={!loading}
+            />
 
+            <TouchableOpacity
+              style={[styles.primaryButton, (otp.length !== OTP_LENGTH || loading) && styles.disabled]}
+              onPress={() => handleVerify(otp)}
+              disabled={otp.length !== OTP_LENGTH || loading}
+              activeOpacity={0.82}
+            >
+              <Text style={styles.primaryButtonText}>
+                {loading ? 'Verifying…' : 'Verify & Continue'}
+              </Text>
+              {!loading && (
+                <Ionicons name="checkmark" size={scaleFont(18)} color={authTokens.colors.buttonPrimaryText} />
+              )}
+            </TouchableOpacity>
+
+            <View style={styles.secondaryRow}>
+              <TouchableOpacity
+                onPress={() => handleSendCode(true)}
+                disabled={resendIn > 0 || loading}
+                hitSlop={8}
+                activeOpacity={0.6}
+              >
+                <Text style={[styles.linkText, (resendIn > 0 || loading) && styles.linkMuted]}>
+                  {resendIn > 0 ? `Resend code in ${formatCountdown(resendIn)}` : 'Resend code'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={handleChangeNumber} hitSlop={8} activeOpacity={0.6}>
+                <Text style={styles.linkText}>Change number</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        )}
+      </AuthLayout>
+
+      {/* Modal lives outside the form so it can't add an empty gap row */}
       <CountryPicker
         countryCode={countryCode}
         withFilter
@@ -278,146 +275,52 @@ export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({ onLinked, onLo
         }}
         onClose={() => setCountryPickerVisible(false)}
         theme={{
-          primaryColor: authPalette.green,
-          backgroundColor: '#FFFFFF',
-          onBackgroundTextColor: authPalette.ink,
+          primaryColor: authTokens.colors.green,
+          backgroundColor: WHITE,
+          onBackgroundTextColor: authTokens.colors.textPrimary,
           fontSize: 17,
         }}
       />
-    </SafeAreaView>
+    </>
   );
 };
 
-function makeStyles() {
-  const { scale, verticalScale, scaleFont } = useResponsive();
-  return StyleSheet.create({
-    flex: { flex: 1 },
-    safeArea: { flex: 1, backgroundColor: authPalette.pale },
-    screen: { flex: 1, backgroundColor: authPalette.pale },
-    content: {
-      flexGrow: 1,
-      justifyContent: 'center',
-      paddingHorizontal: scale(24),
-      paddingVertical: verticalScale(28),
-      maxWidth: 440,
-      alignSelf: 'center',
-      width: '100%',
-    },
-    intro: { marginBottom: verticalScale(28), gap: verticalScale(8) },
-    stepBadge: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      alignSelf: 'flex-start',
-      gap: scale(6),
-      backgroundColor: authPalette.badgeBg,
-      borderRadius: scale(999),
-      paddingHorizontal: scale(11),
-      paddingVertical: verticalScale(6),
-      marginBottom: verticalScale(4),
-    },
-    stepBadgeText: {
-      fontFamily: fontFamily.label,
-      color: authPalette.badgeText,
-      fontSize: scaleFont(9),
-      fontWeight: '600',
-    },
-    title: {
-      fontFamily: fontFamily.display,
-      color: authPalette.ink,
-      fontSize: scaleFont(29),
-      lineHeight: scaleFont(37),
-      fontWeight: '700',
-      letterSpacing: -0.6,
-    },
-    subtitle: {
-      fontFamily: fontFamily.body,
-      color: authPalette.muted,
-      fontSize: scaleFont(13),
-      lineHeight: scaleFont(21),
-    },
-    form: { gap: verticalScale(18) },
-    countryAdornment: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: scale(5),
-      alignSelf: 'stretch',
-      paddingHorizontal: scale(12),
-      borderRightWidth: scale(1),
-      borderRightColor: '#E3E8E4',
-    },
-    countryFlag: { fontSize: scaleFont(17), lineHeight: scaleFont(21) },
-    countryDial: {
-      fontFamily: fontFamily.label,
-      color: authPalette.ink,
-      fontSize: scaleFont(12),
-      fontWeight: '600',
-    },
-    otpInput: {
-      fontSize: scaleFont(21),
-      letterSpacing: scale(10),
-      textAlign: 'center',
-      fontWeight: '700',
-    },
-    errorBox: {
-      flexDirection: 'row',
-      alignItems: 'flex-start',
-      gap: scale(7),
-      backgroundColor: '#FEE2E2',
-      borderRadius: scale(10),
-      paddingHorizontal: scale(12),
-      paddingVertical: verticalScale(10),
-    },
-    errorText: {
-      flex: 1,
-      fontFamily: fontFamily.body,
-      color: authPalette.error,
-      fontSize: scaleFont(11),
-      lineHeight: scaleFont(17),
-    },
-    primaryButton: {
-      minHeight: Math.max(verticalScale(56), 44),
-      borderRadius: scale(12),
-      backgroundColor: authPalette.green,
-      flexDirection: 'row',
-      justifyContent: 'center',
-      alignItems: 'center',
-      gap: scale(9),
-    },
-    primaryButtonText: {
-      fontFamily: fontFamily.headline,
-      color: authPalette.white,
-      fontSize: scaleFont(18),
-      fontWeight: '700',
-    },
-    disabled: { opacity: 0.65 },
-    secondaryRow: {
-      flexDirection: 'row',
-      justifyContent: 'space-between',
-      alignItems: 'center',
-      gap: scale(12),
-    },
-    linkText: {
-      fontFamily: fontFamily.label,
-      color: authPalette.green,
-      fontSize: scaleFont(11),
-      fontWeight: '600',
-    },
-    linkMuted: { color: authPalette.muted },
-    footer: {
-      minHeight: verticalScale(66),
-      borderTopWidth: scale(1),
-      borderTopColor: authPalette.border,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'center',
-      backgroundColor: authPalette.footerBg,
-    },
-    footerText: { fontFamily: fontFamily.body, color: authPalette.muted, fontSize: scaleFont(13) },
-    footerLink: {
-      fontFamily: fontFamily.label,
-      color: authPalette.green,
-      fontSize: scaleFont(13),
-      fontWeight: '700',
-    },
-  });
-}
+const styles = StyleSheet.create({
+  form: { gap: 20 },
+  countryAdornment: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    alignSelf: 'stretch',
+    paddingHorizontal: 12,
+    borderRightWidth: 1,
+    borderRightColor: authTokens.colors.dividerLine,
+  },
+  countryFlag: { fontSize: 17, lineHeight: 21 },
+  countryDial: {
+    color: authTokens.colors.textPrimary,
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  primaryButton: {
+    minHeight: 56,
+    borderRadius: 12,
+    backgroundColor: authTokens.colors.green,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 9,
+  },
+  primaryButtonText: { color: authTokens.colors.buttonPrimaryText, fontSize: 16, fontWeight: '700' },
+  disabled: { opacity: 0.5 },
+  secondaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 12,
+  },
+  linkText: { color: authTokens.colors.green, fontSize: 14, fontWeight: '600' },
+  linkMuted: { color: authTokens.colors.textSecondary },
+  footerText: { color: authTokens.colors.textSecondary, fontSize: 14 },
+  footerLink: { color: authTokens.colors.textPrimary, fontSize: 15, fontWeight: '700' },
+});

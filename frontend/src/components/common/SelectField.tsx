@@ -18,7 +18,7 @@ import {
   ViewStyle,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { colors, typography, spacing, borderRadius } from '@theme';
+import { colors, typography, spacing, borderRadius, maxFontSizeMultipliers } from '@theme';
 
 export interface SelectOption {
   label: string;
@@ -66,17 +66,23 @@ export const SelectField: React.FC<SelectFieldProps> = ({
       >
         {isRow ? (
           <>
-            <Text style={styles.rowLabel}>{label}</Text>
+            <Text style={styles.rowLabel} maxFontSizeMultiplier={maxFontSizeMultipliers.labelMd}>
+              {label}
+            </Text>
             <View style={styles.rowValueGroup}>
-              <Text style={styles.rowValue}>{selected?.label ?? placeholder}</Text>
+              <Text style={styles.rowValue} maxFontSizeMultiplier={maxFontSizeMultipliers.bodyMd}>
+                {selected?.label ?? placeholder}
+              </Text>
               <Ionicons name="chevron-forward" size={18} color={colors.onSurfaceVariant} />
             </View>
           </>
         ) : (
           <>
             <View style={styles.cardCopy}>
-              <Text style={styles.cardLabel}>{label}</Text>
-              <Text style={styles.cardValue} numberOfLines={1}>
+              <Text style={styles.cardLabel} maxFontSizeMultiplier={maxFontSizeMultipliers.labelSm}>
+                {label}
+              </Text>
+              <Text style={styles.cardValue} numberOfLines={1} maxFontSizeMultiplier={maxFontSizeMultipliers.bodyMd}>
                 {selected?.label ?? placeholder}
               </Text>
             </View>
@@ -124,7 +130,9 @@ export const SelectField: React.FC<SelectFieldProps> = ({
                     accessibilityRole="button"
                     accessibilityState={{ selected: isSelected }}
                   >
-                    <Text style={styles.optionLabel}>{item.label}</Text>
+                    <Text style={styles.optionLabel} maxFontSizeMultiplier={maxFontSizeMultipliers.bodyMd}>
+                      {item.label}
+                    </Text>
                     {isSelected && (
                       <Ionicons name="checkmark" size={18} color={colors.primary} />
                     )}

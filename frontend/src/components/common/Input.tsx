@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { colors, typography, spacing } from '@theme';
 import { platformSelect, isIOS, isAndroid } from '@utils/platform';
+import { getMaxFontSizeMultiplier } from '@utils/scaling';
 
 export interface InputProps extends TextInputProps {
   label: string;
@@ -43,7 +44,12 @@ export const Input: React.FC<InputProps> = ({
 
   return (
     <View style={[styles.container, containerStyle]}>
-      <Text style={[styles.label, hasAdornment && styles.adornedLabel]}>{label}</Text>
+      <Text
+        style={[styles.label, hasAdornment && styles.adornedLabel]}
+        maxFontSizeMultiplier={getMaxFontSizeMultiplier('body')}
+      >
+        {label}
+      </Text>
       <View
         style={[
           styles.inputWrapper,
@@ -73,11 +79,16 @@ export const Input: React.FC<InputProps> = ({
             setIsFocused(false);
             onBlur?.(event);
           }}
+          maxFontSizeMultiplier={getMaxFontSizeMultiplier('input')}
           {...props}
         />
         {rightAdornment}
       </View>
-      {error && <Text style={styles.errorText}>{error}</Text>}
+      {error && (
+        <Text style={styles.errorText} maxFontSizeMultiplier={getMaxFontSizeMultiplier('badge')}>
+          {error}
+        </Text>
+      )}
     </View>
   );
 };

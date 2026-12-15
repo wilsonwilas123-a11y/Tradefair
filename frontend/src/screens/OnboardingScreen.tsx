@@ -15,7 +15,9 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import { fontFamily } from '@theme';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { fontFamily, maxFontSizeMultipliers } from '@theme';
+import { useResponsive } from '@utils/scaling';
 import { authPalette, TradeFairMark } from './auth/AuthShared';
 import {
   GrowIllustration,
@@ -49,6 +51,8 @@ const SLIDES = [
 ] as const;
 
 export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onDone }) => {
+  const { scale, verticalScale, scaleFont, artworkScale } = useResponsive();
+  const insets = useSafeAreaInsets();
   const [index, setIndex] = useState(0);
   const enter = useRef(new Animated.Value(0)).current;
   const brandMark = useRef(new Animated.Value(0)).current;
@@ -194,16 +198,22 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onDone }) =>
     setIndex((current) => current + 1);
   };
 
+  const styles = makeStyles();
+
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.topBar}>
+      <View style={[styles.topBar, { paddingTop: Math.max(verticalScale(40), insets.top + verticalScale(16)) }]}>
         <View style={styles.brandRow}>
           <Animated.View style={brandMarkStyle}>
-            <TradeFairMark size={36} />
+            <TradeFairMark size={scaleFont(36)} />
           </Animated.View>
           <Animated.View style={[styles.brandCopy, brandCopyStyle]}>
-            <Text style={styles.brandName}>TradeFair</Text>
-            <Text style={styles.brandTagline}>Business made simple</Text>
+            <Text style={styles.brandName} maxFontSizeMultiplier={maxFontSizeMultipliers.headlineMd}>
+              TradeFair
+            </Text>
+            <Text style={styles.brandTagline} maxFontSizeMultiplier={maxFontSizeMultipliers.labelSm}>
+              Business made simple
+            </Text>
           </Animated.View>
         </View>
         <TouchableOpacity
@@ -213,7 +223,9 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onDone }) =>
           accessibilityRole="button"
           accessibilityLabel="Skip onboarding"
         >
-          <Text style={styles.skip}>Skip</Text>
+          <Text style={styles.skip} maxFontSizeMultiplier={maxFontSizeMultipliers.labelMd}>
+            Skip
+          </Text>
         </TouchableOpacity>
       </View>
 
@@ -222,13 +234,19 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onDone }) =>
         showsVerticalScrollIndicator={false}
       >
         <Animated.View style={[styles.illustration, illustrationEnter]}>
-          <Illustration />
+          <View style={[styles.illustrationScale, { transform: [{ scale: artworkScale() }] }]}>
+            <Illustration />
+          </View>
         </Animated.View>
         <Animated.View style={titleStyle}>
-          <Text style={styles.title}>{slide.title}</Text>
+          <Text style={styles.title} maxFontSizeMultiplier={maxFontSizeMultipliers.headlineLg}>
+            {slide.title}
+          </Text>
         </Animated.View>
         <Animated.View style={bodyStyle}>
-          <Text style={styles.body}>{slide.body}</Text>
+          <Text style={styles.body} maxFontSizeMultiplier={maxFontSizeMultipliers.bodyMd}>
+            {slide.body}
+          </Text>
         </Animated.View>
       </ScrollView>
 
@@ -242,7 +260,9 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onDone }) =>
               accessibilityRole="button"
               accessibilityLabel="Previous slide"
             >
-              <Text style={styles.backText}>Back</Text>
+              <Text style={styles.backText} maxFontSizeMultiplier={maxFontSizeMultipliers.labelMd}>
+                Back
+              </Text>
             </TouchableOpacity>
           ) : (
             <View style={styles.backSpacer} />
@@ -266,147 +286,141 @@ export const OnboardingScreen: React.FC<OnboardingScreenProps> = ({ onDone }) =>
           activeOpacity={0.82}
           accessibilityRole="button"
         >
-          <Text style={styles.ctaText}>{isLast ? 'Get started' : 'Next'}</Text>
-        </TouchableOpacity>
-
-        {isLast && (
-          <Text style={styles.helper}>
-            Free full access for Nigerian (+234) numbers. Other numbers can unlock everything with a
-            subscription.
+          <Text style={styles.ctaText} maxFontSizeMultiplier={maxFontSizeMultipliers.titleMd}>
+            {isLast ? 'Get started' : 'Next'}
           </Text>
-        )}
+        </TouchableOpacity>
       </View>
     </SafeAreaView>
   );
 };
 
-const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: authPalette.pale,
-  },
-  topBar: {
-    minHeight: 64,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-  },
-  brandRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  brandCopy: {
-    gap: 1,
-  },
-  brandName: {
-    fontFamily: fontFamily.display,
-    color: authPalette.ink,
-    fontSize: 19,
-    lineHeight: 23,
-    fontWeight: '700',
-    letterSpacing: -0.2,
-  },
-  brandTagline: {
-    fontFamily: fontFamily.body,
-    color: authPalette.muted,
-    fontSize: 11,
-    lineHeight: 14,
-  },
-  skip: {
-    fontFamily: fontFamily.label,
-    color: authPalette.muted,
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  content: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    paddingHorizontal: 24,
-    paddingBottom: 8,
-  },
-  illustration: {
-    marginBottom: 8,
-  },
-  title: {
-    fontFamily: fontFamily.display,
-    color: authPalette.ink,
-    fontSize: 34,
-    lineHeight: 42,
-    fontWeight: '700',
-    letterSpacing: -0.6,
-    textAlign: 'center',
-  },
-  body: {
-    fontFamily: fontFamily.body,
-    color: authPalette.muted,
-    fontSize: 16,
-    lineHeight: 24,
-    textAlign: 'center',
-    marginTop: 10,
-    paddingHorizontal: 8,
-  },
-  bottom: {
-    paddingHorizontal: 24,
-    paddingTop: 8,
-    paddingBottom: 16,
-    gap: 12,
-  },
-  dotsRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  backButton: {
-    flex: 1,
-    paddingVertical: 6,
-  },
-  backText: {
-    fontFamily: fontFamily.label,
-    color: authPalette.muted,
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  backSpacer: {
-    flex: 1,
-  },
-  dots: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  dot: {
-    height: 8,
-    borderRadius: 999,
-  },
-  dotActive: {
-    width: 24,
-    backgroundColor: authPalette.green,
-  },
-  dotInactive: {
-    width: 8,
-    backgroundColor: '#D3DDD6',
-  },
-  cta: {
-    minHeight: 56,
-    borderRadius: 12,
-    backgroundColor: authPalette.green,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  ctaText: {
-    fontFamily: fontFamily.headline,
-    color: authPalette.white,
-    fontSize: 18,
-    fontWeight: '700',
-  },
-  helper: {
-    fontFamily: fontFamily.body,
-    color: authPalette.muted,
-    fontSize: 13,
-    lineHeight: 19,
-    textAlign: 'center',
-    paddingHorizontal: 6,
-  },
-});
+function makeStyles() {
+  const { scale, verticalScale, scaleFont, artworkScale } = useResponsive();
+  return StyleSheet.create({
+    safeArea: {
+      flex: 1,
+      backgroundColor: authPalette.pale,
+    },
+    topBar: {
+      minHeight: verticalScale(72),
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      paddingHorizontal: scale(24),
+      paddingTop: verticalScale(40),
+      paddingBottom: verticalScale(12),
+    },
+    brandRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: scale(10),
+    },
+    brandCopy: {
+      gap: 1,
+    },
+    brandName: {
+      fontFamily: fontFamily.display,
+      color: authPalette.ink,
+      fontSize: scaleFont(19),
+      lineHeight: scaleFont(23),
+      fontWeight: '700',
+      letterSpacing: -0.2,
+    },
+    brandTagline: {
+      fontFamily: fontFamily.body,
+      color: authPalette.muted,
+      fontSize: scaleFont(11),
+      lineHeight: scaleFont(14),
+    },
+    skip: {
+      fontFamily: fontFamily.label,
+      color: authPalette.muted,
+      fontSize: scaleFont(15),
+      fontWeight: '600',
+    },
+    content: {
+      flexGrow: 1,
+      justifyContent: 'center',
+      paddingHorizontal: scale(24),
+      paddingBottom: verticalScale(8),
+    },
+    illustration: {
+      marginBottom: verticalScale(8),
+    },
+    illustrationScale: {
+      alignSelf: 'center',
+    },
+    title: {
+      fontFamily: fontFamily.display,
+      color: authPalette.ink,
+      fontSize: scaleFont(34),
+      lineHeight: scaleFont(42),
+      fontWeight: '700',
+      letterSpacing: -0.6,
+      textAlign: 'center',
+    },
+    body: {
+      fontFamily: fontFamily.body,
+      color: authPalette.muted,
+      fontSize: scaleFont(16),
+      lineHeight: scaleFont(24),
+      textAlign: 'center',
+      marginTop: verticalScale(10),
+      paddingHorizontal: scale(8),
+    },
+    bottom: {
+      paddingHorizontal: scale(24),
+      paddingTop: verticalScale(8),
+      paddingBottom: verticalScale(16),
+      gap: verticalScale(12),
+    },
+    dotsRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+    },
+    backButton: {
+      flex: 1,
+      paddingVertical: verticalScale(6),
+    },
+    backText: {
+      fontFamily: fontFamily.label,
+      color: authPalette.muted,
+      fontSize: scaleFont(15),
+      fontWeight: '600',
+    },
+    backSpacer: {
+      flex: 1,
+    },
+    dots: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: scale(6),
+    },
+    dot: {
+      height: verticalScale(8),
+      borderRadius: 999,
+    },
+    dotActive: {
+      width: scale(24),
+      backgroundColor: authPalette.green,
+    },
+    dotInactive: {
+      width: scale(8),
+      backgroundColor: '#D3DDD6',
+    },
+    cta: {
+      minHeight: verticalScale(56),
+      borderRadius: scale(12),
+      backgroundColor: authPalette.green,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    ctaText: {
+      fontFamily: fontFamily.headline,
+      color: authPalette.white,
+      fontSize: scaleFont(18),
+      fontWeight: '700',
+    },
+  });
+}

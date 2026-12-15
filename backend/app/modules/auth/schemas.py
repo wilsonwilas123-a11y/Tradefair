@@ -85,6 +85,7 @@ class RegisterRequest(BaseModel):
     password: str = Field(..., min_length=6, max_length=128)
     email: str = Field(..., max_length=255)
     device_name: str | None = Field(default=None, max_length=120)
+    website: str | None = Field(default=None, max_length=255)  # honeypot
 
     @model_validator(mode="after")
     def validate_and_normalize(self):
@@ -196,3 +197,23 @@ class SessionOut(BaseModel):
 
 class PinVerifyResponse(BaseModel):
     verified: bool
+
+
+class PasswordResetRequest(BaseModel):
+    identifier: str = Field(..., min_length=3, max_length=255)
+    identifier_type: Literal["phone", "email"]
+    country_code: str = Field(default="NG", pattern=r"^[A-Za-z]{2}$")
+
+    @model_validator(mode="after")
+    def normalize(self):
+        self.identifier_type = self.identifier_type.lower()
+        self.country_code = self.country_code.upper()
+        if self.identifier_type == "phone":
+            self.identifier = normalize_phone(self.identifier, self.country_code)
+        elif self.identifier_type == "email":
+            self.identifier = self.identifier.strip().lower()
+        return self
+
+
+class PasswordResetResponse(BaseModel):
+    message: str

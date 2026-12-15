@@ -64,6 +64,14 @@ export interface SignupData {
   countryCode?: string;
 }
 
+export interface SignupData {
+  fullName: string;
+  email: string;
+  phone: string;
+  password: string;
+  countryCode?: string;
+}
+
 export type LoginIdentifierType = 'phone' | 'email' | 'business_name';
 
 export interface LoginCredentials {
@@ -261,6 +269,26 @@ class APIService {
     try {
       const response = await this.client.post('/auth/phone/request-otp', {
         phone,
+        ...(countryCode ? { country_code: countryCode } : {}),
+      });
+      return {
+        success: true,
+        data: response.data,
+      };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async requestPasswordReset(
+    identifier: string,
+    identifierType: 'phone' | 'email',
+    countryCode?: string,
+  ): Promise<APIResponse<{ message: string }>> {
+    try {
+      const response = await this.client.post('/auth/password/reset', {
+        identifier,
+        identifier_type: identifierType,
         ...(countryCode ? { country_code: countryCode } : {}),
       });
       return {

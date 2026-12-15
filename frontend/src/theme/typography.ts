@@ -5,6 +5,13 @@
  * Weights: 400 Regular, 500 Medium, 600 SemiBold, 700 Bold
  *
  * Note: Load fonts via useFonts in App.tsx before rendering text.
+ *
+ * maxFontSizeMultiplier guidance (apply on Text components):
+ * - Headers (display/headline): 1.15
+ * - Titles: 1.15
+ * - Body text: 1.2
+ * - Labels/badges: 1.1
+ * - Mono (tabular data): 1.15
  */
 
 import { Platform, TextStyle } from 'react-native';
@@ -23,8 +30,25 @@ export const fontFamily = {
   }),
 } as const;
 
+// Multiplier tokens for OS font scaling control (apply as Text prop)
+export const maxFontSizeMultipliers = {
+  displayLg: 1.15,
+  displayLgMobile: 1.15,
+  headlineLg: 1.15,
+  headlineMd: 1.15,
+  titleLg: 1.15,
+  titleMd: 1.15,
+  bodyLg: 1.2,
+  bodyMd: 1.2,
+  labelLg: 1.1,
+  labelMd: 1.1,
+  labelSm: 1.1,
+  monoSm: 1.15,
+  button: 1.15,
+} as const;
+
 // Typography styles (TextStyle objects for React Native)
-// Sizes scaled up for high readability
+// Sizes are base values - apply maxFontSizeMultiplier on Text components via prop
 export const typography = {
   displayLg: {
     fontFamily: fontFamily.display,

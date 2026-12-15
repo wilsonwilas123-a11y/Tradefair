@@ -1,11 +1,14 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
-import { AnimatedInput } from '@components/common';
 import { authTokens } from '@theme/auth-tokens';
 import { useResponsive } from '@utils/scaling';
 import { AuthLayout } from './AuthLayout';
+import { goBackSafe } from './authBack';
+import { OtpInput } from './OtpInput';
+
+const OTP_LENGTH = 6;
 
 interface VerificationScreenProps {
   navigation: NavigationProp<ParamListBase>;
@@ -25,55 +28,71 @@ export const VerificationScreen: React.FC<VerificationScreenProps> = ({
   isSignup = false,
 }) => {
   const { scaleFont } = useResponsive();
-  const [code, setCode] = useState(['', '', '', '', '', '']);
+  const [code, setCode] = useState('');
   const [error, setError] = useState<string | undefined>(undefined);
+  const [errorKey, setErrorKey] = useState(0);
   const [loading, setLoading] = useState(false);
   const [resendLoading, setResendLoading] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
+  const submittingRef = useRef(false);
 
   useEffect(() => {
-    if (resendCooldown > 0) {
-      const timer = setInterval(() => {
-        setResendCooldown((c) => (c > 0 ? c - 1 : 0));
-      }, 1000);
-      return () => clearInterval(timer);
+    if (resendCooldown <= 0) {
+      return;
     }
+    const timer = setInterval(() => {
+      setResendCooldown((c) => (c > 0 ? c - 1 : 0));
+    }, 1000);
+    return () => clearInterval(timer);
   }, [resendCooldown]);
 
-  const handleCodeChange = useCallback((index: number, value: string) => {
-    if (value.length > 1) return;
-    const nextCode = [...code];
-    nextCode[index] = value;
-    setCode(nextCode);
-    setError(undefined);
+  // Takes the code as an argument. The old version read `code` from state,
+  // which was still the PREVIOUS value when auto-submit fired, so the last
+  // digit was missing from what was verified.
+  const submit = useCallback(
+    async (value: string) => {
+      if (submittingRef.current || value.length !== OTP_LENGTH) {
+        return;
+      }
+      submittingRef.current = true;
+      setError(undefined);
+      setLoading(true);
+      try {
+        await onVerify(value);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'That code is not right. Try again.';
+        setError(message);
+        setErrorKey((k) => k + 1);
+        setCode('');
+      } finally {
+        submittingRef.current = false;
+        setLoading(false);
+      }
+    },
+    [onVerify],
+  );
 
-    if (nextCode.every((c) => c)) {
-      handleVerify();
-    }
-  }, [code]);
-
-  const handleVerify = async () => {
-    const fullCode = code.join('');
-    if (fullCode.length !== 6) return;
-
-    setError(undefined);
-    setLoading(true);
-    try {
-      await onVerify(fullCode);
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Invalid code. Please try again.';
-      setError(message);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const handleChange = useCallback(
+    (digits: string) => {
+      setCode(digits);
+      setError(undefined);
+      if (digits.length === OTP_LENGTH) {
+        submit(digits);
+      }
+    },
+    [submit],
+  );
 
   const handleResend = async () => {
-    if (!onResend || resendCooldown > 0) return;
+    if (!onResend || resendCooldown > 0 || resendLoading) {
+      return;
+    }
     setResendLoading(true);
     try {
       await onResend();
       setResendCooldown(60);
+      setCode('');
+      setError(undefined);
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Could not resend code. Please try again.';
       Alert.alert('Failed to resend', message);
@@ -85,156 +104,103 @@ export const VerificationScreen: React.FC<VerificationScreenProps> = ({
   const formatContact = (value: string) => {
     if (contactMethod === 'phone') {
       const match = value.match(/^\+(\d{1,3})(\d{3})(\d{3})(\d{4})$/);
-      if (match) return `+${match[1]} ${match[2]} ${match[3]} ${match[4]}`;
-      return value;
+      if (match) {
+        return `+${match[1]} ${match[2]} ${match[3]} ${match[4]}`;
+      }
     }
     return value;
   };
 
   const footer = (
-    <View style={styles.footer}>
-      <TouchableOpacity
-        style={styles.footerLinkWrap}
-        onPress={() => navigation.goBack()}
-      >
-        <Text style={styles.footerLink}>Back</Text>
-      </TouchableOpacity>
-    </View>
+    <TouchableOpacity onPress={() => goBackSafe(navigation, 'RoleSelection')} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
+      <Text style={styles.footerLink}>Back</Text>
+    </TouchableOpacity>
   );
 
   const title = isSignup ? 'Verify your account' : 'Verify your identity';
+  const canVerify = code.length === OTP_LENGTH && !loading;
 
   return (
     <AuthLayout
       showBack
-      onBack={() => navigation.goBack()}
+      onBack={() => goBackSafe(navigation, 'RoleSelection')}
       title={title}
+      subtitle={
+        <>
+          We&apos;ve sent a 6-digit code to{' '}
+          <Text style={styles.contactHighlight}>{formatContact(contactValue || '')}</Text>.
+        </>
+      }
       footer={footer}
     >
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-        style={styles.keyboardAvoiding}
-        keyboardVerticalOffset={authTokens.spacing.headerHeight}
-      >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-          testID="verify-scroll"
+      <View style={styles.form} testID="verify-form">
+        {/* One component, one error message, shown once under the boxes */}
+        <OtpInput
+          value={code}
+          onChangeText={handleChange}
+          error={error}
+          errorKey={errorKey}
+          editable={!loading}
+        />
+
+        <TouchableOpacity
+          style={[styles.primaryButton, !canVerify && styles.disabled]}
+          onPress={() => submit(code)}
+          disabled={!canVerify}
+          activeOpacity={0.82}
+          testID="verify-button"
         >
-          <View style={styles.formIntro}>
-            <Text style={styles.subtitle}>
-              We&apos;ve sent a 6-digit code to{' '}
-              <Text style={styles.contactHighlight}>{formatContact(contactValue || '')}</Text>
-              .
+          <Text style={styles.primaryButtonText}>{loading ? 'Verifying…' : 'Verify'}</Text>
+          {!loading && (
+            <Ionicons name="checkmark" size={scaleFont(18)} color={authTokens.colors.buttonPrimaryText} />
+          )}
+        </TouchableOpacity>
+
+        {onResend && (
+          <TouchableOpacity
+            style={styles.resendButton}
+            onPress={handleResend}
+            disabled={resendCooldown > 0 || resendLoading}
+            activeOpacity={0.75}
+          >
+            <Text style={[styles.resendText, (resendCooldown > 0 || resendLoading) && styles.resendMuted]}>
+              {resendCooldown > 0
+                ? `Resend code in ${resendCooldown}s`
+                : resendLoading
+                  ? 'Sending…'
+                  : "Didn't get the code? Resend"}
             </Text>
-          </View>
-
-          <View style={styles.form} testID="verify-form">
-            <View style={styles.codeContainer}>
-              {code.map((char, index) => (
-                <AnimatedInput
-                  key={index}
-                  value={char}
-                  onChangeText={(text: string) => handleCodeChange(index, text)}
-                  keyboardType="number-pad"
-                  autoComplete="one-time-code"
-                  secureTextEntry={false}
-                  placeholder="•"
-                  style={styles.codeInput}
-                  label={`Code ${index + 1}`}
-                  error={index === 0 ? error : undefined}
-                  maxLength={1}
-                  textAlign="center"
-                />
-              ))}
-            </View>
-
-            {error && (
-              <View style={styles.errorContainer}>
-                <Ionicons name="alert-circle-outline" size={16} color={authTokens.colors.textError} />
-                <Text style={styles.errorText}>{error}</Text>
-              </View>
-            )}
-
-            {onResend && (
-              <TouchableOpacity
-                style={styles.resendButton}
-                onPress={handleResend}
-                disabled={resendCooldown > 0 || resendLoading}
-                activeOpacity={0.75}
-              >
-                <Text style={styles.resendText}>
-                  {resendCooldown > 0
-                    ? `Resend code in ${resendCooldown}s`
-                    : resendLoading
-                      ? 'Sending…'
-                      : "Didn't get the code? Resend"}
-                </Text>
-              </TouchableOpacity>
-            )}
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+          </TouchableOpacity>
+        )}
+      </View>
     </AuthLayout>
   );
 };
 
 const styles = StyleSheet.create({
-  keyboardAvoiding: { flex: 1 },
-  scrollContent: {
-    flexGrow: 1,
-    paddingHorizontal: authTokens.spacing.screenPadding,
-    paddingTop: authTokens.spacing.fieldGap,
-  },
-  formIntro: { marginBottom: 24 },
-  subtitle: {
-    color: authTokens.colors.textSecondary,
-    fontSize: 13,
-    lineHeight: 21,
-    marginTop: 6,
-    textAlign: 'center',
-  },
   contactHighlight: {
     color: authTokens.colors.textPrimary,
     fontWeight: '600',
   },
-  form: { gap: 16, alignItems: 'center' },
-  codeContainer: {
+  form: { gap: 20, alignItems: 'center' },
+  primaryButton: {
+    alignSelf: 'stretch',
+    minHeight: 56,
+    borderRadius: 12,
+    backgroundColor: authTokens.colors.green,
     flexDirection: 'row',
-    gap: 8,
     justifyContent: 'center',
     alignItems: 'center',
+    gap: 9,
   },
-  codeInput: {
-    width: 48,
-    height: 56,
-  },
-  errorContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-    marginTop: -4,
-  },
-  errorText: {
-    color: authTokens.colors.textError,
-    fontSize: 12,
-    fontWeight: '500',
-  },
-  resendButton: {
-    marginTop: 8,
-    paddingVertical: 8,
-  },
+  primaryButtonText: { color: authTokens.colors.buttonPrimaryText, fontSize: 16, fontWeight: '700' },
+  disabled: { opacity: 0.5 },
+  resendButton: { paddingVertical: 8 },
   resendText: {
     color: authTokens.colors.green,
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
   },
-  footer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  footerLinkWrap: { marginTop: 8 },
-  footerLink: { color: authTokens.colors.green, fontSize: 13, fontWeight: '700' },
+  resendMuted: { color: authTokens.colors.textSecondary },
+  footerLink: { color: authTokens.colors.textPrimary, fontSize: 15, fontWeight: '700' },
 });

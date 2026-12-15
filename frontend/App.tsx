@@ -14,15 +14,16 @@ import {
   PlusJakartaSans_600SemiBold,
   PlusJakartaSans_700Bold,
 } from '@expo-google-fonts/plus-jakarta-sans';
-import {
-  BusinessSetupScreen,
-  LinkPhoneScreen,
-  LoginScreen,
-  OnboardingScreen,
-  SignupScreen,
-  HomeWorkspaceScreen,
-  RecordSaleScreen,
-} from './src/screens';
+import { BusinessSetupScreen } from './src/screens/BusinessSetupScreen';
+import { default as RoleSelectionScreen } from './src/screens/RoleSelectionScreen';
+import { LinkPhoneScreen } from './src/screens/auth';
+import { LoginScreen } from './src/screens/auth';
+import { SignupScreen } from './src/screens/auth';
+import { ForgotPasswordScreen } from './src/screens/auth';
+import { VerificationScreen } from './src/screens/auth';
+import { OnboardingScreen } from './src/screens/OnboardingScreen';
+import { HomeWorkspaceScreen } from './src/screens/HomeWorkspaceScreen';
+import { RecordSaleScreen } from './src/screens/RecordSaleScreen';
 import { apiService } from './src/services/api';
 import type { BusinessSetupFormData } from './src/types/design-system.types';
 import type { LoginCredentials, SignupData } from './src/services/api';
@@ -92,6 +93,27 @@ function App(): React.JSX.Element {
     }
   };
 
+  const handleForgotPassword = async (identifier: string, identifierType: 'phone' | 'email', countryCode?: string) => {
+    const response = await apiService.requestPasswordReset(identifier, identifierType, countryCode);
+    if (!response.success) {
+      throw new Error(response.error || 'Could not send reset link. Please try again.');
+    }
+  };
+
+  const handleVerifyCode = async (code: string, phone?: string) => {
+    const response = await apiService.verifyPhoneOtp(phone || '+2348000000000', code);
+    if (!response.success) {
+      throw new Error(response.error || 'Invalid code.');
+    }
+  };
+
+  const handleResendCode = async () => {
+    const response = await apiService.requestPhoneOtp('+2348000000000');
+    if (!response.success) {
+      throw new Error(response.error || 'Could not resend code.');
+    }
+  };
+
   const handleBusinessSetupContinue = async (data: BusinessSetupFormData) => {
     const response = await apiService.createBusinessProfile(data);
     if (response.success && response.data) {
@@ -151,7 +173,7 @@ function App(): React.JSX.Element {
     return <OnboardingScreen onDone={handleOnboardingDone} />;
   }
 
-  if (isAuthenticated && needsPhoneLink) {
+  if (needsPhoneLink) {
     return <LinkPhoneScreen onLinked={handlePhoneLinked} onLogout={handleLogout} />;
   }
 
@@ -159,17 +181,25 @@ function App(): React.JSX.Element {
     <SafeAreaProvider>
       <NavigationContainer>
         <Stack.Navigator
-          initialRouteName={isAuthenticated ? 'Home' : 'Login'}
+          initialRouteName={
+            !isAuthenticated
+              ? 'RoleSelection'
+              : currentBusiness
+                ? 'Home'
+                : 'BusinessSetup'
+          }
           screenOptions={{
             headerShown: false,
           }}
         >
           {!isAuthenticated ? (
             <>
+              <Stack.Screen name="RoleSelection" component={RoleSelectionScreen} />
               <Stack.Screen name="Login">
                 {(props) => (
                   <LoginScreen
                     {...props}
+                    role="business"
                     onLogin={handleLogin}
                     onGoogleLogin={handleGoogleLogin}
                     onAppleLogin={handleAppleLogin}
@@ -177,7 +207,50 @@ function App(): React.JSX.Element {
                 )}
               </Stack.Screen>
               <Stack.Screen name="Signup">
-                {(props) => <SignupScreen {...props} onSignup={handleSignup} />}
+                {(props) => (
+                  <SignupScreen
+                    {...props}
+                    role="business"
+                    onSignup={handleSignup}
+                  />
+                )}
+              </Stack.Screen>
+              <Stack.Screen name="ForgotPassword">
+                {(props) => (
+                  <ForgotPasswordScreen
+                    {...props}
+                    onForgotPassword={handleForgotPassword}
+                  />
+                )}
+              </Stack.Screen>
+              <Stack.Screen name="Verification">
+                {(props) => (
+                  <VerificationScreen
+                    {...props}
+                    onVerify={handleVerifyCode}
+                    onResend={handleResendCode}
+                  />
+                )}
+              </Stack.Screen>
+              <Stack.Screen name="BuyerLogin">
+                {(props) => (
+                  <LoginScreen
+                    {...props}
+                    role="buyer"
+                    onLogin={handleLogin}
+                    onGoogleLogin={handleGoogleLogin}
+                    onAppleLogin={handleAppleLogin}
+                  />
+                )}
+              </Stack.Screen>
+              <Stack.Screen name="BuyerSignup">
+                {(props) => (
+                  <SignupScreen
+                    {...props}
+                    role="buyer"
+                    onSignup={handleSignup}
+                  />
+                )}
               </Stack.Screen>
             </>
           ) : (

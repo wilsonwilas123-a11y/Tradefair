@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
-import { Alert, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { StackActions } from '@react-navigation/native';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
 import CountryPicker, {
   getEmojiFlag,
@@ -9,10 +10,13 @@ import CountryPicker, {
 } from 'react-native-country-picker-modal';
 import { AnimatedInput } from '@components/common';
 import { authTokens } from '@theme/auth-tokens';
-import { useResponsive, getMaxFontSizeMultiplier } from '@utils/scaling';
+import { useResponsive } from '@utils/scaling';
 import type { LoginCredentials, LoginIdentifierType } from '@services/api';
 import { AuthLayout } from './AuthLayout';
+import { goBackSafe } from './authBack';
 import { GoogleLogo } from './AuthShared';
+
+const WHITE = '#FFFFFF';
 
 interface LoginScreenProps {
   navigation: NavigationProp<ParamListBase>;
@@ -35,7 +39,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onAppleLogin,
   role = 'business',
 }) => {
-  const { scale, scaleFont } = useResponsive();
+  const { scaleFont } = useResponsive();
   const isBuyer = role === 'buyer';
   const modes = isBuyer ? LOGIN_MODES.filter((m) => m.id !== 'business_name') : LOGIN_MODES;
   const [mode, setMode] = useState<LoginIdentifierType>('phone');
@@ -115,9 +119,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   }, [identifier, password, mode, modeLabel]);
 
   const handleLogin = async () => {
-    setIdentifierError(undefined);
-    setPasswordError(undefined);
-
+    if (loading) {
+      return;
+    }
     if (!validateLogin()) {
       return;
     }
@@ -133,6 +137,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         countryCode,
       });
     } catch (error: unknown) {
+      // API failures only. Field problems are shown inline under the field.
       const message = error instanceof Error ? error.message : 'Check your details and try again.';
       Alert.alert('Login failed', message);
     } finally {
@@ -161,38 +166,32 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   const footer = (
-    <View style={styles.footer}>
+    <>
       <Text style={styles.footerText}>Don&apos;t have an account? </Text>
       <TouchableOpacity
-        style={styles.footerLinkWrap}
-        onPress={() => navigation.navigate(isBuyer ? 'BuyerSignup' : 'Signup')}
+        onPress={() =>
+          navigation.dispatch(StackActions.replace(isBuyer ? 'BuyerSignup' : 'Signup'))
+        }
+        hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
       >
         <Text style={styles.footerLink}>Sign up</Text>
       </TouchableOpacity>
-    </View>
+    </>
   );
 
   return (
-    <AuthLayout
-      showBack
-      onBack={() => navigation.goBack()}
-      title="Welcome back"
-      footer={footer}
-    >
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-        testID="login-scroll"
+    <>
+      <AuthLayout
+        showBack
+        onBack={() => goBackSafe(navigation, 'RoleSelection')}
+        title="Welcome back"
+        subtitle={
+          isBuyer
+            ? 'Sign in to continue shopping with TradeFair.'
+            : 'Sign in to continue to your business account.'
+        }
+        footer={footer}
       >
-        <View style={styles.formIntro}>
-          <Text style={styles.subtitle}>
-            {isBuyer
-              ? 'Sign in to continue shopping with TradeFair.'
-              : 'Sign in to continue to your business account.'}
-          </Text>
-        </View>
-
         <View style={styles.form} testID="login-form">
           <View style={styles.modeRow} accessibilityRole="tablist">
             {modes.map((option) => {
@@ -217,11 +216,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             })}
           </View>
 
+          {/* AnimatedInput renders the error under the field by itself.
+              Do NOT add another <Text> for it here or it shows twice. */}
           <AnimatedInput
             label={modeLabel}
             value={identifier}
             error={identifierError}
-            hint={identifierPlaceholder}
+            placeholder={identifierPlaceholder}
             onChangeText={(text: string) => {
               setIdentifier(text);
               setIdentifierError(undefined);
@@ -260,10 +261,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             }
           />
 
-          {identifierError && (
-            <Text style={styles.fieldError}>{identifierError}</Text>
-          )}
-
           {mode === 'phone' && countryCode !== 'NG' && (
             <View style={styles.regionNote}>
               <Ionicons
@@ -287,33 +284,12 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </View>
           )}
 
-          <CountryPicker
-            countryCode={countryCode}
-            withFilter
-            withFlag
-            withCallingCode
-            withEmoji
-            withFlagButton={false}
-            visible={countryPickerVisible}
-            onSelect={(selected: Country) => {
-              setCountryCode(selected.cca2);
-              setDialCode(selected.callingCode[0] ?? '');
-              setCountryPickerVisible(false);
-            }}
-            onClose={() => setCountryPickerVisible(false)}
-            theme={{
-              primaryColor: authTokens.colors.green,
-              backgroundColor: '#FFFFFF',
-              onBackgroundTextColor: authTokens.colors.textPrimary,
-              fontSize: 17,
-            }}
-          />
-
+          <View style={styles.passwordBlock}>
           <AnimatedInput
             label="Password"
             value={password}
             error={passwordError}
-            hint="Enter your password"
+            placeholder="Enter your password"
             onChangeText={(text: string) => {
               setPassword(text);
               setPasswordError(undefined);
@@ -347,16 +323,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             }
           />
 
-          {passwordError && (
-            <Text style={styles.fieldError}>{passwordError}</Text>
-          )}
-
           <TouchableOpacity
             style={styles.forgotPassword}
             onPress={() => navigation.navigate('ForgotPassword')}
+            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
           >
             <Text style={styles.forgotText}>Forgot password?</Text>
           </TouchableOpacity>
+          </View>
 
           <TouchableOpacity
             style={[styles.primaryButton, loading && styles.disabled]}
@@ -369,7 +343,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               {loading ? 'Signing in…' : 'Sign In'}
             </Text>
             {!loading && (
-              <Ionicons name="arrow-forward" size={scaleFont(15)} color={authTokens.colors.buttonPrimaryText} />
+              <Ionicons name="arrow-forward" size={scaleFont(16)} color={authTokens.colors.buttonPrimaryText} />
             )}
           </TouchableOpacity>
 
@@ -404,49 +378,57 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </TouchableOpacity>
           </View>
         </View>
-      </ScrollView>
-    </AuthLayout>
+      </AuthLayout>
+
+      {/* Modal lives outside the form so it can't add an empty gap row */}
+      <CountryPicker
+        countryCode={countryCode}
+        withFilter
+        withFlag
+        withCallingCode
+        withEmoji
+        withFlagButton={false}
+        visible={countryPickerVisible}
+        onSelect={(selected: Country) => {
+          setCountryCode(selected.cca2);
+          setDialCode(selected.callingCode[0] ?? '');
+          setCountryPickerVisible(false);
+        }}
+        onClose={() => setCountryPickerVisible(false)}
+        theme={{
+          primaryColor: authTokens.colors.green,
+          backgroundColor: WHITE,
+          onBackgroundTextColor: authTokens.colors.textPrimary,
+          fontSize: 17,
+        }}
+      />
+    </>
   );
 };
 
 const styles = StyleSheet.create({
-  scrollContent: {
-    flexGrow: 1,
-    paddingHorizontal: authTokens.spacing.screenPadding,
-    paddingTop: authTokens.spacing.fieldGap,
-  },
-  formIntro: { marginBottom: 24 },
-  subtitle: {
-    color: authTokens.colors.textSecondary,
-    fontSize: 13,
-    lineHeight: 21,
-    marginTop: 6,
-  },
-  form: { gap: 18 },
+  form: { gap: 20 },
   modeRow: {
     flexDirection: 'row',
     gap: 6,
     backgroundColor: authTokens.colors.surface,
-    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: authTokens.colors.dividerLine,
+    borderRadius: 14,
     padding: 4,
   },
   modePill: {
     flex: 1,
-    minHeight: 44,
-    borderRadius: 9,
+    minHeight: 48,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 4,
   },
   modePillSelected: { backgroundColor: authTokens.colors.green },
-  modeText: {
-    color: authTokens.colors.textSecondary,
-    fontSize: 10,
-    fontWeight: '600',
-  },
-  modeTextSelected: { color: authTokens.colors.buttonPrimaryText },
+  modeText: { color: authTokens.colors.textPrimary, fontSize: 16, fontWeight: '600' },
+  modeTextSelected: { color: authTokens.colors.buttonPrimaryText, fontWeight: '700' },
   fieldIcon: { width: 44, alignItems: 'center', justifyContent: 'center' },
-  fieldError: { marginTop: 4 },
   countryAdornment: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -454,19 +436,18 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     paddingHorizontal: 12,
     borderRightWidth: 1,
-    borderRightColor: '#E3E8E4',
+    borderRightColor: authTokens.colors.dividerLine,
   },
-  countryFlag: { fontSize: 17, lineHeight: 21 },
+  countryFlag: { fontSize: 18, lineHeight: 22 },
   countryDial: {
     color: authTokens.colors.textPrimary,
-    fontSize: 12,
+    fontSize: 15,
     fontWeight: '600',
   },
   regionNote: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 7,
-    marginTop: -8,
   },
   regionNoteText: {
     flex: 1,
@@ -481,53 +462,41 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  forgotPassword: {
-    alignSelf: 'flex-end',
-    marginTop: -6,
-    marginBottom: 2,
-    paddingVertical: 2,
-  },
-  forgotText: { color: authTokens.colors.green, fontSize: 12, fontWeight: '600' },
+  passwordBlock: { gap: 12 },
+  forgotPassword: { alignSelf: 'flex-end', paddingVertical: 2 },
+  forgotText: { color: authTokens.colors.textPrimary, fontSize: 14, fontWeight: '700' },
   primaryButton: {
-    minHeight: 56,
+    minHeight: 54,
     borderRadius: 12,
     backgroundColor: authTokens.colors.green,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
     gap: 9,
-    marginTop: 2,
   },
-  primaryButtonText: { color: authTokens.colors.buttonPrimaryText, fontSize: 15, fontWeight: '700' },
+  primaryButtonText: { color: authTokens.colors.buttonPrimaryText, fontSize: 16, fontWeight: '700' },
   disabled: { opacity: 0.65 },
   divider: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    marginTop: 10,
-    marginBottom: 2,
   },
   dividerRule: { flex: 1, height: 1, backgroundColor: authTokens.colors.dividerLine },
-  dividerLabel: { color: authTokens.colors.textSecondary, fontSize: 14 },
+  dividerLabel: { color: authTokens.colors.textSecondary, fontSize: 13 },
   socialRow: { flexDirection: 'row', gap: 12 },
   socialButton: {
     flex: 1,
-    minHeight: 56,
+    minHeight: 54,
     borderWidth: 1,
     borderColor: authTokens.colors.dividerLine,
     borderRadius: 12,
-    backgroundColor: authTokens.colors.surface,
+    backgroundColor: '#FFFFFF',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 9,
   },
-  socialText: { color: '#111814', fontSize: 13, fontWeight: '600' },
-  footer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  footerText: { color: authTokens.colors.textSecondary, fontSize: 13 },
-  footerLinkWrap: { marginLeft: 4 },
-  footerLink: { color: authTokens.colors.green, fontSize: 13, fontWeight: '700' },
+  socialText: { color: authTokens.colors.textPrimary, fontSize: 16, fontWeight: '600' },
+  footerText: { color: authTokens.colors.textSecondary, fontSize: 15 },
+  footerLink: { color: authTokens.colors.textPrimary, fontSize: 15, fontWeight: '700' },
 });

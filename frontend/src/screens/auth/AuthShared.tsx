@@ -1,24 +1,26 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { fontFamily } from '@theme';
+import { authTokens } from '@theme/auth-tokens';
 
+/** Legacy palette — maps to authTokens for backward compatibility */
 export const authPalette = {
-  ink: '#10221F',
-  muted: '#5D6E68',
-  green: '#005641',
-  pale: '#F6F8F4',
-  headerBg: '#F2F5F0',
-  footerBg: '#F2F5F0',
-  border: '#E0E7DF',
-  line: '#D3DDD6',
-  icon: '#5E706A',
   white: '#FFFFFF',
-  badgeBg: '#D5EEE4',
-  badgeText: '#2A6352',
-  error: '#DC2626',
-} as const;
+  pale: authTokens.colors.background,
+  green: authTokens.colors.green,
+  ink: authTokens.colors.textPrimary,
+  muted: authTokens.colors.textSecondary,
+  error: authTokens.colors.textError,
+  border: authTokens.colors.dividerLine,
+  line: authTokens.colors.dividerLine,
+  icon: authTokens.colors.textSecondary,
+  badgeBg: authTokens.colors.green + '20',
+  badgeText: authTokens.colors.green,
+  footerBg: authTokens.colors.background,
+};
 
 /**
  * TradeFair mark — the Stall.
@@ -46,10 +48,11 @@ interface AuthBrandHeaderProps {
 }
 
 export const AuthBrandHeader: React.FC<AuthBrandHeaderProps> = ({ onLogoPress }) => {
+  const insets = useSafeAreaInsets();
   const logoMark = <TradeFairMark />;
 
   return (
-    <View style={styles.brandHeader}>
+    <View style={[styles.brandHeader, { paddingTop: Math.max(insets.top, 16) }]}>
       <View style={styles.brandRow}>
         {onLogoPress ? (
           <TouchableOpacity
@@ -66,10 +69,6 @@ export const AuthBrandHeader: React.FC<AuthBrandHeaderProps> = ({ onLogoPress })
         <View style={styles.brandCopy}>
           <Text style={styles.brandName}>TradeFair</Text>
           <Text style={styles.brandTagline}>Business made simple</Text>
-        </View>
-        <View style={styles.merchantBadge}>
-          <Ionicons name="shield-checkmark" size={13} color={authPalette.green} />
-          <Text style={styles.merchantText}>Merchant</Text>
         </View>
       </View>
     </View>
@@ -103,13 +102,11 @@ export const GoogleLogo: React.FC<GoogleLogoProps> = ({ size = 20 }) => (
 
 const styles = StyleSheet.create({
   brandHeader: {
-    minHeight: 82,
-    paddingHorizontal: 24,
+    paddingHorizontal: authTokens.spacing.screenPadding,
     paddingVertical: 14,
-    justifyContent: 'center',
-    backgroundColor: authPalette.headerBg,
-    borderBottomWidth: 1,
-    borderBottomColor: authPalette.border,
+    backgroundColor: authTokens.colors.background,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: authTokens.colors.dividerLine,
   },
   brandRow: {
     flexDirection: 'row',
@@ -119,7 +116,7 @@ const styles = StyleSheet.create({
     width: 46,
     height: 46,
     borderRadius: 12,
-    backgroundColor: authPalette.green,
+    backgroundColor: authTokens.colors.green,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -128,7 +125,7 @@ const styles = StyleSheet.create({
   },
   brandName: {
     fontFamily: fontFamily.display,
-    color: authPalette.ink,
+    color: authTokens.colors.textPrimary,
     fontSize: 23,
     lineHeight: 27,
     fontWeight: '700',
@@ -136,25 +133,9 @@ const styles = StyleSheet.create({
   },
   brandTagline: {
     fontFamily: fontFamily.body,
-    color: authPalette.muted,
+    color: authTokens.colors.textSecondary,
     fontSize: 14,
     lineHeight: 18,
     marginTop: 2,
-  },
-  merchantBadge: {
-    marginLeft: 'auto',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: authPalette.badgeBg,
-    borderRadius: 999,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-  },
-  merchantText: {
-    fontFamily: fontFamily.label,
-    color: authPalette.badgeText,
-    fontSize: 12,
-    fontWeight: '600',
   },
 });

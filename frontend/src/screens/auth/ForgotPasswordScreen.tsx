@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
 import CountryPicker, {
@@ -9,9 +9,11 @@ import CountryPicker, {
 } from 'react-native-country-picker-modal';
 import { AnimatedInput } from '@components/common';
 import { authTokens } from '@theme/auth-tokens';
-import { useResponsive, getMaxFontSizeMultiplier } from '@utils/scaling';
+import { useResponsive } from '@utils/scaling';
 import { AuthLayout } from './AuthLayout';
-import { GoogleLogo } from './AuthShared';
+import { goBackSafe } from './authBack';
+
+const WHITE = '#FFFFFF';
 
 interface ForgotPasswordScreenProps {
   navigation: NavigationProp<ParamListBase>;
@@ -46,6 +48,18 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
         : 'Phone number'
       : 'name@business.ng';
 
+  const buildPhoneNumber = useCallback((raw: string): string => {
+    const compact = raw.replace(/[\s\-()]/g, '');
+    const national = compact.replace(/^0+/, '');
+    if (compact.startsWith('+')) {
+      return compact;
+    }
+    if (national.startsWith(dialCode) && national.length > dialCode.length + 4) {
+      return `+${national}`;
+    }
+    return `+${dialCode}${national}`;
+  }, [dialCode]);
+
   const validateForgot = useCallback((): boolean => {
     const raw = identifier.trim();
 
@@ -72,18 +86,26 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
   }, [identifier, mode, modeLabel]);
 
   const handleSubmit = async () => {
-    setIdentifierError(undefined);
-
+    if (loading) {
+      return;
+    }
     if (!validateForgot()) {
       return;
     }
 
     const raw = identifier.trim();
+    // Bug fix: phone numbers are now sent in full +<dial code> format, the same
+    // way Login sends them. Before, the raw "0801..." text was sent as typed.
+    const target = mode === 'phone' ? buildPhoneNumber(raw) : raw;
 
     setLoading(true);
     try {
-      await onForgotPassword(raw, mode, countryCode);
-      Alert.alert('Reset link sent', 'Check your phone or email for a password reset link.');
+      await onForgotPassword(target, mode, countryCode);
+      Alert.alert(
+        'Reset link sent',
+        'Check your phone or email for a password reset link.',
+        [{ text: 'OK', onPress: () => goBackSafe(navigation, 'Login') }],
+      );
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Could not send reset link. Please try again.';
       Alert.alert('Failed to send', message);
@@ -92,48 +114,24 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
     }
   };
 
-  const buildPhoneNumber = useCallback((raw: string): string => {
-    const compact = raw.replace(/[\s\-()]/g, '');
-    const national = compact.replace(/^0+/, '');
-    if (compact.startsWith('+')) {
-      return compact;
-    }
-    if (national.startsWith(dialCode) && national.length > dialCode.length + 4) {
-      return `+${national}`;
-    }
-    return `+${dialCode}${national}`;
-  }, [dialCode]);
-
   const footer = (
-    <View style={styles.footer}>
-      <TouchableOpacity
-        style={styles.footerLinkWrap}
-        onPress={() => navigation.navigate('Login')}
-      >
-        <Text style={styles.footerLink}>Back to sign in</Text>
-      </TouchableOpacity>
-    </View>
+    <TouchableOpacity
+      onPress={() => goBackSafe(navigation, 'Login')}
+      hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+    >
+      <Text style={styles.footerLink}>Back to sign in</Text>
+    </TouchableOpacity>
   );
 
   return (
-    <AuthLayout
-      showBack
-      onBack={() => navigation.goBack()}
-      title="Reset password"
-      footer={footer}
-    >
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-        testID="forgot-scroll"
+    <>
+      <AuthLayout
+        showBack
+        onBack={() => goBackSafe(navigation, 'Login')}
+        title="Reset password"
+        subtitle="Enter your phone or email and we'll send you a link to reset your password."
+        footer={footer}
       >
-        <View style={styles.formIntro}>
-          <Text style={styles.subtitle}>
-            Enter your phone or email and we&apos;ll send you a link to reset your password.
-          </Text>
-        </View>
-
         <View style={styles.form} testID="forgot-form">
           <View style={styles.modeRow} accessibilityRole="tablist">
             {(['phone', 'email'] as const).map((option) => {
@@ -159,11 +157,13 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
             })}
           </View>
 
+          {/* AnimatedInput renders the error under the field by itself.
+              The extra <Text> that used to follow it made the error show twice. */}
           <AnimatedInput
             label={modeLabel}
             value={identifier}
             error={identifierError}
-            hint={identifierPlaceholder}
+            placeholder={identifierPlaceholder}
             onChangeText={(text: string) => {
               setIdentifier(text);
               setIdentifierError(undefined);
@@ -194,8 +194,6 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
             }
           />
 
-          {identifierError && <Text style={styles.fieldError}>{identifierError}</Text>}
-
           {mode === 'phone' && countryCode !== 'NG' && (
             <View style={styles.regionNote}>
               <Ionicons
@@ -210,28 +208,6 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
             </View>
           )}
 
-          <CountryPicker
-            countryCode={countryCode}
-            withFilter
-            withFlag
-            withCallingCode
-            withEmoji
-            withFlagButton={false}
-            visible={countryPickerVisible}
-            onSelect={(selected: Country) => {
-              setCountryCode(selected.cca2);
-              setDialCode(selected.callingCode[0] ?? '');
-              setCountryPickerVisible(false);
-            }}
-            onClose={() => setCountryPickerVisible(false)}
-            theme={{
-              primaryColor: authTokens.colors.green,
-              backgroundColor: '#FFFFFF',
-              onBackgroundTextColor: authTokens.colors.textPrimary,
-              fontSize: 17,
-            }}
-          />
-
           <TouchableOpacity
             style={[styles.primaryButton, loading && styles.disabled]}
             onPress={handleSubmit}
@@ -243,53 +219,61 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
               {loading ? 'Sending…' : 'Send Reset Link'}
             </Text>
             {!loading && (
-              <Ionicons name="arrow-forward" size={scaleFont(15)} color={authTokens.colors.buttonPrimaryText} />
+              <Ionicons name="arrow-forward" size={scaleFont(16)} color={authTokens.colors.buttonPrimaryText} />
             )}
           </TouchableOpacity>
         </View>
-      </ScrollView>
-    </AuthLayout>
+      </AuthLayout>
+
+      {/* Modal lives outside the form so it can't add an empty gap row */}
+      <CountryPicker
+        countryCode={countryCode}
+        withFilter
+        withFlag
+        withCallingCode
+        withEmoji
+        withFlagButton={false}
+        visible={countryPickerVisible}
+        onSelect={(selected: Country) => {
+          setCountryCode(selected.cca2);
+          setDialCode(selected.callingCode[0] ?? '');
+          setCountryPickerVisible(false);
+        }}
+        onClose={() => setCountryPickerVisible(false)}
+        theme={{
+          primaryColor: authTokens.colors.green,
+          backgroundColor: WHITE,
+          onBackgroundTextColor: authTokens.colors.textPrimary,
+          fontSize: 17,
+        }}
+      />
+    </>
   );
 };
 
 const styles = StyleSheet.create({
-  scrollContent: {
-    flexGrow: 1,
-    paddingHorizontal: authTokens.spacing.screenPadding,
-    paddingTop: authTokens.spacing.fieldGap,
-  },
-  formIntro: { marginBottom: 24 },
-  subtitle: {
-    color: authTokens.colors.textSecondary,
-    fontSize: 13,
-    lineHeight: 21,
-    marginTop: 6,
-  },
-  form: { gap: 18 },
+  form: { gap: 20 },
   modeRow: {
     flexDirection: 'row',
     gap: 6,
     backgroundColor: authTokens.colors.surface,
-    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: authTokens.colors.dividerLine,
+    borderRadius: 14,
     padding: 4,
   },
   modePill: {
     flex: 1,
-    minHeight: 44,
-    borderRadius: 9,
+    minHeight: 48,
+    borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 4,
   },
   modePillSelected: { backgroundColor: authTokens.colors.green },
-  modeText: {
-    color: authTokens.colors.textSecondary,
-    fontSize: 10,
-    fontWeight: '600',
-  },
-  modeTextSelected: { color: authTokens.colors.buttonPrimaryText },
+  modeText: { color: authTokens.colors.textPrimary, fontSize: 16, fontWeight: '600' },
+  modeTextSelected: { color: authTokens.colors.buttonPrimaryText, fontWeight: '700' },
   fieldIcon: { width: 44, alignItems: 'center', justifyContent: 'center' },
-  fieldError: { marginTop: 4 },
   countryAdornment: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -297,19 +281,18 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     paddingHorizontal: 12,
     borderRightWidth: 1,
-    borderRightColor: '#E3E8E4',
+    borderRightColor: authTokens.colors.dividerLine,
   },
-  countryFlag: { fontSize: 17, lineHeight: 21 },
+  countryFlag: { fontSize: 18, lineHeight: 22 },
   countryDial: {
     color: authTokens.colors.textPrimary,
-    fontSize: 12,
+    fontSize: 15,
     fontWeight: '600',
   },
   regionNote: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: 7,
-    marginTop: -8,
   },
   regionNoteText: {
     flex: 1,
@@ -319,21 +302,15 @@ const styles = StyleSheet.create({
     lineHeight: 19,
   },
   primaryButton: {
-    minHeight: 56,
+    minHeight: 54,
     borderRadius: 12,
     backgroundColor: authTokens.colors.green,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
     gap: 9,
-    marginTop: 2,
   },
-  primaryButtonText: { color: authTokens.colors.buttonPrimaryText, fontSize: 15, fontWeight: '700' },
+  primaryButtonText: { color: authTokens.colors.buttonPrimaryText, fontSize: 16, fontWeight: '700' },
   disabled: { opacity: 0.65 },
-  footer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  footerLinkWrap: { marginTop: 8 },
-  footerLink: { color: authTokens.colors.green, fontSize: 13, fontWeight: '700' },
+  footerLink: { color: authTokens.colors.textPrimary, fontSize: 15, fontWeight: '700' },
 });

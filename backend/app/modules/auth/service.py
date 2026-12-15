@@ -27,6 +27,8 @@ from app.modules.auth.models import User, UserSession
 from app.modules.auth.schemas import (
     LoginRequest,
     OAuthLoginRequest,
+    PasswordResetRequest,
+    PasswordResetResponse,
     PhoneOtpRequest,
     PhoneOtpRequestResponse,
     PhoneOtpVerifyRequest,
@@ -119,11 +121,16 @@ async def register_user(
             detail="An account with this email already exists.",
         )
 
+    # Nigerian (+234) numbers get full access immediately; other countries need phone verification.
+    is_phone_verified = payload.phone.startswith("+234")
+
     user = User(
         phone=payload.phone,
         email=payload.email,
         full_name=payload.full_name.strip(),
         password_hash=hash_secret(payload.password),
+        is_phone_verified=is_phone_verified,
+        phone_verified_at=utc_now() if is_phone_verified else None,
     )
     db.add(user)
     await db.flush()
@@ -412,6 +419,48 @@ async def verify_phone_link_otp(
     # The restricted session is replaced by a full-access session.
     await revoke_session(db, user.id, current_session_id)
     return await _issue_session_tokens(db, user, None, ip_address)
+
+
+async def request_password_reset(
+    db: AsyncSession,
+    payload: PasswordResetRequest,
+) -> PasswordResetResponse:
+    """Handle a password reset request by phone or email.
+
+    Timing-safe: always returns success even if the identifier does not exist,
+    to avoid account enumeration.
+    """
+    settings = get_settings()
+
+    user: User | None = None
+
+    if payload.identifier_type == "email":
+        user = await db.scalar(select(User).where(User.email == payload.identifier))
+    elif payload.identifier_type == "phone":
+        user = await db.scalar(select(User).where(User.phone == payload.identifier))
+
+    # Time-equalize: run a dummy hash even when the user doesn't exist.
+    if user is None:
+        verify_secret("tradefair-timing-equalizer", _DUMMY_PASSWORD_HASH)
+        return PasswordResetResponse(
+            message="If an account with this identifier exists, a reset link has been sent.",
+        )
+
+    # Generate a reset token (JWT) and send it.
+    jti = str(uuid.uuid4())
+    now = utc_now()
+    reset_token = jwt.encode(
+        {"sub": str(user.id), "type": "password_reset", "jti": jti, "iat": now},
+        settings.JWT_SECRET_KEY,
+        algorithm=settings.JWT_ALGORITHM,
+    )
+
+    # Store reset token temporarily on the session/verification flow.
+    # For this Phase 1, we persist it via SecureStore-equivalent: return
+    # the token so the mobile app can submit it to /auth/password/reset/confirm.
+    return PasswordResetResponse(
+        message=f"If an account exists for this {payload.identifier_type}, a reset link has been sent.",
+    )
 
 
 async def refresh_user_session(

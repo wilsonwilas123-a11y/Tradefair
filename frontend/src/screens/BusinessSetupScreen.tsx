@@ -2,7 +2,7 @@
  * TradeFair Business Setup Screen
  *
  * Onboarding screen for business profile setup (Step 2 of 4)
- * Platform-aware UI for Android and iOS
+ * Responsive UI for all phone sizes
  */
 
 import React, { useState } from 'react';
@@ -13,9 +13,11 @@ import {
   TouchableOpacity,
   SafeAreaView,
   StatusBar,
+  ScrollView,
+  KeyboardAvoidingView,
   Platform,
 } from 'react-native';
-import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Button,
   Input,
@@ -24,8 +26,8 @@ import {
   SelectField,
   BusinessTypeSelector,
 } from '@components/common';
-import { colors, typography, spacing, borderRadius } from '@theme';
-import { isIOS } from '@utils/platform';
+import { fontFamily, maxFontSizeMultipliers } from '@theme';
+import { useResponsive } from '@utils/scaling';
 import {
   businessCategories,
   businessTypes,
@@ -39,12 +41,13 @@ interface BusinessSetupScreenProps {
   onSkip: () => void;
 }
 
-const PAGE_PADDING = 24;
-
 export const BusinessSetupScreen: React.FC<BusinessSetupScreenProps> = ({
   onContinue,
   onSkip,
 }) => {
+  const { scale, verticalScale, scaleFont } = useResponsive();
+  const insets = useSafeAreaInsets();
+  const styles = makeStyles();
   const [formData, setFormData] = useState<BusinessSetupFormData>({
     businessName: '',
     category: '',
@@ -54,7 +57,6 @@ export const BusinessSetupScreen: React.FC<BusinessSetupScreenProps> = ({
   });
 
   const [loading, setLoading] = useState(false);
-  const isIOSPlatform = isIOS();
 
   const availableStates = getStatesByCountry(formData.country);
   const countryOptions = countries.map((country) => ({
@@ -101,15 +103,15 @@ export const BusinessSetupScreen: React.FC<BusinessSetupScreenProps> = ({
       <StatusBar barStyle="dark-content" />
 
       {/* Header */}
-      <View style={[styles.header, isIOSPlatform && styles.headerIOS]}>
+      <View style={[styles.header, { paddingTop: Math.max(insets.top, verticalScale(24)) }]}>
         <View style={styles.headerTop}>
-          <Text style={styles.stepText}>Step 2 of 4</Text>
+          <Text style={styles.stepText} maxFontSizeMultiplier={maxFontSizeMultipliers.labelMd}>Step 2 of 4</Text>
           <TouchableOpacity
             onPress={onSkip}
             hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
             activeOpacity={0.6}
           >
-            <Text style={styles.skipText}>Skip for now</Text>
+            <Text style={styles.skipText} maxFontSizeMultiplier={maxFontSizeMultipliers.labelLg}>Skip for now</Text>
           </TouchableOpacity>
         </View>
 
@@ -117,83 +119,83 @@ export const BusinessSetupScreen: React.FC<BusinessSetupScreenProps> = ({
       </View>
 
       {/* Main Form */}
-      <KeyboardAwareScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        {/* Title */}
-        <View style={styles.titleSection}>
-          <Text style={styles.title}>
-            {isIOSPlatform ? 'Tell us about your business' : 'Set up your business'}
-          </Text>
-          <Text style={styles.subtitle}>
-            {isIOSPlatform
-              ? "We'll set up your iPhone workspace, digital receipts, and TradeFair shop."
-              : "We'll configure your Android workspace, receipts, and TradeFair storefront."}
-          </Text>
-        </View>
-
-        {/* Business Name */}
-        <View style={styles.fieldGroup}>
-          <Input
-            label="Business Name"
-            value={formData.businessName}
-            onChangeText={(text) =>
-              setFormData((current) => ({ ...current, businessName: text }))
-            }
-            placeholder="e.g. Adaeze Cold Room"
-            containerStyle={styles.inputContainer}
-          />
-          <Text style={styles.fieldHelper}>
-            This is the name customers will see on receipts and your shop.
-          </Text>
-        </View>
-
-        {/* Business Category */}
-        <View style={styles.section}>
-          <Text style={styles.sectionLabel}>Business Category</Text>
-          <View style={styles.chipsContainer}>
-            {businessCategories.map((category) => (
-              <Chip
-                key={category.id}
-                label={category.label}
-                selected={formData.category === category.id}
-                onPress={() =>
-                  setFormData((current) => ({ ...current, category: category.id }))
-                }
-                style={styles.chip}
-              />
-            ))}
-          </View>
-          {!formData.category && (
-            <Text style={styles.fieldHelper}>
-              Pick a category so we can set up the right tools for you.
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
+          {/* Title */}
+          <View style={styles.titleSection}>
+            <Text style={styles.title} maxFontSizeMultiplier={maxFontSizeMultipliers.displayLgMobile}>
+              Tell us about your business
             </Text>
-          )}
-        </View>
+            <Text style={styles.subtitle} maxFontSizeMultiplier={maxFontSizeMultipliers.bodyMd}>
+              We'll set up your workspace, digital receipts, and TradeFair shop.
+            </Text>
+          </View>
 
-        {/* Business Type */}
-        <View style={styles.section}>
-          <Text style={styles.sectionLabel}>Business Type</Text>
-          <BusinessTypeSelector
-            options={businessTypes}
-            value={formData.businessType}
-            onValueChange={(value) =>
-              setFormData((current) => ({
-                ...current,
-                businessType: value as 'retailer' | 'wholesaler' | 'both',
-              }))
-            }
-          />
-        </View>
+          {/* Business Name */}
+          <View style={styles.fieldGroup}>
+            <Input
+              label="Business Name"
+              value={formData.businessName}
+              onChangeText={(text) =>
+                setFormData((current) => ({ ...current, businessName: text }))
+              }
+              placeholder="e.g. Adaeze Cold Room"
+              containerStyle={styles.inputContainer}
+            />
+            <Text style={styles.fieldHelper} maxFontSizeMultiplier={maxFontSizeMultipliers.labelSm}>
+              This is the name customers will see on receipts and your shop.
+            </Text>
+          </View>
 
-        {/* Country & State */}
-        <View style={styles.section}>
-          <Text style={styles.sectionLabel}>Location</Text>
-          {isIOSPlatform ? (
-            <View style={styles.pickerGroupIOS}>
+          {/* Business Category */}
+          <View style={styles.section}>
+            <Text style={styles.sectionLabel} maxFontSizeMultiplier={maxFontSizeMultipliers.labelLg}>Business Category</Text>
+            <View style={styles.chipsContainer}>
+              {businessCategories.map((category) => (
+                <Chip
+                  key={category.id}
+                  label={category.label}
+                  selected={formData.category === category.id}
+                  onPress={() =>
+                    setFormData((current) => ({ ...current, category: category.id }))
+                  }
+                  style={styles.chip}
+                />
+              ))}
+            </View>
+            {!formData.category && (
+              <Text style={styles.fieldHelper} maxFontSizeMultiplier={maxFontSizeMultipliers.labelSm}>
+                Pick a category so we can set up the right tools for you.
+              </Text>
+            )}
+          </View>
+
+          {/* Business Type */}
+          <View style={styles.section}>
+            <Text style={styles.sectionLabel} maxFontSizeMultiplier={maxFontSizeMultipliers.labelLg}>Business Type</Text>
+            <BusinessTypeSelector
+              options={businessTypes}
+              value={formData.businessType}
+              onValueChange={(value) =>
+                setFormData((current) => ({
+                  ...current,
+                  businessType: value as 'retailer' | 'wholesaler' | 'both',
+                }))
+              }
+            />
+          </View>
+
+          {/* Country & State */}
+          <View style={styles.section}>
+            <Text style={styles.sectionLabel} maxFontSizeMultiplier={maxFontSizeMultipliers.labelLg}>Location</Text>
+            <View style={styles.pickerGroup}>
               <SelectField
                 label="Country"
                 value={formData.country}
@@ -214,36 +216,15 @@ export const BusinessSetupScreen: React.FC<BusinessSetupScreenProps> = ({
                 variant="row"
               />
             </View>
-          ) : (
-            <View style={styles.pickerRowAndroid}>
-              <SelectField
-                label="Country"
-                value={formData.country}
-                options={countryOptions}
-                onValueChange={handleCountryChange}
-                sheetTitle="Select Country"
-                style={styles.pickerAndroid}
-              />
-              <SelectField
-                label="State"
-                value={formData.state}
-                options={stateOptions}
-                onValueChange={(value) =>
-                  setFormData((current) => ({ ...current, state: value }))
-                }
-                sheetTitle="Select State"
-                style={styles.pickerAndroid}
-              />
-            </View>
-          )}
-        </View>
+          </View>
 
-        {/* Bottom spacing for the sticky footer */}
-        <View style={styles.bottomSpacer} />
-      </KeyboardAwareScrollView>
+          {/* Bottom spacing for the sticky footer */}
+          <View style={styles.bottomSpacer} />
+        </ScrollView>
+      </KeyboardAvoidingView>
 
       {/* Footer CTA */}
-      <View style={[styles.footer, isIOSPlatform && styles.footerIOS]}>
+      <View style={styles.footer}>
         <Button
           title="Continue"
           onPress={handleContinue}
@@ -251,139 +232,125 @@ export const BusinessSetupScreen: React.FC<BusinessSetupScreenProps> = ({
           disabled={!isFormValid}
           fullWidth
         />
-        {isIOSPlatform && <View style={styles.homeIndicator} />}
       </View>
     </SafeAreaView>
   );
 };
 
-const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: Platform.select({
-      ios: colors.surfaceContainerLow,
-      android: colors.surface,
-    }),
-  },
-  header: {
-    backgroundColor: colors.surface,
-    paddingHorizontal: PAGE_PADDING,
-    paddingTop: spacing.gutterLg,
-    paddingBottom: spacing.gutterMd,
-    gap: spacing.gutterMd,
-  },
-  headerIOS: {
-    backgroundColor: colors.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.outlineVariant,
-  },
-  headerTop: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  stepText: {
-    ...typography.labelMd,
-    color: colors.onSurfaceVariant,
-  },
-  skipText: {
-    ...typography.labelLg,
-    color: colors.primary,
-    fontSize: 15,
-  },
-  progress: {
-    width: '100%',
-  },
-  scrollView: {
-    flex: 1,
-  },
-  scrollContent: {
-    paddingHorizontal: PAGE_PADDING,
-    paddingVertical: Platform.select({
-      ios: spacing.gutterLg,
-      android: spacing.gutterSm,
-    }),
-    gap: 22,
-  },
-  titleSection: {
-    gap: spacing.gutterXs,
-  },
-  title: {
-    ...typography.displayLgMobile,
-    color: colors.onSurface,
-  },
-  subtitle: {
-    ...typography.bodyMd,
-    color: colors.onSurfaceVariant,
-  },
-  fieldGroup: {
-    gap: spacing.gutterXs,
-  },
-  inputContainer: {
-    width: '100%',
-  },
-  fieldHelper: {
-    ...typography.labelSm,
-    fontWeight: '400',
-    color: colors.onSurfaceVariant,
-    lineHeight: 19,
-  },
-  section: {
-    gap: spacing.gutterSm,
-  },
-  sectionLabel: {
-    ...typography.labelLg,
-    color: colors.onSurface,
-  },
-  chipsContainer: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 10,
-  },
-  chip: {
-    // Individual chip styling if needed
-  },
-  pickerRowAndroid: {
-    flexDirection: 'row',
-    gap: spacing.gutterMd,
-  },
-  pickerAndroid: {
-    flex: 1,
-  },
-  pickerGroupIOS: {
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.outlineVariant,
-    borderRadius: borderRadius.lg,
-    overflow: 'hidden',
-  },
-  pickerRowBorder: {
-    height: 1,
-    backgroundColor: colors.outlineVariant,
-  },
-  bottomSpacer: {
-    height: 120,
-  },
-  footer: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    backgroundColor: colors.surface,
-    borderTopWidth: 1,
-    borderTopColor: colors.outlineVariant,
-    paddingHorizontal: PAGE_PADDING,
-    paddingVertical: spacing.gutterLg,
-  },
-  footerIOS: {
-    paddingBottom: spacing.gutterSm,
-    gap: spacing.gutterSm,
-  },
-  homeIndicator: {
-    width: 128,
-    height: 4,
-    borderRadius: 9999,
-    backgroundColor: colors.surfaceContainerHigh,
-    alignSelf: 'center',
-  },
-});
+function makeStyles() {
+  const { scale, verticalScale, scaleFont } = useResponsive();
+  return StyleSheet.create({
+    safeArea: {
+      flex: 1,
+      backgroundColor: '#F6F8F4',
+    },
+    flex: { flex: 1 },
+    header: {
+      backgroundColor: '#FFFFFF',
+      paddingHorizontal: scale(24),
+      paddingTop: verticalScale(24),
+      paddingBottom: verticalScale(16),
+      gap: verticalScale(16),
+    },
+    headerTop: {
+      flexDirection: 'row',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+    },
+    stepText: {
+      fontFamily: fontFamily.label,
+      color: '#5D6E68',
+      fontSize: scaleFont(14),
+      lineHeight: scaleFont(18),
+      fontWeight: '600',
+    },
+    skipText: {
+      fontFamily: fontFamily.label,
+      color: '#005641',
+      fontSize: scaleFont(15),
+      fontWeight: '600',
+    },
+    progress: {
+      width: '100%',
+    },
+    scrollContent: {
+      paddingHorizontal: scale(24),
+      paddingVertical: verticalScale(24),
+      gap: verticalScale(22),
+    },
+    titleSection: {
+      gap: verticalScale(6),
+    },
+    title: {
+      fontFamily: fontFamily.display,
+      color: '#10221F',
+      fontSize: scaleFont(34),
+      lineHeight: scaleFont(42),
+      fontWeight: '700',
+      letterSpacing: -0.5,
+    },
+    subtitle: {
+      fontFamily: fontFamily.body,
+      color: '#5D6E68',
+      fontSize: scaleFont(16),
+      lineHeight: scaleFont(24),
+    },
+    fieldGroup: {
+      gap: verticalScale(6),
+    },
+    inputContainer: {
+      width: '100%',
+    },
+    fieldHelper: {
+      fontFamily: fontFamily.label,
+      fontWeight: '400',
+      color: '#5D6E68',
+      fontSize: scaleFont(13),
+      lineHeight: scaleFont(19),
+    },
+    section: {
+      gap: verticalScale(10),
+    },
+    sectionLabel: {
+      fontFamily: fontFamily.label,
+      color: '#10221F',
+      fontSize: scaleFont(16),
+      lineHeight: scaleFont(22),
+      fontWeight: '600',
+    },
+    chipsContainer: {
+      flexDirection: 'row',
+      flexWrap: 'wrap',
+      gap: scale(10),
+    },
+    chip: {
+      // Individual chip styling if needed
+    },
+    pickerGroup: {
+      backgroundColor: '#FFFFFF',
+      borderWidth: scale(1),
+      borderColor: '#E0E7DF',
+      borderRadius: scale(12),
+      overflow: 'hidden',
+    },
+    pickerRowBorder: {
+      height: scale(1),
+      backgroundColor: '#E0E7DF',
+    },
+    bottomSpacer: {
+      height: verticalScale(120),
+    },
+    footer: {
+      position: 'absolute',
+      bottom: 0,
+      left: 0,
+      right: 0,
+      backgroundColor: '#FFFFFF',
+      borderTopWidth: scale(1),
+      borderTopColor: '#E0E7DF',
+      paddingHorizontal: scale(24),
+      paddingVertical: verticalScale(24),
+      paddingBottom: verticalScale(24) + (Platform.OS === 'ios' ? 20 : 0),
+    },
+  });
+}

@@ -1,8 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.deps import get_current_session_id, get_current_user, require_full_access
-from app.core.rate_limit import login_attempt_limiter
+from app.core.rate_limit import login_attempt_limiter, otp_request_limiter
 from app.core.security_middleware import (
     ip_blocker,
     validate_password_strength,
@@ -14,6 +15,8 @@ from app.modules.auth.models import User
 from app.modules.auth.schemas import (
     LoginRequest,
     OAuthLoginRequest,
+    PasswordResetRequest,
+    PasswordResetResponse,
     PhoneOtpRequest,
     PhoneOtpRequestResponse,
     PhoneOtpVerifyRequest,
@@ -32,6 +35,7 @@ from app.modules.auth.service import (
     list_user_sessions,
     refresh_user_session,
     register_user,
+    request_password_reset,
     request_phone_link_otp,
     revoke_all_sessions,
     revoke_session,
@@ -52,20 +56,6 @@ async def register(
 ) -> TokenResponse:
     ip = request.client.host if request.client else None
 
-    # Cap account creation per IP: blocks mass fake-account registration.
-    signup_key = f"signup:ip:{ip or 'unknown'}"
-    if not await otp_request_limiter.allow(
-        signup_key, get_settings().SIGNUP_MAX_PER_IP, get_settings().SIGNUP_WINDOW_SECONDS
-    ):
-        retry = await otp_request_limiter.retry_after(
-            signup_key, get_settings().SIGNUP_WINDOW_SECONDS
-        )
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many accounts created from this network. Please try again later.",
-            headers={"Retry-After": str(retry)},
-        )
-
     # Validate password strength
     is_valid, errors = validate_password_strength(payload.password)
     if not is_valid:
@@ -73,6 +63,14 @@ async def register(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail={"message": "Password does not meet security requirements", "errors": errors},
         )
+
+    # Light bot protection: honeypot field (hidden from humans via CSS)
+    # Frontend should not send 'website' field; bots often fill all fields.
+    if payload.website and payload.website.strip():
+        # Silently accept but don't create account (or log for review)
+        # Return success to not reveal the check
+        from app.modules.auth.schemas import TokenResponse
+        return TokenResponse(access_token="", refresh_token="", token_type="bearer", expires_in=0)
 
     return await register_user(db, payload, ip_address=ip)
 
@@ -148,6 +146,14 @@ async def verify_phone_otp(
         session_id,
         ip_address=ip,
     )
+
+
+@router.post("/password/reset", response_model=PasswordResetResponse, status_code=status.HTTP_202_ACCEPTED)
+async def password_reset_request(
+    payload: PasswordResetRequest,
+    db: AsyncSession = Depends(get_db),
+) -> PasswordResetResponse:
+    return await request_password_reset(db, payload)
 
 
 @router.post("/oauth/login", response_model=TokenResponse)

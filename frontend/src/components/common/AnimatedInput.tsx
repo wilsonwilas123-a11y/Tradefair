@@ -56,6 +56,7 @@ export const AnimatedInput: React.FC<AnimatedInputProps> = ({
   onBlur,
   isPhoneField = false,
   countrySelector,
+  style: inputStyle,
   ...props
 }) => {
   const { scale, scaleFont } = useResponsive();
@@ -194,6 +195,7 @@ export const AnimatedInput: React.FC<AnimatedInputProps> = ({
             styles.input,
             hasAdornment && styles.inputWithAdornment,
             isPhoneField && styles.phoneInput,
+            inputStyle,
           ]}
           placeholderTextColor={authTokens.colors.textSecondary}
           value={value}

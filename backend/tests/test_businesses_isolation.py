@@ -89,22 +89,23 @@ async def test_business_onboarding_unique_seller_code_and_isolation(
     assert "banks_configured" in onboarding.json()["completed_steps"]
 
     # Multi-tenant isolation: User B must NOT access User A's business
+    # Returns 404 to avoid revealing business existence/ownership
     cross_get = await client.get(
         f"/api/v1/businesses/{biz_a['id']}",
         headers=headers_b,
     )
-    assert cross_get.status_code == 403
+    assert cross_get.status_code == 404
 
     cross_patch = await client.patch(
         f"/api/v1/businesses/{biz_a['id']}",
         headers=headers_b,
         json={"name": "Hijacked Business"},
     )
-    assert cross_patch.status_code == 403
+    assert cross_patch.status_code == 404
 
     cross_branch = await client.post(
         f"/api/v1/businesses/{biz_a['id']}/branches",
         headers=headers_b,
         json={"name": "Rogue Branch"},
     )
-    assert cross_branch.status_code == 403
+    assert cross_branch.status_code == 404

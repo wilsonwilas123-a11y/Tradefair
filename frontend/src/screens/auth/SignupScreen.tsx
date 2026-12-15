@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useState } from 'react';
+import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { StackActions } from '@react-navigation/native';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
 import CountryPicker, {
   getEmojiFlag,
@@ -9,10 +10,13 @@ import CountryPicker, {
 } from 'react-native-country-picker-modal';
 import { AnimatedInput } from '@components/common';
 import { authTokens } from '@theme/auth-tokens';
-import { useResponsive, getMaxFontSizeMultiplier } from '@utils/scaling';
+import { useResponsive } from '@utils/scaling';
 import type { SignupData } from '@services/api';
 import { AuthLayout } from './AuthLayout';
+import { goBackSafe } from './authBack';
 import { GoogleLogo } from './AuthShared';
+
+const WHITE = '#FFFFFF';
 
 interface SignupScreenProps {
   navigation: NavigationProp<ParamListBase>;
@@ -48,9 +52,8 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   const [passwordError, setPasswordError] = useState<string | undefined>(undefined);
   const [termsError, setTermsError] = useState<string | undefined>(undefined);
 
-  useEffect(() => {
-    setDialCode('234');
-  }, [countryCode]);
+  // NOTE: the old useEffect that reset dialCode to '234' on every country change
+  // was removed. It overwrote the code the user had just picked.
 
   const validateSignup = useCallback((): boolean => {
     const normalizedName = fullName.trim();
@@ -58,8 +61,8 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
     const normalizedEmail = email.trim().toLowerCase();
     let ok = true;
 
-    if (!normalizedName || normalizedName.length < 2) {
-      setNameError('Enter your name.');
+    if (normalizedName.length < 2) {
+      setNameError(isBuyer ? 'Enter your full name.' : 'Enter your business or full name.');
       ok = false;
     } else {
       setNameError(undefined);
@@ -67,6 +70,9 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
 
     if (!normalizedPhone) {
       setPhoneError('Enter your phone number.');
+      ok = false;
+    } else if (!/^\+?\d{7,15}$/.test(normalizedPhone.replace(/[\s\-()]/g, ''))) {
+      setPhoneError('Enter a valid phone number.');
       ok = false;
     } else {
       setPhoneError(undefined);
@@ -83,29 +89,26 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
     }
 
     if (password.length < 6 || !/^[A-Za-z0-9]+$/.test(password)) {
-      setPasswordError('Use at least 6 letters and numbers (no symbols).');
+      setPasswordError('Password must be 6 or more letters and numbers, with no symbols.');
       ok = false;
     } else {
       setPasswordError(undefined);
     }
 
     if (!acceptedTerms) {
-      setTermsError('Please agree to the Terms of Service and Privacy Policy.');
+      setTermsError('Agree to the Terms of Service and Privacy Policy to continue.');
       ok = false;
     } else {
       setTermsError(undefined);
     }
 
     return ok;
-  }, [fullName, phone, email, password, acceptedTerms]);
+  }, [fullName, phone, email, password, acceptedTerms, isBuyer]);
 
   const handleSignup = async () => {
-    setNameError(undefined);
-    setPhoneError(undefined);
-    setEmailError(undefined);
-    setPasswordError(undefined);
-    setTermsError(undefined);
-
+    if (loading) {
+      return;
+    }
     if (!validateSignup()) {
       return;
     }
@@ -130,6 +133,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
         countryCode,
       });
     } catch (error: unknown) {
+      // API failures only. Field problems are shown inline under the field.
       const message = error instanceof Error ? error.message : 'Could not create your account.';
       Alert.alert('Signup failed', message);
     } finally {
@@ -158,44 +162,40 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   };
 
   const footer = (
-    <View style={styles.footer}>
+    <>
       <Text style={styles.footerText}>Already have an account? </Text>
       <TouchableOpacity
-        style={styles.footerLinkWrap}
-        onPress={() => navigation.navigate(isBuyer ? 'BuyerLogin' : 'Login')}
+        onPress={() =>
+          navigation.dispatch(StackActions.replace(isBuyer ? 'BuyerLogin' : 'Login'))
+        }
+        hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
       >
         <Text style={styles.footerLink}>Sign in</Text>
       </TouchableOpacity>
-    </View>
+    </>
   );
 
   return (
-    <AuthLayout
-      showBack
-      onBack={() => navigation.goBack()}
-      title={isBuyer ? 'Create your buyer account' : 'Create your account'}
-      footer={footer}
-    >
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-        testID="signup-scroll"
+    <>
+      <AuthLayout
+        showBack
+        onBack={() => goBackSafe(navigation, 'RoleSelection')}
+        title={isBuyer ? 'Create your buyer account' : 'Create your account'}
+        subtitle={
+          isBuyer
+            ? 'Shop verified sellers and track every order in one place.'
+            : 'Start managing your orders and daily settlements.'
+        }
+        footer={footer}
       >
-        <View style={styles.formIntro}>
-          <Text style={styles.subtitle}>
-            {isBuyer
-              ? 'Shop verified sellers and track every order in one place.'
-              : 'Start managing your orders and daily settlements.'}
-          </Text>
-        </View>
-
         <View style={styles.form} testID="signup-form">
+          {/* AnimatedInput renders its own error under the field.
+              Do NOT add another <Text> for the same error or it shows twice. */}
           <AnimatedInput
             label={isBuyer ? 'Full Name' : 'Business or Full Name'}
             value={fullName}
             error={nameError}
-            hint={isBuyer ? 'Your full name' : 'Kano Textiles Ltd.'}
+            placeholder={isBuyer ? 'Your full name' : 'Kano Textiles Ltd.'}
             onChangeText={(text: string) => {
               setFullName(text);
               setNameError(undefined);
@@ -212,7 +212,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
             label="Phone Number"
             value={phone}
             error={phoneError}
-            hint={countryCode === 'NG' ? '080 1234 5678' : 'Phone number'}
+            placeholder={countryCode === 'NG' ? '080 1234 5678' : 'Phone number'}
             onChangeText={(text: string) => {
               setPhone(text);
               setPhoneError(undefined);
@@ -230,40 +230,16 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
               >
                 <Text style={styles.countryFlag}>{getEmojiFlag(countryCode)}</Text>
                 <Text style={styles.countryDial}>+{dialCode}</Text>
-                <Ionicons name="chevron-down" size={scaleFont(11)} color={authTokens.colors.icon} />
+                <Ionicons name="chevron-down" size={scaleFont(12)} color={authTokens.colors.icon} />
               </TouchableOpacity>
             }
-          />
-
-          {phoneError && <Text style={styles.fieldError}>{phoneError}</Text>}
-
-          <CountryPicker
-            countryCode={countryCode}
-            withFilter
-            withFlag
-            withCallingCode
-            withEmoji
-            withFlagButton={false}
-            visible={countryPickerVisible}
-            onSelect={(selected: Country) => {
-              setCountryCode(selected.cca2);
-              setDialCode(selected.callingCode[0] ?? '');
-              setCountryPickerVisible(false);
-            }}
-            onClose={() => setCountryPickerVisible(false)}
-            theme={{
-              primaryColor: authTokens.colors.green,
-              backgroundColor: '#FFFFFF',
-              onBackgroundTextColor: authTokens.colors.textPrimary,
-              fontSize: 17,
-            }}
           />
 
           <AnimatedInput
             label="Email Address"
             value={email}
             error={emailError}
-            hint="name@business.ng"
+            placeholder="name@business.ng"
             onChangeText={(text: string) => {
               setEmail(text);
               setEmailError(undefined);
@@ -278,12 +254,11 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
             }
           />
 
-          {emailError && <Text style={styles.fieldError}>{emailError}</Text>}
-
           <AnimatedInput
             label="Password"
             value={password}
             error={passwordError}
+            placeholder="Create a password"
             hint="Use at least 6 letters and numbers."
             onChangeText={(text: string) => {
               setPassword(text);
@@ -314,28 +289,44 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
             }
           />
 
-          {passwordError && <Text style={styles.fieldError}>{passwordError}</Text>}
+          <View>
+            <TouchableOpacity
+              style={styles.termsRow}
+              onPress={() => {
+                setAcceptedTerms((accepted) => !accepted);
+                setTermsError(undefined);
+              }}
+              activeOpacity={0.75}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: acceptedTerms }}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <View
+                style={[
+                  styles.checkbox,
+                  acceptedTerms && styles.checkboxChecked,
+                  !!termsError && styles.checkboxError,
+                ]}
+              >
+                {acceptedTerms && (
+                  <Ionicons name="checkmark" size={14} color={authTokens.colors.buttonPrimaryText} />
+                )}
+              </View>
+              <Text style={styles.termsText}>
+                I agree to TradeFair&apos;s{' '}
+                <Text style={styles.termsLink}>Terms of Service</Text> and{' '}
+                <Text style={styles.termsLink}>Privacy Policy.</Text>
+              </Text>
+            </TouchableOpacity>
 
-          <TouchableOpacity
-            style={styles.termsRow}
-            onPress={() => setAcceptedTerms((accepted) => !accepted)}
-            activeOpacity={0.75}
-            accessibilityRole="checkbox"
-            accessibilityState={{ checked: acceptedTerms }}
-          >
-            <View style={[styles.checkbox, acceptedTerms && styles.checkboxChecked]}>
-              {acceptedTerms && (
-                <Ionicons name="checkmark" size={scaleFont(10)} color={authTokens.colors.buttonPrimaryText} />
-              )}
-            </View>
-            <Text style={styles.termsText}>
-              I agree to TradeFair&apos;s{' '}
-              <Text style={styles.termsLink}>Terms of Service</Text> and{' '}
-              <Text style={styles.termsLink}>Privacy Policy.</Text>
-            </Text>
-          </TouchableOpacity>
-
-          {termsError && <Text style={styles.fieldError}>{termsError}</Text>}
+            {/* The terms row is not an AnimatedInput, so its error is rendered here (once) */}
+            {termsError && (
+              <View style={styles.termsErrorRow}>
+                <Ionicons name="alert-circle-outline" size={16} color={authTokens.colors.textError} />
+                <Text style={styles.termsErrorText}>{termsError}</Text>
+              </View>
+            )}
+          </View>
 
           <TouchableOpacity
             style={[styles.primaryButton, loading && styles.disabled]}
@@ -383,25 +374,36 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
             </TouchableOpacity>
           </View>
         </View>
-      </ScrollView>
-    </AuthLayout>
+      </AuthLayout>
+
+      {/* Modal lives outside the form so it can't add an empty gap row */}
+      <CountryPicker
+        countryCode={countryCode}
+        withFilter
+        withFlag
+        withCallingCode
+        withEmoji
+        withFlagButton={false}
+        visible={countryPickerVisible}
+        onSelect={(selected: Country) => {
+          setCountryCode(selected.cca2);
+          setDialCode(selected.callingCode[0] ?? '');
+          setCountryPickerVisible(false);
+        }}
+        onClose={() => setCountryPickerVisible(false)}
+        theme={{
+          primaryColor: authTokens.colors.green,
+          backgroundColor: WHITE,
+          onBackgroundTextColor: authTokens.colors.textPrimary,
+          fontSize: 17,
+        }}
+      />
+    </>
   );
 };
 
 const styles = StyleSheet.create({
-  scrollContent: {
-    flexGrow: 1,
-    paddingHorizontal: authTokens.spacing.screenPadding,
-    paddingTop: authTokens.spacing.fieldGap,
-  },
-  formIntro: { marginBottom: 24 },
-  subtitle: {
-    color: authTokens.colors.textSecondary,
-    fontSize: 13,
-    lineHeight: 21,
-    marginTop: 6,
-  },
-  form: { gap: 16 },
+  form: { gap: 20 },
   fieldIcon: { width: 44, alignItems: 'center', justifyContent: 'center' },
   countryAdornment: {
     flexDirection: 'row',
@@ -410,15 +412,14 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     paddingHorizontal: 12,
     borderRightWidth: 1,
-    borderRightColor: '#E3E8E4',
+    borderRightColor: authTokens.colors.dividerLine,
   },
-  countryFlag: { fontSize: 17, lineHeight: 21 },
+  countryFlag: { fontSize: 18, lineHeight: 22 },
   countryDial: {
     color: authTokens.colors.textPrimary,
-    fontSize: 12,
+    fontSize: 15,
     fontWeight: '600',
   },
-  fieldError: { marginTop: 4 },
   eyeButton: {
     width: 48,
     alignSelf: 'stretch',
@@ -428,66 +429,72 @@ const styles = StyleSheet.create({
   termsRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    gap: 10,
-    marginTop: 2,
+    gap: 12,
   },
   checkbox: {
-    width: 44,
-    height: 44,
-    borderRadius: 4,
+    width: 22,
+    height: 22,
+    borderRadius: 6,
     borderWidth: 1.5,
-    borderColor: authTokens.colors.dividerLine,
+    borderColor: authTokens.colors.textSecondary,
     marginTop: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: authTokens.colors.surface,
+    backgroundColor: '#FFFFFF',
   },
   checkboxChecked: {
     backgroundColor: authTokens.colors.green,
     borderColor: authTokens.colors.green,
   },
-  termsText: { flex: 1, minWidth: 0, color: authTokens.colors.textPrimary, fontSize: 11, lineHeight: 17 },
-  termsLink: { color: authTokens.colors.green, fontSize: 11, fontWeight: '600' },
+  checkboxError: {
+    borderColor: authTokens.colors.textError,
+  },
+  termsText: { flex: 1, minWidth: 0, color: authTokens.colors.textPrimary, fontSize: 15, lineHeight: 22 },
+  termsLink: { color: authTokens.colors.textPrimary, fontSize: 15, fontWeight: '700' },
+  termsErrorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginTop: 8,
+  },
+  termsErrorText: {
+    flex: 1,
+    color: authTokens.colors.textError,
+    fontSize: 13,
+    fontWeight: '500',
+  },
   primaryButton: {
-    minHeight: 56,
+    minHeight: 54,
     borderRadius: 12,
     backgroundColor: authTokens.colors.green,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
     gap: 9,
-    marginTop: 2,
   },
-  primaryButtonText: { color: authTokens.colors.buttonPrimaryText, fontSize: 15, fontWeight: '700' },
+  primaryButtonText: { color: authTokens.colors.buttonPrimaryText, fontSize: 16, fontWeight: '700' },
   disabled: { opacity: 0.65 },
   divider: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    marginTop: 6,
-    marginBottom: 2,
   },
   dividerRule: { flex: 1, height: 1, backgroundColor: authTokens.colors.dividerLine },
-  dividerLabel: { color: authTokens.colors.textSecondary, fontSize: 14 },
+  dividerLabel: { color: authTokens.colors.textSecondary, fontSize: 13 },
   socialRow: { flexDirection: 'row', gap: 12 },
   socialButton: {
     flex: 1,
-    minHeight: 56,
+    minHeight: 54,
     borderWidth: 1,
     borderColor: authTokens.colors.dividerLine,
     borderRadius: 12,
-    backgroundColor: authTokens.colors.surface,
+    backgroundColor: '#FFFFFF',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 9,
   },
-  socialText: { color: '#111814', fontSize: 13, fontWeight: '600' },
-  footer: {
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  footerText: { color: authTokens.colors.textSecondary, fontSize: 13 },
-  footerLinkWrap: { marginLeft: 4 },
-  footerLink: { color: authTokens.colors.green, fontSize: 13, fontWeight: '700' },
+  socialText: { color: authTokens.colors.textPrimary, fontSize: 16, fontWeight: '600' },
+  footerText: { color: authTokens.colors.textSecondary, fontSize: 15 },
+  footerLink: { color: authTokens.colors.textPrimary, fontSize: 15, fontWeight: '700' },
 });
