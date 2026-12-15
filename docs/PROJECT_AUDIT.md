@@ -1,7 +1,7 @@
 # TradeFair — Project Audit
 
-**Audited:** 2026-12-15 · **Commit at audit:** `71ada8f` on `main` · **Method:** read the
-working tree and executed the suite; nothing below is inferred from filenames.
+**Audited:** 2026-12-15 (updated after the security and auth stages) · **Commit:** `981bfa6` on `main`
+**Method:** read the working tree and executed the suite; nothing below is inferred from filenames.
 
 Backend: `backend/` (FastAPI, SQLAlchemy 2.0 async, Alembic, Pydantic v2, pytest).
 Frontend: `frontend/` (Expo + React Native + TypeScript, axios, React Navigation).
@@ -143,4 +143,72 @@ were found and fixed in this session's commits.
 7. **AI assistant last**, on top of real analytics.
 
 Each step is independently shippable and reversible; nothing in 1–4 requires new
-infrastructure or a second cloud.
+infrastructure or a second cloud. Step 6 changed on 2026-12-15: RS256 + JWKS is now
+done (`981bfa6`), so what remains there is the gateway and the first extraction.
+
+---
+
+## Section map (the eight items the brief asks for)
+
+| Required item | Where |
+| --- | --- |
+| 1 what works | §1 |
+| 2 partially implemented | §2 |
+| 3 missing | §3 |
+| 4 needs fixing | §4 |
+| 5 keep unchanged | §5 |
+| 6 security weaknesses | §7 |
+| 7 architectural risks | §8 |
+| 8 implementation order | §6, and `docs/IMPLEMENTATION_STATUS.md` |
+
+## 7. Existing security weaknesses
+
+Full detail with control status lives in `docs/SECURITY.md` §3 and
+`docs/THREAT_MODEL.md` §3. Ranked by what I would actually worry about first:
+
+1. **G1 — `+234` numbers are marked verified at registration without an OTP**
+   (`app/modules/auth/service.py:136`). A fabricated or VOIP Nigerian number therefore
+   grants full access. This is the one finding that contradicts a stated product rule,
+   and fixing it changes the onboarding UX, so it is awaiting your decision.
+2. **G2 — no single entitlement evaluator.** `access_tier` is computed inline from the
+   phone prefix in `to_user_out()` and the `scope` claim is computed separately in
+   `_issue_session_tokens()`. Two sources of truth for who gets what.
+3. **G3 — no subscription/plan model**, so nothing exists to enforce entitlements
+   against yet. The RS256 work (signed `iss`/`aud`, per-request verification) was done
+   first precisely so this can be added without re-cutting tokens.
+4. **Stolen access token valid for up to 30 minutes** — there is no `jti` denylist, only
+   session-row revocation.
+5. **Device integrity absent** — no device keypairs, request signatures, nonce/replay
+   protection or revocation (threat model §3.6). Nothing that requires them is built yet.
+6. **Rate limiting is per-process** — with more than one instance the 100/60 s limit is
+   per instance until `REDIS_URL` points at real Redis.
+7. **Bulk read/export unbounded** on list endpoints (no pagination caps everywhere).
+8. **No audit log table** — security and financial actions are not attributable yet.
+9. **Email reset cannot deliver** — no SMTP/email provider is configured; the gap is
+   logged, not faked. SMS works.
+
+## 8. Architectural risks
+
+1. **The auth ↔ businesses coupling is load-bearing.** `join(Business, owner_id)` in the
+   login path plus two real FKs mean those two "services" cannot be separated today. Any
+   split that ignores this produces a login outage. (Mitigation planned: spec §13 Phase A.)
+2. **One database role for the whole app.** The per-service roles exist as SQL but the
+   app still connects as one user, so the schema isolation is theoretical until tables
+   move.
+3. **Co-location hides cross-boundary bugs.** No business call site goes through
+   `InternalServiceChannel`, so retries, timeouts, partial failure and idempotency are
+   unexercised. The first real service-to-service call will be the first tested one.
+4. **HS256 legacy window is a live second trust path.** While
+   `JWT_ALLOW_HS256_LEGACY=true`, the shared secret still authenticates requests. It must
+   be turned off deliberately (documented in `docs/KEY_MANAGEMENT.md` §4).
+5. **SQLite is the only routinely-tested engine in CI today.** Postgres-specific behaviour
+   (schemas, `search_path`, role grants, `NUMERIC`, upsert semantics) has local proof but
+   no automated pipeline. Priority 7 in the brief.
+6. **No gateway, yet the mobile app hardcodes `api.tradefair.com`.** When a gateway lands,
+   its routing must not become the new place where tenant checks can be forgotten.
+7. **Offline sync is a design promise with no implementation.** Sales/expense recording is
+   the core value proposition; the sync/conflict model must be designed *before* the
+   business tables exist, or those tables will be shaped wrong (client-generated UUIDs and
+   idempotency keys have to be in the schema from the first migration).
+8. **Zero-budget infrastructure limits redundancy.** A single free-tier instance means no
+   HA and backups are the only recovery story; that is accepted for now, not ignored.

@@ -1,6 +1,6 @@
 # TradeFair — Implementation Status
 
-**As of:** 2026-12-15 · **Branch:** `main` · **HEAD:** `ac71b8b`
+**As of:** 2026-12-15 · **Branch:** `main` · **HEAD:** `981bfa6`
 **Stage reached:** Stage 4 of the execution sequence (five-service preparation).
 Supersedes `TRADEFAIR_PROGRESS.md` (2026-12-09) and the "What Works Right Now"
 section of `BUILD_COMPLETE.md`, both of which are stale; both now carry a banner pointing here
@@ -19,6 +19,7 @@ no deployments, no paid infrastructure, no cloud accounts were created.
 | 2 | Architecture & implementation plan | ✅ done → this file, `docs/ARCHITECTURE.md`, `docs/superpowers/` |
 | 3 | Backend foundation (config, migrations, auth preserved, tests) | ✅ done |
 | 3b | Security hardening pass (injection filter + throttled-response headers) | ✅ **done this session** |
+| 3c | Auth modernization: HS256 → RS256, kid/rotation/revocation, JWKS; password reset made real | ✅ **done this session** |
 | 4 | Five-service preparation (registry, channel, health, schemas, roles, guide) | ✅ **done and verified this session** |
 | 5 | Business management APIs (products, sales, expenses, customers, debts, employees, branches) | ❌ not started — next stage |
 | 6 | Offline synchronization | ❌ not started |
@@ -55,7 +56,7 @@ deviations recorded in its "Execution notes" section).
 | `71ada8f` | refactor(security): one shared, boundary-checked health-path rule |
 | `ac71b8b` | fix(security): decode before pattern matching; narrow patterns; 429 headers |
 
-## Test inventory — 74 collected
+## Test inventory — 101 collected
 
 | File | Tests | Nature |
 | --- | --- | --- |
@@ -68,17 +69,29 @@ deviations recorded in its "Execution notes" section).
 | `test_service_health.py` | 15 | new (task 4) |
 | `test_service_schemas_migration.py` | 4 | new (task 5); 1 needs a live Postgres |
 | `test_security_middleware.py` | 29 | new (security pass): blocked vs. allowed corpus, throttled-response headers, regression guard vs. the old pattern list |
+| `test_auth_keys.py` | 18 | new (auth stage): RS256 + kid, JWKS has no private material, algorithm-confusion forgery, `alg:none`, unknown kid, rotation, revocation, HS256 window on/off, prod refuses to boot, tampered payload |
+| `test_password_reset.py` | 9 | new (auth stage): full reset flow, single use, attempt burn, sessions revoked, hashed at rest, token unusable for API access |
 
 **Baseline was 21 tests** (9 + 8 + 3 + 1), matching the plan's expectation. The 21
 were never edited to accommodate the new work.
 
 ```
 $ cd backend && python -m pytest -q
-73 passed, 1 skipped in 9.67s          # no Postgres: the opt-in tier skips
+100 passed, 1 skipped in 20.39s        # no Postgres: the opt-in tier skips
 
 $ TF_TEST_PG_ADMIN_URL=postgresql+psycopg://tf@127.0.0.1:55432/postgres python -m pytest -q
-74 passed                              # with a throwaway local Postgres 18.6
+101 passed in 19.88s                   # with a throwaway local Postgres 18.6
 ```
+
+## Engine-separated results (as required)
+
+| Engine | Command | Result |
+| --- | --- | --- |
+| SQLite (dev/CI default) | `python -m pytest -q` | **100 passed, 1 skipped** |
+| PostgreSQL 18.6 (local, throwaway) | `TF_TEST_PG_ADMIN_URL=... python -m pytest -q` | **101 passed** |
+| Migrations on Postgres | `alembic upgrade head` on a fresh `tf_rs` DB | 3 revisions applied; `users.password_reset_*` columns created; `schemas=5 public_tables=7 fks=8 head=20261215_03` |
+| Migration rollback on Postgres | `alembic downgrade 20261215_02` → `upgrade head` | columns dropped then recreated cleanly |
+| Deployment integration | — | **not run**: nothing is deployed, no compose/gateway exists. Not claimed. |
 
 ## Verification matrix
 
@@ -110,6 +123,13 @@ Every row below was executed; the result column is the literal outcome.
 | Legitimate filters not blocked | `?on_sale=true`, `?online=1`, `?search=ACME--co`, `?search=rice;beans`, `?search=frozen+chicken+5kg` | all reach the route (`401 Authentication required`) instead of `400` — previously `on_sale`, `online`, `ACME--co`, `rice;beans` were rejected |
 | No lost SQLi coverage | old pattern list reproduced in-test and diffed over a 25-payload attack corpus | `missed == []`; `sleep(5)`, `benchmark(...)`, `information_schema`, `exec(sp_...)`, `grant select`, `alter table`, `truncate table`, `x' or '1'='1` now caught in addition |
 | Throttled responses hardened | 110 rapid calls → `429` | now carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Retry-After: 60` (previously none) |
+| RS256 tokens issued and verified | live `register` → decode header → `decode_token` | `alg=RS256`, `kid` matches keyset, claims round-trip |
+| JWKS safe to publish | `GET /.well-known/jwks.json` | keys carry only `kty/use/alg/kid/n/e`; no `d/p/q/dp/dq/qi`; private PEMs stay on disk at mode `0600` |
+| Sessions survive cutover | HS256 token minted "before" migration, then rotate | still verifies while `JWT_ALLOW_HS256_LEGACY=true`; rejected when set false |
+| Key rotation is safe | `scripts/jwt_keys.py rotate` then verify an old token | old kid still trusted, new kid signs; both listed in JWKS |
+| Revocation is immediate | `revoke --kid` then verify | `InvalidKeyError` |
+| Production cannot self-mint keys | `APP_ENV=production` + empty keyset dir → `create_app()` | `RuntimeError` with instructions |
+| Password reset end-to-end | register → request → confirm → login | old password 401, new 200, sessions revoked, replay 400, 5 bad guesses burn the token |
 | No secrets in git | `git ls-files` for env/key files | only `.env.example`, `.env.staging.example`, `.env.prod.example` tracked |
 | Nothing deployed | no cloud CLI, no container registry, no DNS changes | confirmed — only a sandbox-local Postgres, torn down after use |
 
@@ -135,8 +155,26 @@ Every row below was executed; the result column is the literal outcome.
 
 ## Next stage
 
-**Stage 5 — business management APIs**, starting with `products` + inventory ledger and
-`sales` + `sale_items` (integer kobo, one migration and one router per slice, tests per
-slice, tenant scoping through the existing `require_business_access`). This is where the
-`biz` schema first earns its keep, and it is what `RecordSaleScreen` needs before it can
-stop being UI-only.
+**Blocked on one product decision (G1).** `register_user` currently marks any `+234`
+number as verified with no OTP challenge, so full access follows from *asserting* a
+Nigerian number — which the international-eligibility rule explicitly forbids. Fixing it
+means new users cannot reach the business endpoints until they complete `verify-otp`,
+which changes onboarding and touches `test_auth.py` / `test_phone_linking.py`
+expectations. That is your call, not mine to make silently.
+
+Once decided, the sequence I recommend:
+
+1. **Entitlements** (`app/core/entitlements.py`): one evaluator using
+   verified phone + account status + policy + subscription state + admin override,
+   enforced in `require_full_access`, plus the ten mandatory tests from the eligibility
+   brief.
+2. **Subscription scaffolding**: plans, feature gates, `service`-side payment adapters
+   with server-verified webhooks — configurable, no prices invented.
+3. Then either the brief's Priority 3–4 (per-service Dockerfiles + gateway) or Priority 9
+   (business APIs). I would still argue the business APIs first, because the tables must
+   be shaped for offline sync from day one.
+
+Also queued from the brief: per-service Dockerfiles/compose (P3), gateway (P4), Phase A
+schema separation (P5), `InternalServiceChannel` call sites with retries/tracing (P6),
+Postgres in CI (P7), device signatures + replay protection (P8).
+
