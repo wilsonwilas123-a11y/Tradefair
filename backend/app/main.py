@@ -13,6 +13,7 @@ from app.db.base import Base
 from app.db.session import engine
 from app.modules.auth.router import router as auth_router
 from app.modules.businesses.router import router as businesses_router
+from app.modules.system.router import router as system_router
 
 # Ensure all models are registered on Base.metadata
 import app.modules.auth.models  # noqa: F401
@@ -46,7 +47,12 @@ def create_app() -> FastAPI:
     )
 
     # Add security middleware (must be first to catch all requests)
-    app.add_middleware(SecurityMiddleware, excluded_paths=["/health", "/docs", "/redoc", "/openapi.json"])
+    app.add_middleware(
+        SecurityMiddleware,
+        # "/health" also exempts its sub-paths (see SecurityMiddleware._is_excluded),
+        # so new probes like /health/services need no extra wiring.
+        excluded_paths=["/health", "/health/services", "/docs", "/redoc", "/openapi.json"],
+    )
 
     # Add rate limiting middleware
     @app.middleware("http")
@@ -84,6 +90,8 @@ def create_app() -> FastAPI:
 
     app.include_router(auth_router, prefix=settings.API_V1_PREFIX)
     app.include_router(businesses_router, prefix=settings.API_V1_PREFIX)
+    # System router carries its own paths (/health/services) — no prefix.
+    app.include_router(system_router)
     return app
 
 

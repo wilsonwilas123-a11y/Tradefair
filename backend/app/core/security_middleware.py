@@ -97,8 +97,9 @@ async def rate_limit_middleware(
     window_seconds: int = 60,
 ) -> Response:
     """Rate limiting middleware."""
-    # Skip rate limiting for health checks
-    if request.url.path == "/health":
+    # Skip rate limiting for health checks: the root probe and any "/health/*"
+    # sub-path (e.g. /health/services), so probes are never throttled.
+    if request.url.path.startswith("/health"):
         return await call_next(request)
 
     # Get client identifier
@@ -137,9 +138,21 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         self.excluded_paths = excluded_paths or ["/health", "/docs", "/redoc", "/openapi.json"]
         self.settings = get_settings()
 
+    def _is_excluded(self, path: str) -> bool:
+        """Excluded paths are skipped outright; health paths are skipped by prefix.
+
+        "/health" exempts the whole subtree, so new probes (/health/services,
+        /health/deep, ...) are covered without touching the wiring again.
+        """
+        if path in self.excluded_paths:
+            return True
+        if path.startswith("/health/"):
+            return True
+        return False
+
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         # Skip security checks for excluded paths
-        if request.url.path in self.excluded_paths:
+        if self._is_excluded(request.url.path):
             return await call_next(request)
 
         # Check for suspicious patterns

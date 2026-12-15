@@ -1,4 +1,4 @@
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Generator
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from app.core.config import get_settings
 from app.core.rate_limit import login_attempt_limiter, otp_request_limiter
 from app.core.security_middleware import ip_blocker
 from app.db.base import Base
@@ -22,6 +23,19 @@ async def reset_rate_limiters() -> None:
     ip_blocker.reset()
     await login_attempt_limiter.reset_all()
     await otp_request_limiter.reset_all()
+
+
+@pytest.fixture(autouse=True)
+def reset_settings_cache() -> Generator[None, None, None]:
+    """Isolate the cached Settings between tests.
+
+    Tests that monkeypatch ``*_SERVICE_URL`` env vars would otherwise leave
+    their config behind in ``get_settings``' lru_cache once monkeypatch undoes
+    the variable, so later tests would see services as remote.
+    """
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture
