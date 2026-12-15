@@ -31,6 +31,21 @@ BASELINE_TABLES = {
     "business_memberships",
 }
 
+# Added by revision 20261215_05 (the trade spine).
+TRADE_TABLES = {
+    "customers",
+    "suppliers",
+    "products",
+    "stock_movements",
+    "sales",
+    "sale_items",
+    "sale_payments",
+    "expenses",
+    "supplier_bills",
+    "bill_payments",
+    "audit_events",
+}
+
 # Added by revision 20261215_04. They live in public like everything else until
 # Phase A of the schema-separation plan moves them.
 ENTITLEMENT_TABLES = {
@@ -101,16 +116,10 @@ def test_upgrade_on_sqlite_is_a_noop_but_records_revision(tmp_path, monkeypatch)
         # The baseline schema came through, and the new revision was recorded...
         assert {"users", "businesses", "branches", "roles", "business_memberships"} <= tables
         # The schemas revision must have run (as a no-op) and head must be recorded.
-        assert version == {"20261215_04"}, f"unexpected alembic head: {version}"
-        # The entitlements revision applies on SQLite too (no PG-only DDL in it).
-        assert {
-            "plans",
-            "plan_features",
-            "subscriptions",
-            "entitlement_overrides",
-            "payment_events",
-            "eligibility_audit_logs",
-        } <= tables
+        assert version == {"20261215_05"}, f"unexpected alembic head: {version}"
+        # Both new revisions apply on SQLite too (no PG-only DDL in either).
+        assert ENTITLEMENT_TABLES <= tables
+        assert TRADE_TABLES <= tables
         # ...without SQLite ever seeing a CREATE SCHEMA it cannot parse.
         assert db_file.exists()
     finally:
@@ -148,9 +157,8 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
             # Baseline tables must all still be here (nothing moved), and the only
             # additions are this phase's entitlement tables.
             assert BASELINE_TABLES <= public_names, sorted(BASELINE_TABLES - public_names)
-            assert public_names == BASELINE_TABLES | ENTITLEMENT_TABLES, sorted(
-                public_names ^ (BASELINE_TABLES | ENTITLEMENT_TABLES)
-            )
+            expected = BASELINE_TABLES | ENTITLEMENT_TABLES | TRADE_TABLES
+            assert public_names == expected, sorted(public_names ^ expected)
             public_tables = len(public_names)
             assert "alembic_version" not in public_names
 
@@ -171,12 +179,14 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
             tables_in_schemas = cur.fetchone()[0]
 
         assert schemas == sorted(EXPECTED_SCHEMAS)
-        # 6 baseline + 6 entitlement tables, all of them still in public.
-        assert public_tables == 12, "no table may move out of public in this phase"
+        # 6 baseline + 6 entitlement + 11 trade tables, all still in public.
+        assert public_tables == 23, "no table may move out of public in this phase"
         # The original relationships survive verbatim; the entitlement tables add
         # their own on top. A drop here would be a silent data-integrity loss.
         assert baseline_fks == 8, "no existing foreign key may be dropped in this phase"
-        assert fks >= 8
+        # 8 baseline + 7 from the entitlements revision + 37 from the trade spine,
+        # counted on a real Postgres 18.6 database.
+        assert fks == 52, f"unexpected foreign key count: {fks}"
         assert tables_in_schemas == 0, "the five schemas must still be empty"
     finally:
         get_settings.cache_clear()

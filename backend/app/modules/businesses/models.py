@@ -33,6 +33,9 @@ ALL_PERMISSIONS: tuple[str, ...] = (
     "customers:manage",
     "suppliers:read",
     "suppliers:manage",
+    # Added with the trade module: expenses have no other write key, and the brief
+    # requires that financial access is not the default for every employee role.
+    "expenses:manage",
     "employees:manage",
     "reports:read",
     "business:manage",

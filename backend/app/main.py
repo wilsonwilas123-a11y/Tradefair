@@ -16,12 +16,14 @@ from app.db.base import Base
 from app.db.session import engine
 from app.modules.auth.router import router as auth_router
 from app.modules.billing.router import router as billing_router
+from app.modules.trade.router import router as trade_router
 from app.modules.businesses.router import router as businesses_router
 from app.modules.system.router import router as system_router
 
 # Ensure all models are registered on Base.metadata
 import app.modules.auth.models  # noqa: F401
 import app.modules.billing.models  # noqa: F401  (plans, subscriptions, audit trail)
+import app.modules.trade.models  # noqa: F401  (products, stock, sales, expenses, bills)
 import app.modules.businesses.models  # noqa: F401
 
 
@@ -149,6 +151,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router, prefix=settings.API_V1_PREFIX)
     app.include_router(businesses_router, prefix=settings.API_V1_PREFIX)
     app.include_router(billing_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(trade_router, prefix=settings.API_V1_PREFIX)
     # System router carries its own paths (/health/services) — no prefix.
     app.include_router(system_router)
     return app

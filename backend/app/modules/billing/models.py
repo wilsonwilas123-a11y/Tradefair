@@ -18,6 +18,7 @@ from enum import Enum
 from typing import Any
 
 from sqlalchemy import (
+    Index,
     JSON,
     Boolean,
     DateTime,
@@ -57,8 +58,16 @@ class OverrideEffect(str, Enum):
 
 class Plan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "plans"
+    # Declared to match the DDL revision 20261215_04 actually created, so that
+    # `alembic --autogenerate` reports no drift instead of proposing to drop and
+    # recreate these indexes.
+    __table_args__ = (
+        UniqueConstraint("key", name="uq_plans_key"),
+        Index("ix_plans_key", "key"),
+        Index("ix_plans_status", "status"),
+    )
 
-    key: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    key: Mapped[str] = mapped_column(String(64), nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     description: Mapped[str | None] = mapped_column(String(500), nullable=True)
     status: Mapped[str] = mapped_column(
@@ -93,6 +102,7 @@ class PlanFeature(UUIDPrimaryKeyMixin, Base):
 
 class Subscription(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "subscriptions"
+    __table_args__ = (Index("ix_subscriptions_status", "status"),)
 
     user_id: Mapped[str] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
@@ -154,9 +164,10 @@ class EligibilityAuditLog(UUIDPrimaryKeyMixin, Base):
     """Who got what access, when, and why. Required by the eligibility brief."""
 
     __tablename__ = "eligibility_audit_logs"
+    __table_args__ = (Index("ix_eligibility_audit_user_id", "user_id"),)
 
     user_id: Mapped[str] = mapped_column(
-        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
     event: Mapped[str] = mapped_column(String(60), nullable=False)
     tier: Mapped[str | None] = mapped_column(String(20), nullable=True)

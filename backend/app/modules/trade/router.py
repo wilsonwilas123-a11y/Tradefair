@@ -1,0 +1,529 @@
+"""Trade endpoints: catalogue, stock, sales, expenses, payables, reporting.
+
+Every route hangs under `/businesses/{business_id}`, so `require_business_access` is
+what resolves tenancy — an id belonging to another business returns 404, identical to one
+that does not exist. The whole router additionally sits behind `require_full_access`,
+which re-evaluates entitlements from the database on each request (see
+`docs/ENTITLEMENTS.md`).
+
+Permission keys come from `ALL_PERMISSIONS` in the businesses module, so an owner can give
+a cashier `sales:create` while withholding `financials:read` and keep the dashboard shut.
+Voiding an invoice is gated on `sales:delete` — that key predates this module, and since
+deleting a financial record is never permitted, the key now means "may reverse a sale
+under an audit trail".
+
+Note what has no route: editing a sale, its lines, a payment or a stock movement. Those
+operations do not exist here because they must not exist anywhere.
+"""
+
+from datetime import date
+from typing import Any
+
+from fastapi import APIRouter, Depends, Query, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.deps import (
+    BusinessContext,
+    get_current_user,
+    require_business_access,
+    require_full_access,
+)
+from app.db.session import get_db
+from app.modules.auth.models import User
+from app.modules.trade import catalogue, counterparties, dashboard, ledger, sales
+from app.modules.trade.dashboard import window_bounds
+from app.modules.trade.models import AuditEvent
+from app.modules.trade.schemas import (
+    AuditEventOut,
+    BillCreate,
+    BillOut,
+    BillPay,
+    BillVoid,
+    CustomerCreate,
+    CustomerOut,
+    CustomerUpdate,
+    DashboardOut,
+    ExpenseCreate,
+    ExpenseOut,
+    ExpensePay,
+    ExpenseVoid,
+    MovementOut,
+    ProductCreate,
+    ProductOut,
+    ProductUpdate,
+    SaleCreate,
+    SaleOut,
+    SalePaymentCreate,
+    SaleRefundCreate,
+    SaleVoid,
+    StockAdjust,
+    StockReceive,
+    SupplierCreate,
+    SupplierOut,
+    SupplierUpdate,
+)
+
+router = APIRouter(
+    prefix="/businesses/{business_id}",
+    tags=["Trade"],
+    dependencies=[Depends(require_full_access)],
+)
+
+
+def _payload(model) -> dict[str, Any]:
+    """Services take plain dicts so one code path serves create and update."""
+    return model.model_dump(exclude_unset=True)
+
+
+# ----------------------------------------------------------- customers -----
+
+
+@router.post("/customers", response_model=CustomerOut, status_code=status.HTTP_201_CREATED)
+async def create_customer(
+    payload: CustomerCreate,
+    ctx: BusinessContext = Depends(require_business_access("customers:manage")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> CustomerOut:
+    customer = await counterparties.create_customer(
+        db, ctx.business.id, current_user, _payload(payload)
+    )
+    return CustomerOut.model_validate(customer)
+
+
+@router.get("/customers", response_model=list[CustomerOut])
+async def list_customers(
+    search: str | None = Query(default=None, max_length=80),
+    ctx: BusinessContext = Depends(require_business_access("customers:read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[CustomerOut]:
+    rows = await counterparties.list_customers(db, ctx.business.id, search=search)
+    return [CustomerOut.model_validate(row) for row in rows]
+
+
+@router.get("/customers/{customer_id}", response_model=CustomerOut)
+async def get_customer(
+    customer_id: str,
+    ctx: BusinessContext = Depends(require_business_access("customers:read")),
+    db: AsyncSession = Depends(get_db),
+) -> CustomerOut:
+    customer = await counterparties.get_customer(db, ctx.business.id, customer_id)
+    return CustomerOut.model_validate(customer)
+
+
+@router.patch("/customers/{customer_id}", response_model=CustomerOut)
+async def update_customer(
+    payload: CustomerUpdate,
+    customer_id: str,
+    ctx: BusinessContext = Depends(require_business_access("customers:manage")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> CustomerOut:
+    customer = await counterparties.update_customer(
+        db, ctx.business.id, customer_id, current_user, _payload(payload)
+    )
+    return CustomerOut.model_validate(customer)
+
+
+@router.get("/customers/{customer_id}/balance")
+async def customer_balance(
+    customer_id: str,
+    ctx: BusinessContext = Depends(require_business_access("financials:read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await counterparties.customer_balance(db, ctx.business.id, customer_id)
+
+
+# ----------------------------------------------------------- suppliers -----
+
+
+@router.post("/suppliers", response_model=SupplierOut, status_code=status.HTTP_201_CREATED)
+async def create_supplier(
+    payload: SupplierCreate,
+    ctx: BusinessContext = Depends(require_business_access("suppliers:manage")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SupplierOut:
+    supplier = await counterparties.create_supplier(
+        db, ctx.business.id, current_user, _payload(payload)
+    )
+    return SupplierOut.model_validate(supplier)
+
+
+@router.get("/suppliers", response_model=list[SupplierOut])
+async def list_suppliers(
+    search: str | None = Query(default=None, max_length=80),
+    ctx: BusinessContext = Depends(require_business_access("suppliers:read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[SupplierOut]:
+    rows = await counterparties.list_suppliers(db, ctx.business.id, search=search)
+    return [SupplierOut.model_validate(row) for row in rows]
+
+
+@router.patch("/suppliers/{supplier_id}", response_model=SupplierOut)
+async def update_supplier(
+    payload: SupplierUpdate,
+    supplier_id: str,
+    ctx: BusinessContext = Depends(require_business_access("suppliers:manage")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SupplierOut:
+    supplier = await counterparties.update_supplier(
+        db, ctx.business.id, supplier_id, current_user, _payload(payload)
+    )
+    return SupplierOut.model_validate(supplier)
+
+
+@router.get("/suppliers/{supplier_id}/payable")
+async def supplier_payable(
+    supplier_id: str,
+    ctx: BusinessContext = Depends(require_business_access("financials:read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await counterparties.supplier_payable(db, ctx.business.id, supplier_id)
+
+
+# ------------------------------------------------------------ products -----
+
+
+@router.post("/products", response_model=ProductOut, status_code=status.HTTP_201_CREATED)
+async def create_product(
+    payload: ProductCreate,
+    ctx: BusinessContext = Depends(require_business_access("inventory:manage")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await catalogue.create_product(
+        db, ctx.business.id, current_user, payload.model_dump()
+    )
+
+
+@router.get("/products", response_model=list[ProductOut])
+async def list_products(
+    search: str | None = Query(default=None, max_length=80),
+    branch_id: str | None = Query(default=None, max_length=36),
+    include_inactive: bool = Query(default=False),
+    ctx: BusinessContext = Depends(require_business_access("inventory:read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    return await catalogue.list_products(
+        db, ctx.business.id, search=search, include_inactive=include_inactive,
+        branch_id=branch_id,
+    )
+
+
+@router.get("/products/{product_id}", response_model=ProductOut)
+async def get_product(
+    product_id: str,
+    branch_id: str | None = Query(default=None, max_length=36),
+    ctx: BusinessContext = Depends(require_business_access("inventory:read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await catalogue.get_product(db, ctx.business.id, product_id, branch_id=branch_id)
+
+
+@router.patch("/products/{product_id}", response_model=ProductOut)
+async def update_product(
+    payload: ProductUpdate,
+    product_id: str,
+    ctx: BusinessContext = Depends(require_business_access("inventory:manage")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await catalogue.update_product(
+        db, ctx.business.id, product_id, current_user, _payload(payload)
+    )
+
+
+# --------------------------------------------------------------- stock -----
+
+
+@router.post("/stock/receive", status_code=status.HTTP_201_CREATED)
+async def receive_stock(
+    payload: StockReceive,
+    ctx: BusinessContext = Depends(require_business_access("inventory:manage")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await catalogue.receive_stock(
+        db, ctx.business.id, current_user,
+        {
+            "branch_id": payload.branch_id,
+            "note": payload.note,
+            "occurred_at": payload.occurred_at,
+            "lines": [line.model_dump() for line in payload.lines],
+        },
+    )
+
+
+@router.post("/stock/adjust", status_code=status.HTTP_201_CREATED)
+async def adjust_stock(
+    payload: StockAdjust,
+    ctx: BusinessContext = Depends(require_business_access("inventory:manage")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await catalogue.adjust_stock(
+        db, ctx.business.id, current_user, payload.model_dump()
+    )
+
+
+@router.get("/stock/movements", response_model=list[MovementOut])
+async def list_movements(
+    product_id: str | None = Query(default=None, max_length=36),
+    branch_id: str | None = Query(default=None, max_length=36),
+    kind: str | None = Query(default=None, max_length=20),
+    limit: int = Query(default=100, ge=1, le=500),
+    ctx: BusinessContext = Depends(require_business_access("inventory:read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[MovementOut]:
+    rows = await catalogue.list_movements(
+        db, ctx.business.id, product_id=product_id, branch_id=branch_id, kind=kind, limit=limit
+    )
+    return [MovementOut.model_validate(row) for row in rows]
+
+
+# --------------------------------------------------------------- sales -----
+
+
+@router.post("/sales", response_model=SaleOut, status_code=status.HTTP_201_CREATED)
+async def create_sale(
+    payload: SaleCreate,
+    ctx: BusinessContext = Depends(require_business_access("sales:create")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    body = payload.model_dump()
+    return await sales.create_sale(
+        db,
+        ctx.business.id,
+        ctx.business.seller_code,
+        ctx.business.currency,
+        current_user,
+        body,
+    )
+
+
+@router.get("/sales", response_model=list[SaleOut])
+async def list_sales(
+    sale_status: str | None = Query(default=None, alias="status", max_length=12),
+    customer_id: str | None = Query(default=None, max_length=36),
+    branch_id: str | None = Query(default=None, max_length=36),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    ctx: BusinessContext = Depends(require_business_access("sales:read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    # A single day should mean that Lagos day, so when both bounds are the same date
+    # the window stays [day, day+1) rather than collapsing to nothing.
+    if date_from is None and date_to is None:
+        start = end = None
+    else:
+        start, end, _labels = window_bounds(date_from or date_to, date_to or date_from)
+    return await sales.list_sales(
+        db, ctx.business.id, status_filter=sale_status, customer_id=customer_id,
+        branch_id=branch_id, date_from=start, date_to=end, limit=limit, offset=offset,
+    )
+
+
+@router.get("/sales/{sale_id}", response_model=SaleOut)
+async def get_sale(
+    sale_id: str,
+    ctx: BusinessContext = Depends(require_business_access("sales:read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await sales.get_sale(db, ctx.business.id, sale_id)
+
+
+@router.post("/sales/{sale_id}/payments", status_code=status.HTTP_201_CREATED)
+async def record_sale_payment(
+    payload: SalePaymentCreate,
+    sale_id: str,
+    ctx: BusinessContext = Depends(require_business_access("sales:edit")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await sales.record_sale_payment(
+        db, ctx.business.id, sale_id, current_user, payload.model_dump()
+    )
+
+
+@router.post("/sales/{sale_id}/payments/{payment_id}/refund")
+async def refund_sale_payment(
+    payload: SaleRefundCreate,
+    sale_id: str,
+    payment_id: str,
+    ctx: BusinessContext = Depends(require_business_access("sales:edit")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await sales.refund_sale_payment(
+        db, ctx.business.id, sale_id, payment_id, current_user, payload.model_dump()
+    )
+
+
+@router.post("/sales/{sale_id}/void")
+async def void_sale(
+    payload: SaleVoid,
+    sale_id: str,
+    ctx: BusinessContext = Depends(require_business_access("sales:delete")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await sales.void_sale(
+        db, ctx.business.id, ctx.business.seller_code, sale_id, current_user,
+        payload.model_dump(),
+    )
+
+
+# --------------------------------------------------- expenses and bills ----
+
+
+@router.post("/expenses", response_model=ExpenseOut, status_code=status.HTTP_201_CREATED)
+async def create_expense(
+    payload: ExpenseCreate,
+    ctx: BusinessContext = Depends(require_business_access("expenses:manage")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await ledger.create_expense(
+        db, ctx.business.id, ctx.business.currency, current_user, payload.model_dump()
+    )
+
+
+@router.get("/expenses", response_model=list[ExpenseOut])
+async def list_expenses(
+    category: str | None = Query(default=None, max_length=60),
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    limit: int = Query(default=100, ge=1, le=500),
+    ctx: BusinessContext = Depends(require_business_access("financials:read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    start = end = None
+    if date_from or date_to:
+        start, end, _labels = window_bounds(date_from or date_to, date_to or date_from)
+    return await ledger.list_expenses(
+        db, ctx.business.id, category=category, date_from=start, date_to=end, limit=limit
+    )
+
+
+@router.post("/expenses/{expense_id}/pay", response_model=ExpenseOut)
+async def pay_expense(
+    payload: ExpensePay,
+    expense_id: str,
+    ctx: BusinessContext = Depends(require_business_access("expenses:manage")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await ledger.mark_expense_paid(
+        db, ctx.business.id, expense_id, current_user, payload.model_dump(exclude_unset=True)
+    )
+
+
+@router.post("/expenses/{expense_id}/void", response_model=ExpenseOut)
+async def void_expense(
+    payload: ExpenseVoid,
+    expense_id: str,
+    ctx: BusinessContext = Depends(require_business_access("expenses:manage")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await ledger.void_expense(
+        db, ctx.business.id, expense_id, current_user, payload.model_dump()
+    )
+
+
+@router.post("/bills", response_model=BillOut, status_code=status.HTTP_201_CREATED)
+async def create_bill(
+    payload: BillCreate,
+    ctx: BusinessContext = Depends(require_business_access("suppliers:manage")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await ledger.create_bill(
+        db, ctx.business.id, ctx.business.seller_code, ctx.business.currency,
+        current_user, payload.model_dump(),
+    )
+
+
+@router.get("/bills", response_model=list[BillOut])
+async def list_bills(
+    supplier_id: str | None = Query(default=None, max_length=36),
+    bill_status: str | None = Query(default=None, alias="status", max_length=12),
+    limit: int = Query(default=100, ge=1, le=500),
+    ctx: BusinessContext = Depends(require_business_access("financials:read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    return await ledger.list_bills(
+        db, ctx.business.id, supplier_id=supplier_id, status_filter=bill_status, limit=limit
+    )
+
+
+@router.post("/bills/{bill_id}/payments", status_code=status.HTTP_201_CREATED)
+async def pay_bill(
+    payload: BillPay,
+    bill_id: str,
+    ctx: BusinessContext = Depends(require_business_access("suppliers:manage")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await ledger.pay_bill(
+        db, ctx.business.id, bill_id, current_user, payload.model_dump()
+    )
+
+
+@router.post("/bills/{bill_id}/void")
+async def void_bill(
+    payload: BillVoid,
+    bill_id: str,
+    ctx: BusinessContext = Depends(require_business_access("suppliers:manage")),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await ledger.void_bill(
+        db, ctx.business.id, bill_id, current_user, payload.model_dump()
+    )
+
+
+# ------------------------------------------------------------ reporting ----
+
+
+@router.get("/dashboard", response_model=DashboardOut)
+async def get_dashboard(
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    ctx: BusinessContext = Depends(require_business_access("financials:read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await dashboard.summarize(
+        db, ctx.business, date_from=date_from, date_to=date_to
+    )
+
+
+@router.get("/debts")
+async def get_debts(
+    ctx: BusinessContext = Depends(require_business_access("financials:read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await dashboard.debts(db, ctx.business)
+
+
+@router.get("/audit-events", response_model=list[AuditEventOut])
+async def list_audit_events(
+    entity_type: str | None = Query(default=None, max_length=24),
+    entity_id: str | None = Query(default=None, max_length=36),
+    limit: int = Query(default=100, ge=1, le=500),
+    ctx: BusinessContext = Depends(require_business_access("financials:read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[AuditEventOut]:
+    stmt = select(AuditEvent).where(AuditEvent.business_id == ctx.business.id)
+    if entity_type:
+        stmt = stmt.where(AuditEvent.entity_type == entity_type)
+    if entity_id:
+        stmt = stmt.where(AuditEvent.entity_id == entity_id)
+    rows = await db.scalars(stmt.order_by(AuditEvent.created_at.desc()).limit(limit))
+    return [AuditEventOut.model_validate(row) for row in rows]
