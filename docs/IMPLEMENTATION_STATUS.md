@@ -1,6 +1,6 @@
 # TradeFair — Implementation Status
 
-**As of:** 2026-12-15 · **Branch:** `main` · **HEAD:** `71ada8f`
+**As of:** 2026-12-15 · **Branch:** `main` · **HEAD:** `ac71b8b`
 **Stage reached:** Stage 4 of the execution sequence (five-service preparation).
 Supersedes `TRADEFAIR_PROGRESS.md` (2026-12-09) and the "What Works Right Now"
 section of `BUILD_COMPLETE.md`, both of which are stale; both now carry a banner pointing here
@@ -18,6 +18,7 @@ no deployments, no paid infrastructure, no cloud accounts were created.
 | 1 | Repository audit | ✅ done → `docs/PROJECT_AUDIT.md` |
 | 2 | Architecture & implementation plan | ✅ done → this file, `docs/ARCHITECTURE.md`, `docs/superpowers/` |
 | 3 | Backend foundation (config, migrations, auth preserved, tests) | ✅ done |
+| 3b | Security hardening pass (injection filter + throttled-response headers) | ✅ **done this session** |
 | 4 | Five-service preparation (registry, channel, health, schemas, roles, guide) | ✅ **done and verified this session** |
 | 5 | Business management APIs (products, sales, expenses, customers, debts, employees, branches) | ❌ not started — next stage |
 | 6 | Offline synchronization | ❌ not started |
@@ -40,7 +41,21 @@ deviations recorded in its "Execution notes" section).
 | 5 | Alembic `20261215_02` (five schemas, Postgres-only) + `deploy/infra/` roles script | `8a4cc46` | `test_service_schemas_migration.py` (4) |
 | 6 | `docs/ops/service-migration-guide.md` | `a752c63` | doc reviewed against code |
 
-## Test inventory — 45 collected
+## Commits
+
+| Commit | What |
+| --- | --- |
+| `1b86ec5` | feat(config): per-service URL settings |
+| `7a515a6` | feat(core): service registry and prefixes |
+| `2d31057` | feat(core): internal service channel |
+| `5e3bcfe` | feat(system): `/health/services` + health-path exemptions |
+| `8a4cc46` | feat(db): five-service schemas (Postgres-only) + roles script |
+| `a752c63` | docs(ops): per-service cloud migration guide |
+| `5aab4c4` | docs(plan): execution notes and deviations |
+| `71ada8f` | refactor(security): one shared, boundary-checked health-path rule |
+| `ac71b8b` | fix(security): decode before pattern matching; narrow patterns; 429 headers |
+
+## Test inventory — 74 collected
 
 | File | Tests | Nature |
 | --- | --- | --- |
@@ -52,16 +67,17 @@ deviations recorded in its "Execution notes" section).
 | `test_service_channel.py` | 2 | new (task 3) |
 | `test_service_health.py` | 15 | new (task 4) |
 | `test_service_schemas_migration.py` | 4 | new (task 5); 1 needs a live Postgres |
+| `test_security_middleware.py` | 29 | new (security pass): blocked vs. allowed corpus, throttled-response headers, regression guard vs. the old pattern list |
 
 **Baseline was 21 tests** (9 + 8 + 3 + 1), matching the plan's expectation. The 21
 were never edited to accommodate the new work.
 
 ```
 $ cd backend && python -m pytest -q
-44 passed, 1 skipped in 8.64s          # no Postgres: the opt-in tier skips
+73 passed, 1 skipped in 9.67s          # no Postgres: the opt-in tier skips
 
 $ TF_TEST_PG_ADMIN_URL=postgresql+psycopg://tf@127.0.0.1:55432/postgres python -m pytest -q
-45 passed in 9.64s                     # with a throwaway local Postgres 18.6
+74 passed                              # with a throwaway local Postgres 18.6
 ```
 
 ## Verification matrix
@@ -90,7 +106,10 @@ Every row below was executed; the result column is the literal outcome.
 | `/health/*` exempt, nothing else | 150 probes with a SQLi-shaped query; 130 calls to `/healthz` | health: all `200`, limiter never engaged; `/healthz`: `429` appears (not exempted) |
 | Security controls still active elsewhere | 130 rapid API calls; SQLi-shaped query on an API path | `429` rate limit; `400 Suspicious request detected` |
 | Middleware nesting is what we think it is | read `app.user_middleware` | outermost → innermost: `GZip, CORS, timing, rate_limit, Security` — so a 429 short-circuits before security headers (verified: 429 has `Retry-After`, no `X-Content-Type-Options`) |
-| XSS filter actually fires | probed `_is_suspicious_request` with `<script>alert(1)</script>`, `<iframe src=a>`, `javascript:`, `onerror=` | **`False` for all four** — pre-existing defect, values reach the regex still percent-encoded. Documented as open item 0 in `docs/PROJECT_AUDIT.md` §4; not fixed here because changing which requests get rejected is its own security pass |
+| XSS filter fires after decoding | `<script>alert(1)</script>`, `<iframe src=x>`, `javascript:alert(1)`, `onerror=alert(1)` as percent-encoded query values | all → `400 Suspicious request detected` (they were silently passing before the fix) |
+| Legitimate filters not blocked | `?on_sale=true`, `?online=1`, `?search=ACME--co`, `?search=rice;beans`, `?search=frozen+chicken+5kg` | all reach the route (`401 Authentication required`) instead of `400` — previously `on_sale`, `online`, `ACME--co`, `rice;beans` were rejected |
+| No lost SQLi coverage | old pattern list reproduced in-test and diffed over a 25-payload attack corpus | `missed == []`; `sleep(5)`, `benchmark(...)`, `information_schema`, `exec(sp_...)`, `grant select`, `alter table`, `truncate table`, `x' or '1'='1` now caught in addition |
+| Throttled responses hardened | 110 rapid calls → `429` | now carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Retry-After: 60` (previously none) |
 | No secrets in git | `git ls-files` for env/key files | only `.env.example`, `.env.staging.example`, `.env.prod.example` tracked |
 | Nothing deployed | no cloud CLI, no container registry, no DNS changes | confirmed — only a sandbox-local Postgres, torn down after use |
 
@@ -98,6 +117,9 @@ Every row below was executed; the result column is the literal outcome.
 
 1. **Co-located by design.** All five services still run in one FastAPI process; no
    service was extracted and no deployment exists. The plan delivered seams, not splits.
+1b. **Only the path and query string are pattern-scanned.** Request bodies are validated
+   by Pydantic but not injection-filtered, and stored text is not encoded at write time —
+   the durable XSS control has to be output encoding when a web surface exists.
 2. **`InternalServiceChannel` has one consumer** (`/health/services`). No business call
    site uses it yet, so its retry/idempotency behaviour is untested under load.
 3. **Tables are still in `public`.** The five schemas are empty; per-service roles have

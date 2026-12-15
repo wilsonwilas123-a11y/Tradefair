@@ -40,12 +40,11 @@ GZipMiddleware → CORSMiddleware → request-timing → rate_limit_middleware �
 
 Two consequences, both observed:
 
-- A throttled response short-circuits **before** `SecurityMiddleware`, so a 429 carries
-  `Retry-After` but **no** `X-Content-Type-Options` / `X-Frame-Options` / HSTS. (Verified:
-  101 rapid calls → `429`, headers absent.) Harmless for JSON, but worth knowing if a
-  browser ever renders an error page from this endpoint. The comment in `main.py` that
-  SecurityMiddleware is "first to catch all requests" describes intent, not the actual
-  order — registration order is what Starlette honours.
+- A throttled response short-circuits **before** `SecurityMiddleware`, which is why the
+  limiter calls `apply_security_headers()` itself: a 429 carries `Retry-After` **and**
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` (verified). The comment in
+  `main.py` that SecurityMiddleware is "first to catch all requests" describes intent, not
+  the actual nesting — registration order is what Starlette honours.
 - Health probes are exempt from *both* middlewares through one shared predicate,
   `is_health_path()` (`/health` and `/health/<sub>`, never `/healthz`), so the two
   exemption lists cannot drift apart.
@@ -107,12 +106,16 @@ strings, security headers, HSTS/CSP in production.
 
 - HS256 means every future service would need the shared signing secret; RS256 + JWKS is
   Phase B and has not started.
-- The XSS patterns in the security middleware do not fire on percent-encoded input
-  (`docs/PROJECT_AUDIT.md` §4 item 0). SQLi patterns do: a `union select` query string on
-  an API path returns `400 Suspicious request detected`.
-- Request bodies and headers are not pattern-checked; only `request.query_params` is.
-- Throttled (429) responses never reach the security-header layer, because the rate
-  limiter sits outside `SecurityMiddleware`.
+- Path and query strings are pattern-scanned **after percent-decoding**, and both
+  directions are pinned by tests: `<script>`/`<iframe>`/`javascript:`/`onerror=alert(...)`
+  and the SQLi set return `400 Suspicious request detected`, while ordinary filters
+  (`?on_sale=true`, `?search=ACME--co`, `?search=rice;beans`) pass through to auth.
+- Request bodies and headers are **not** pattern-scanned. Bodies are validated by Pydantic;
+  the durable XSS control is output encoding wherever stored text is rendered. If a web
+  dashboard is ever added, that is where the remaining XSS risk lives.
+- Throttled responses now carry the same security headers as normal ones (shared
+  `apply_security_headers()`), because the rate limiter short-circuits outside
+  `SecurityMiddleware`.
 - Tenant isolation is verified at the 404 level for `GET /businesses/{id}`; every *new*
   endpoint in Stage 5 must go through `require_business_access` — there is no global
   guard that fails closed if someone forgets.

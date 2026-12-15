@@ -62,30 +62,42 @@ not stubbed with invented content).
 
 ## 4. Defects found while auditing (with status)
 
-Items 1–2 and 5 are still open (5 is by design until Phase A); items 3, 4 and 6 were
-found and fixed in this session's commits.
+Items 1–2 and 5 are still open (5 is by design until Phase A); item 0 and items 3, 4, 6
+were found and fixed in this session's commits.
 
-0. **The XSS half of `SecurityMiddleware._is_suspicious_request` never fires on
-   encoded input — OPEN, needs your go-ahead.** It pattern-matches
-   `str(request.query_params)`, and Starlette renders that with the values still
-   percent-encoded, so `<`, `>` and `=` stay invisible to the regexes. Verified
-   directly against the method:
+0. **The XSS half of `SecurityMiddleware._is_suspicious_request` never fired on
+   encoded input — FIXED (`security` commit below).** It pattern-matched
+   `str(request.query_params)`, and Starlette's `QueryParams.__str__` re-applies
+   percent-encoding, so `<script>` reached the regexes as `%3Cscript%3E`. Verified
+   against the method before the change:
 
-   | query string | `_is_suspicious_request` |
-   | --- | --- |
-   | `q=%3Cscript%3Ealert%281%29%3C%2Fscript%3E` (`<script>alert(1)</script>`) | `False` |
-   | `q=%3Ciframe%20src%3Da%3E` | `False` |
-   | `q=javascript%3Aalert%281%29` | `False` |
-   | `q=onerror%3Dalert%281%29` | `False` |
-   | `q=union%20select%20*%20from%20users` | `True` (SQLi patterns survive encoding) |
+   | query string | old result | now |
+   | --- | --- | --- |
+   | `q=%3Cscript%3Ealert%281%29%3C%2Fscript%3E` | `False` | `400 Suspicious request detected` |
+   | `q=%3Ciframe%20src%3Da%3E` | `False` | `400` |
+   | `q=javascript%3Aalert%281%29` | `False` | `400` |
+   | `search=onerror%3Dalert%281%29` | `False` | `400` |
+   | `q=union%20select%20*%20from%20users` | `True` | `400` (unchanged) |
 
-   Not exploited by anything today — request bodies go through Pydantic validation
-   and the mobile app does not render server HTML — but the blocklist is giving
-   false assurance. The fix is one line (`unquote_plus(str(request.query_params))`
-   before matching, plus decoding the path), and it deliberately belongs in a
-   security pass of its own: changing which requests get rejected is a behavioural
-   change that deserves its own tests and its own commit, not a side effect of the
-   multi-cloud tasks. Bodies and headers are also unchecked today.
+   Decoding the input also exposed **three false positives that were rejecting
+   legitimate traffic**: `?on_sale=true` and `?online=1` matched the
+   `on\w+\s*=` attribute rule, and `?search=ACME--co` / `?search=rice;beans`
+   matched the bare `(--|;)` rule. Those patterns were narrowed (`on[a-z]{3,}=`
+   only when a script call follows; `--` only at a word end; a lone `;` only when
+   a SQL keyword follows), and `test_no_regression_against_previous_pattern_set`
+   plus `test_ordinary_input_is_not_flagged` now pin both directions against a
+   reproduced copy of the old pattern list. Coverage also improved on
+   `x' or '1'='1`, `sleep(5)`, `benchmark(...)`, `information_schema`,
+   `exec(sp_...)`, `grant select`, `alter table`, `truncate table`.
+
+   Still true: **request bodies and headers are not pattern-scanned** — only the
+   path and query string. Bodies are validated by Pydantic, and the durable XSS
+   control is output encoding wherever stored text is rendered.
+
+   Related fix in the same commit: a throttled response never reached
+   `SecurityMiddleware` (the limiter sits outside it), so 429s left without
+   `X-Content-Type-Options` / `X-Frame-Options` / HSTS. They now share one
+   `apply_security_headers()` helper.
 
 1. **`BUILD_COMPLETE.md` is misleading.** Titled "Complete Build Summary" with a
    "What Works Right Now" section, while its own Next Steps admit sales, inventory,
