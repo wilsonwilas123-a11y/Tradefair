@@ -29,7 +29,7 @@ trader's month-end stops matching their own diary.
 """
 
 from datetime import date, datetime, time, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from fastapi import HTTPException
@@ -38,6 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time import LAGOS_TZ, utc_now
 from app.modules.businesses.models import Business
+from app.modules.trade.common import MONEY_QUANT, as_aware
 from app.modules.trade.models import (
     BillStatus,
     BillPayment,
@@ -201,15 +202,30 @@ async def summarize(
     # --- what the trader also needs to see at a glance ----------------------
     top_products: list[dict[str, Any]] = []
     if rows:
+        # Line totals are gross of the invoice discount. Summing them as "revenue by
+        # product" produced a table whose total was larger than `revenue_minor` on the
+        # same response — a trader given two different answers for the same month. Share
+        # each invoice's discount across its lines pro rata so the breakdown adds up.
+        discount_by_sale = {sale.id: sale.discount_minor for sale in sales}
+        gross_by_sale: dict[str, int] = {}
+        for sale_id, _pid, _desc, _qty, _cost, line_total in rows:
+            gross_by_sale[str(sale_id)] = gross_by_sale.get(str(sale_id), 0) + int(line_total)
+
         by_product: dict[str, dict[str, Any]] = {}
-        for _sale_id, product_id, description, quantity, _unit_cost, line_total in rows:
+        for sale_id, product_id, description, quantity, _unit_cost, line_total in rows:
+            gross = int(line_total)
+            sale_gross = gross_by_sale[str(sale_id)] or 1
+            share = discount_by_sale.get(str(sale_id), 0)
+            net = gross - int((Decimal(share) * Decimal(gross) / Decimal(sale_gross)).quantize(
+                MONEY_QUANT, rounding=ROUND_HALF_UP
+            ))
             bucket = by_product.setdefault(
                 str(product_id),
                 {"product_id": str(product_id), "name": description,
                  "units": Decimal("0"), "revenue_minor": 0},
             )
             bucket["units"] += Decimal(str(quantity))
-            bucket["revenue_minor"] += int(line_total)
+            bucket["revenue_minor"] += net
         top_products = sorted(by_product.values(), key=lambda b: b["revenue_minor"], reverse=True)[:5]
         for bucket in top_products:
             bucket["units"] = float(bucket["units"])
@@ -235,7 +251,13 @@ async def summarize(
         "payables_minor": total_billed - int(total_bill_paid or 0),
         "sales_count": len(sales),
         "units_sold": float(units_sold),
-        "average_sale_minor": int(revenue / len(sales)) if sales else 0,
+        # Half-up, not int(): `int()` truncates, so ₦199.90 averaged over two sales
+        # reported ₦99 instead of ₦100 and every "average basket" figure read slightly low.
+        "average_sale_minor": (
+            int((Decimal(revenue) / Decimal(len(sales))).quantize(MONEY_QUANT, rounding=ROUND_HALF_UP))
+            if sales
+            else 0
+        ),
         "top_products": top_products,
         "products_below_reorder": below_reorder,
         "generated_at": utc_now().isoformat(),
@@ -303,14 +325,23 @@ async def debts(db: AsyncSession, business: Business, *, limit: int = 100) -> di
         )
     ).all()
 
+    # Collected per customer in one grouped query. The loop that used to sit here issued a
+    # SELECT per customer (and one per supplier below), so /debts cost 2 + N + M round trips
+    # and got slower with the trader's success — the failing case being exactly the busy shop
+    # that needs the report.
+    paid_by_customer = dict(
+        (
+            await db.execute(
+                select(Sale.customer_id, func.coalesce(func.sum(SalePayment.amount_minor), 0))
+                .join(SalePayment, SalePayment.sale_id == Sale.id)
+                .where(Sale.business_id == business_id, Sale.customer_id.is_not(None))
+                .group_by(Sale.customer_id)
+            )
+        ).all()
+    )
     owed: list[dict[str, Any]] = []
     for customer_id, name, _count, total in receivable_rows:
-        paid = await db.scalar(
-            select(func.coalesce(func.sum(SalePayment.amount_minor), 0))
-            .join(Sale, Sale.id == SalePayment.sale_id)
-            .where(Sale.business_id == business_id, Sale.customer_id == customer_id)
-        )
-        balance = int(total or 0) - int(paid or 0)
+        balance = int(total or 0) - int(paid_by_customer.get(customer_id, 0) or 0)
         if balance > 0:
             owed.append(
                 {"customer_id": str(customer_id), "name": name, "outstanding_minor": balance}
@@ -330,20 +361,33 @@ async def debts(db: AsyncSession, business: Business, *, limit: int = 100) -> di
         )
     ).all()
 
+    paid_by_supplier = dict(
+        (
+            await db.execute(
+                select(SupplierBill.supplier_id, func.coalesce(func.sum(BillPayment.amount_minor), 0))
+                .join(BillPayment, BillPayment.bill_id == SupplierBill.id)
+                .where(SupplierBill.business_id == business_id)
+                .group_by(SupplierBill.supplier_id)
+            )
+        ).all()
+    )
+    names = dict(
+        (
+            await db.execute(
+                select(Supplier.id, Supplier.name).where(Supplier.business_id == business_id)
+            )
+        ).all()
+    )
     owing: list[dict[str, Any]] = []
     for supplier_id, total in payable_rows:
-        paid = await db.scalar(
-            select(func.coalesce(func.sum(BillPayment.amount_minor), 0)).where(
-                BillPayment.business_id == business_id, BillPayment.bill_id.in_(
-                    select(SupplierBill.id).where(SupplierBill.supplier_id == supplier_id)
-                )
-            )
-        )
-        balance = int(total or 0) - int(paid or 0)
+        balance = int(total or 0) - int(paid_by_supplier.get(supplier_id, 0) or 0)
         if balance > 0:
-            name = await db.scalar(select(Supplier.name).where(Supplier.id == supplier_id))
             owing.append(
-                {"supplier_id": str(supplier_id), "name": name, "outstanding_minor": balance}
+                {
+                    "supplier_id": str(supplier_id),
+                    "name": names.get(supplier_id),
+                    "outstanding_minor": balance,
+                }
             )
 
     owed.sort(key=lambda item: item["outstanding_minor"], reverse=True)
@@ -359,32 +403,26 @@ async def debts(db: AsyncSession, business: Business, *, limit: int = 100) -> di
 
 
 async def _oldest_days(db: AsyncSession, business_id: str) -> int | None:
-    """Age of the oldest unpaid invoice, so credit risk has a number attached."""
-    sale_ids = list(
+    """Age of the oldest unpaid invoice, so credit risk has a number attached.
+
+    One aggregate instead of a query per invoice. The old shape was three SELECTs per
+    sale — for a year of trading that is thousands of round trips to answer one number
+    on a dashboard a cashier opens ten times a day.
+    """
+    unpaid_ids = list(
         await db.scalars(
-            select(Sale.id).where(
-                Sale.business_id == business_id, Sale.status != SaleStatus.VOIDED.value
-            )
+            select(Sale.id)
+            .outerjoin(SalePayment, SalePayment.sale_id == Sale.id)
+            .where(Sale.business_id == business_id, Sale.status != SaleStatus.VOIDED.value)
+            .group_by(Sale.id)
+            .having(func.coalesce(func.sum(SalePayment.amount_minor), 0) < func.max(Sale.total_minor))
         )
     )
-    oldest: datetime | None = None
-    for sale_id in sale_ids:
-        paid = int(
-            await db.scalar(
-                select(func.coalesce(func.sum(SalePayment.amount_minor), 0)).where(
-                    SalePayment.sale_id == sale_id
-                )
-            )
-            or 0
-        )
-        total = int(await db.scalar(select(Sale.total_minor).where(Sale.id == sale_id)) or 0)
-        if paid >= total:
-            continue
-        occurred = await db.scalar(select(Sale.occurred_at).where(Sale.id == sale_id))
-        if occurred is None:
-            continue
-        if occurred.tzinfo is None:
-            occurred = occurred.replace(tzinfo=timezone.utc)
-        if oldest is None or occurred < oldest:
-            oldest = occurred
-    return (utc_now() - oldest).days if oldest else None
+    if not unpaid_ids:
+        return None
+    oldest_occurred = await db.scalar(
+        select(func.min(Sale.occurred_at)).where(Sale.id.in_(unpaid_ids))
+    )
+    if oldest_occurred is None:
+        return None
+    return max((utc_now() - as_aware(oldest_occurred)).days, 0)

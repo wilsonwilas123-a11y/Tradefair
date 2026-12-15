@@ -24,7 +24,7 @@ from app.modules.trade.models import (
     SupplierBill,
     BillPayment,
 )
-from app.modules.trade.common import write_audit
+from app.modules.trade.common import LIKE_ESCAPE, like_pattern, write_audit
 
 
 def _clean(value: str | None) -> str | None:
@@ -71,12 +71,12 @@ async def list_customers(
     stmt = select(Customer).where(Customer.business_id == business_id, Customer.is_active.is_(True))
     term = _clean(search)
     if term:
-        pattern = f"%{term.lower()}%"
+        pattern = like_pattern(term)
         stmt = stmt.where(
             or_(
-                func.lower(Customer.name).like(pattern),
-                func.lower(Customer.phone).like(pattern),
-                func.lower(Customer.email).like(pattern),
+                func.lower(Customer.name).like(pattern, escape=LIKE_ESCAPE),
+                func.lower(Customer.phone).like(pattern, escape=LIKE_ESCAPE),
+                func.lower(Customer.email).like(pattern, escape=LIKE_ESCAPE),
             )
         )
     rows = await db.scalars(stmt.order_by(Customer.name).limit(min(limit, 200)))
@@ -100,6 +100,13 @@ async def update_customer(
     for field in ("name", "phone", "email", "address", "note"):
         if field in payload:
             new_value = _clean(payload[field])
+            if field == "name" and not new_value:
+                # `name` is NOT NULL at rest but nullable in the PATCH schema (every field
+                # there is optional), so `{"name": null}` used to reach the database and
+                # fail there — a 500 from a form that cleared a required field.
+                raise HTTPException(
+                    status_code=422, detail="A customer needs a name; use deactivate instead."
+                )
             if getattr(customer, field) != new_value:
                 changed[field] = {"from": getattr(customer, field), "to": new_value}
                 setattr(customer, field, new_value)
@@ -196,7 +203,9 @@ async def list_suppliers(db: AsyncSession, business_id: str, *, search: str | No
     stmt = select(Supplier).where(Supplier.business_id == business_id, Supplier.is_active.is_(True))
     term = _clean(search)
     if term:
-        stmt = stmt.where(func.lower(Supplier.name).like(f"%{term.lower()}%"))
+        stmt = stmt.where(
+            func.lower(Supplier.name).like(like_pattern(term), escape=LIKE_ESCAPE)
+        )
     rows = await db.scalars(stmt.order_by(Supplier.name).limit(200))
     return list(rows)
 
@@ -218,6 +227,10 @@ async def update_supplier(
     for field in ("name", "phone", "email", "contact_name", "category", "note"):
         if field in payload:
             new_value = _clean(payload[field])
+            if field == "name" and not new_value:
+                raise HTTPException(
+                    status_code=422, detail="A supplier needs a name; use deactivate instead."
+                )
             if getattr(supplier, field) != new_value:
                 changed[field] = {"from": getattr(supplier, field), "to": new_value}
                 setattr(supplier, field, new_value)

@@ -93,6 +93,21 @@ def _prefix_for(kind: str, seller_code: str) -> str:
     return f"{seller_code}-{kind}"
 
 
+def like_pattern(term: str) -> str:
+    r"""A `LIKE` pattern for a user-typed search string.
+
+    The wildcards are escaped because the alternative is a search box whose meaning
+    changes with the text: `100%` matched "100 bags" as well as "100% cotton", and a
+    name containing an underscore searched like a single-character wildcard. The
+    backslash is escaped first so the rest of the substitutions cannot re-arm it.
+    """
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped.lower()}%"
+
+
+LIKE_ESCAPE = "\\"
+
+
 async def next_identifier(
     db: AsyncSession,
     *,
@@ -104,32 +119,52 @@ async def next_identifier(
 ) -> str:
     """Allocate `TF-XXXXXXXX-SL-000123` style numbers, unique per business.
 
-    Derived from the current max rather than a counter table: business writes are
-    low-volume, and a counter row would be a second thing to keep in step (and a
-    deadlock to reason about) inside a single transaction that is already writing
-    the sale. The unique constraint on (business_id, <column>) is the real guard;
-    this loop retries it a handful of times if two invoices are created at once.
+    Derived from the current highest number rather than a counter table: business
+    writes are low-volume, and a counter row would be a second thing to keep in step
+    (and a deadlock to reason about) inside a transaction that is already writing the
+    sale. The unique constraint on (business_id, <column>) is the real guard, and this
+    loop walks up from the highest existing number when it collides.
+
+    Two things that were wrong here and are load-bearing now:
+
+    * **The highest number is found by length then value, not by plain `max()`.**
+      On a string column `max()` is lexicographic, so `-999999` outranks `-1000000`.
+      The first invoice past a million would have re-allocated an existing number on
+      every retry and then refused the sale with a 503 — permanently, for that
+      business. Ordering by length first makes the comparison numeric again.
+    * **A collision increments the candidate.** The old loop re-read the same maximum
+      on every attempt, so a collision produced the same candidate five times and then
+      gave up — the retry existed in form only.
     """
     prefix = _prefix_for(kind, seller_code)
-    for attempt in range(5):
-        highest = await db.scalar(
-            select(func.max(column)).where(
-                table.business_id == business_id, column.like(f"{prefix}-%")
+    highest = (
+        await db.execute(
+            select(column)
+            .where(table.business_id == business_id, column.like(f"{prefix}-%"))
+            .order_by(func.length(column).desc(), column.desc())
+            .limit(1)
+        )
+    ).scalar()
+    serial = 1
+    if highest:
+        tail = highest.rsplit("-", 1)[-1]
+        if tail.isdigit():
+            serial = int(tail) + 1
+
+    for _attempt in range(8):
+        candidate = f"{prefix}-{serial:06d}"
+        clash = await db.scalar(
+            select(table.id).where(
+                table.business_id == business_id, column == candidate
             )
         )
-        serial = 1
-        if highest:
-            tail = highest.rsplit("-", 1)[-1]
-            if tail.isdigit():
-                serial = int(tail) + 1
-        candidate = f"{prefix}-{serial:06d}"
-        clash = await db.scalar(select(table.id).where(column == candidate))
         if clash is None:
             return candidate
+        serial += 1
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail="Could not allocate a receipt number, please retry.",
-    )  # pragma: no cover - needs 5 simultaneous collisions
+        detail="Could not allocate a document number, please retry.",
+    )  # pragma: no cover - needs 8 collisions in one business
 
 
 async def load_product(db: AsyncSession, business_id: str, product_id: str) -> Product:
@@ -234,17 +269,30 @@ async def _rederive_average_cost(
     """Weighted-average cost, recomputed from the movement that just landed.
 
     WAC is the method a small trader can verify by hand. `avg_cost_minor` is a
-    derived convenience column — it is always rewritten from movements, never
-    edited directly — and sales snapshot their own cost so a later delivery cannot
-    re-price an invoice that already happened.
+    derived convenience column — it is always rewritten from movements, never edited
+    directly — and sales snapshot their own cost so a later delivery cannot re-price
+    an invoice that already happened.
+
+    The averaging is **business-wide, not branch-wide**, because the column lives on
+    the product. Summing only the receiving branch's movements was wrong as soon as a
+    second branch existed: goods moved into branch B would blend against B's own
+    (often empty) history and overwrite the cost that branch A's deliveries had
+    established. `branch_id` is kept in the signature because the caller's movement is
+    branch-scoped; the derived price is not.
     """
-    on_hand = await stock_on_hand(db, product.business_id, [product.id], branch_id=branch_id)
+    on_hand = await stock_on_hand(db, product.business_id, [product.id])
     after = on_hand[product.id]
     before = after - arriving
     if after <= 0:
         product.avg_cost_minor = int(unit_cost_minor)
         return
-    prior_cost = Decimal(product.avg_cost_minor if product.avg_cost_minor is not None else unit_cost_minor)
+    stated_cost = product.cost_price_minor
+    if product.avg_cost_minor is None:
+        # Nothing has established an average yet, so the trader's stated cost is the
+        # only available basis — and if there is no stated cost, this delivery is it.
+        prior_cost = Decimal(stated_cost if stated_cost is not None else unit_cost_minor)
+    else:
+        prior_cost = Decimal(product.avg_cost_minor)
     blended = (before * prior_cost + arriving * Decimal(unit_cost_minor)) / after
     product.avg_cost_minor = int(blended.quantize(MONEY_QUANT, rounding=ROUND_HALF_UP))
 

@@ -103,6 +103,11 @@ async def create_sale(
     prepared: list[dict[str, Any]] = []
     needed = [line["product_id"] for line in lines]
     on_hand = await stock_on_hand(db, business_id, needed, branch_id=branch.id)
+    # What the lines so far in this same basket have already taken. Two lines naming the
+    # same product are one demand, not two independent ones: checking each against the
+    # full on-hand figure let `4 + 4` walk out of a shop holding 5 and leave the count at
+    # minus three, which is exactly the negative stock this guard exists to prevent.
+    claimed: dict[str, Decimal] = {}
 
     for line in lines:
         product = await load_product(db, business_id, line["product_id"])
@@ -125,14 +130,19 @@ async def create_sale(
 
         if product.track_stock:
             available = on_hand.get(product.id, Decimal("0.000"))
-            if available < quantity:
+            already = claimed.get(product.id, Decimal("0.000"))
+            wanted = already + quantity
+            if available < wanted:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=(
                         f"Not enough stock for {product.name}: {float(available)} "
-                        f"{product.unit} on hand, {float(quantity)} requested."
+                        f"{product.unit} on hand, {float(wanted)} requested"
+                        + (" across these lines" if already else "")
+                        + "."
                     ),
                 )
+            claimed[product.id] = wanted
 
         prepared.append(
             {
@@ -183,18 +193,29 @@ async def create_sale(
         await db.flush()
     except IntegrityError as exc:
         await db.rollback()
-        existing = await db.scalar(
-            select(Sale.id).where(
-                Sale.business_id == business_id,
-                Sale.client_reference == _clean(payload.get("client_reference")),
+        reference = _clean(payload.get("client_reference"))
+        existing = None
+        if reference:
+            existing = await db.scalar(
+                select(Sale.id).where(
+                    Sale.business_id == business_id, Sale.client_reference == reference
+                )
             )
-        )
+        if existing is None:
+            # The only other constraint on this row is (business_id, receipt_number), so
+            # another transaction allocated the same number between our read and our write.
+            # Reporting it as a duplicate basket would be actively wrong: the trader's
+            # first copy is not in the database and they would go looking for it.
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Two invoices were numbered at the same moment. Retry this sale.",
+            ) from exc
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={
                 "message": "This sale was already recorded.",
                 "sale_id": existing,
-                "client_reference": _clean(payload.get("client_reference")),
+                "client_reference": reference,
             },
         ) from exc
 
@@ -449,8 +470,28 @@ async def void_sale(
             status_code=422, detail="A void needs a real reason — it goes in the audit trail."
         )
 
+    # Money first. Restoring stock and then discovering the caller did not say what to do
+    # with the cash relied on the transaction being rolled back to undo it — correct by
+    # accident, and one `db.commit()` added to an earlier step in the same request would
+    # have left an invoice that gave its stock back while still showing the money received.
+    payments = list(
+        await db.scalars(select(SalePayment).where(SalePayment.sale_id == sale.id))
+    )
+    received = sum(payment.amount_minor for payment in payments)
+    if received > 0 and payload.get("payment_handling") != "issue_refund":
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"{received} kobo has been received on this invoice. Voiding must "
+                "say what happens to it: payment_handling='issue_refund' writes the "
+                "reversing payment rows. Money is never left recorded as received "
+                "against a cancelled invoice."
+            ),
+        )
+
     movements = await db.scalars(
         select(StockMovement).where(
+            StockMovement.business_id == business_id,
             StockMovement.reference_type == "sale",
             StockMovement.reference_id == sale.id,
             StockMovement.kind == MovementKind.SALE_OUT.value,
@@ -476,23 +517,8 @@ async def void_sale(
         restored.append({"movement_id": reversal.id, "product_id": product.id,
                          "quantity": float(-movement.quantity)})
 
-    payments = list(
-        await db.scalars(select(SalePayment).where(SalePayment.sale_id == sale.id))
-    )
-    received = sum(payment.amount_minor for payment in payments)
     refunds: list[str] = []
     if received > 0:
-        handling = payload.get("payment_handling")
-        if handling != "issue_refund":
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    f"{received} kobo has been received on this invoice. Voiding must "
-                    "say what happens to it: payment_handling='issue_refund' writes the "
-                    "reversing payment rows. Money is never left recorded as received "
-                    "against a cancelled invoice."
-                ),
-            )
         originals = [payment for payment in payments if payment.amount_minor > 0]
         for payment in originals:
             refunded_rows = await db.scalars(

@@ -24,7 +24,7 @@ no deployments, no paid infrastructure, no cloud accounts were created.
 | 3c | Auth modernization: HS256 → RS256, kid/rotation/revocation, JWKS; password reset made real | ✅ **done this session** |
 | 3d | International eligibility: entitlement engine, plans/subscriptions/overrides, verified payment callbacks, audit trail | ✅ **done this session** → `docs/ENTITLEMENTS.md` |
 | 4 | Five-service preparation (registry, channel, health, schemas, roles, guide) | ✅ **done and verified this session** |
-| 5 | Business management APIs (products, sales, expenses, customers, debts, employees, branches) | ⚠️ **mostly done this session** — catalogue, stock, sales/payments, expenses, bills, dashboard, debts, audit (27 routes) landed as `343b09c`; **employee and role management endpoints are not built**, roles are still created by onboarding and by operators |
+| 5 | Business management APIs (products, sales, expenses, customers, debts, employees, branches) | ⚠️ **mostly done this session** — catalogue, stock, sales/payments, expenses, bills, dashboard, debts, audit (27 routes) landed as `343b09c`, then read back and repaired in a defect pass (see below); **employee and role management endpoints are not built**, roles are still created by onboarding and by operators |
 | 6 | Offline synchronization | ❌ not started |
 | 7 | Marketplace & communication | ❌ not started |
 | 8 | Analytics & AI | ❌ not started |
@@ -66,7 +66,38 @@ deviations recorded in its "Execution notes" section).
 | `fe2a563` | feat(billing): entitlement engine, subscription model and verified payment path |
 | `343b09c` | feat(trade): business management APIs — catalogue, sales, expenses, bills, reporting |
 
-## Test inventory — 161 collected
+## Stage 5 defect pass
+
+After the trade module was green, it was read back line by line and every suspicion was
+tested against the running app before being called a bug. 17 were real — every one
+of them reproduced against the live endpoints first, and all 17 now have a named test in
+`tests/test_trade_defects.py` (19 tests: one per defect, plus the two checks that belong at the
+pattern builder and the query-count level rather than at the HTTP edge).
+
+| Defect | What a trader would have seen | Fix |
+| --- | --- | --- |
+| Stock checked per line, not per product | The same item keyed twice (4 + 4 against 5 on hand) sold, and the count went to **−3** | demand is summed across the basket; the refusal says "8.0 requested across these lines" |
+| `branch_id` on a bill never resolved | Stock of **another business's branch** could be increased by your supplier bill (the id went straight from the body into the movement) | `resolve_branch` like every other route → 404 |
+| `branch_id` on an expense never validated | SQLite stored an arbitrary string; Postgres raised `IntegrityError` → **500** from a form field | resolved → 404 |
+| `POST /bills` did not catch the idempotency collision | A phone retrying a dropped upload got a **500** and no bill number — the exact case `client_reference` exists for | 409 carrying the existing `bill_id`, matching sales and expenses |
+| Both constraints blamed the basket | A receipt-number race answered "This sale was already recorded" with `sale_id: null`, sending the trader hunting for an invoice that was never written | the two constraints are distinguished; a numbering race says so |
+| Bill lines truncated with `int()` | 1.5 × ₦5,000.01 booked as 750,001 on the bill and 750,002 on the invoice for the same goods | one shared rounding function for money, and the ±1 kobo fudge removed |
+| Bill lines reconciled only when they restocked | A plain bill could state any total against any lines | reconciled whenever lines are supplied |
+| Bill `receive_into_stock` on a service line | Phantom stock on a product declared untracked, while `/stock/receive` refused the same thing | refused with the same 422 |
+| `top_products` ignored discounts | The per-product table summed to **more than** `revenue_minor` on the same screen | the discount is shared pro rata, so the breakdown adds up |
+| `average_sale_minor` used `int()` | Every "average basket" figure read slightly low | half-up rounding |
+| `max()` on a string column for document numbers | The **millionth** invoice of a busy shop would have failed forever: `-999999` sorts above `-1000000`, so the number re-collided on every retry and then 503'd | ordered by length then value, and a collision walks the number up |
+| Weighted-average cost blended against one branch's stock | A delivery into a second, empty branch **replaced** the product's cost instead of averaging with head office | averaged business-wide, because the column is product-level |
+| `avg_cost_minor` ignored a corrected stated cost | Editing the cost of an out-of-stock item left COGS on the old figure, so gross profit overstates | follows the stated cost while nothing is on hand |
+| `/debts` ran a query per customer, supplier and invoice | One call with 12 invoices measured **38 SELECTs**; the report degrades as the shop grows — worst for the trader who needs it | grouped SQL; the test asserts the count is the same at 4 and 16 invoices |
+| A void wrote the stock reversal before checking the money | The refusal relied on the session being rolled back to undo it | the money check happens before any row is written; the test proves the trail is untouched after a refusal |
+| `{"name": null}` on PATCH | 500 from a NOT NULL column (and a customer edit blamed a duplicate phone) | 422 "needs a name; use deactivate instead" |
+| Unescaped `LIKE` patterns in search | Searching "100%" matched "1000 bags of cement" | `%`, `_` and the escape character are escaped; tested directly and over HTTP |
+
+Nothing here was found by a test that was already written — the original 40 trade tests
+passed with all of these present, which is the point of the pass.
+
+## Test inventory — 180 collected
 
 | File | Tests | Nature |
 | --- | --- | --- |
@@ -84,10 +115,12 @@ deviations recorded in its "Execution notes" section).
 | `test_trade_catalogue.py` | 9 | new (stage 5): derived on-hand, weighted-average cost, count-based adjustment, negative-stock refusal, untracked products, duplicate SKU, cross-tenant id, permission gate |
 | `test_trade_sales.py` | 15 | new (stage 5): price/cost snapshotting, partial → settled, overpayment refusal with nothing half-written, refund caps, void restores stock exactly, idempotent retry, no-edit route probe, audit trail, unverified tier |
 | `test_trade_reporting.py` | 16 | new (stage 5): a hand-computed month for every dashboard figure, Lagos day boundaries, reversed-range refusal, debts, purchases ≠ expenses, cashier vs owner gating, tenancy |
+| `test_trade_defects.py` | 19 | new (stage 5 defect pass): the 17 rows above, one test each |
 | `test_service_schemas_migration.py` | 4 | five assertion sites updated across three tests this stage: expected head `20261215_05`, the trade table set enumerated by name, `public_tables == 23`, `fks == 52`; the eight baseline FKs are still pinned separately so a dropped one cannot hide inside a larger total |
 | `test_entitlements.py` | 20 | new (eligibility stage): the brief's ten mandatory cases plus override/deny-all precedence, admin-only surfaces, self-grant refusal, unsigned, mis-signed, replayed and cross-account payment callbacks, plan-carried full access, expiry and cancellation, inactive account, phone-change recalculation + audit + rate cap, provider-absent 503, empty free-feature set |
 
-The 40 stage-5 tests are new; no pre-existing test was deleted to make room for them.
+**59 stage-5 tests** are new (9 + 15 + 16 + 19); no pre-existing test was deleted to make
+room for them.
 One **vacuous** test written earlier in this stage (`test_dashboard_period_is_lagos_days`,
 whose body was `x = (...) if False else None`) was removed and replaced by a real
 `test_dashboard_days_are_lagos_days` that asserts a 00:30 Lagos sale lands on the 14th and
@@ -124,13 +157,14 @@ $ TF_TEST_PG_ADMIN_URL=postgresql+psycopg://tf@127.0.0.1:55432/postgres python -
 
 | Engine | Command | Result |
 | --- | --- | --- |
-| SQLite (dev/CI default) | `python -m pytest -q` | **160 passed, 1 skipped** (77s) |
-| PostgreSQL 18.6 (local, throwaway) | `TF_TEST_PG_ADMIN_URL=postgresql+psycopg://... python -m pytest -q` | **161 passed, 0 skipped** (78s) |
+| SQLite (dev/CI default) | `python -m pytest -q` | **179 passed, 1 skipped** (97s) |
+| PostgreSQL 18.6 (local, throwaway) | `TF_TEST_PG_ADMIN_URL=postgresql+psycopg://... python -m pytest -q` | **180 passed, 0 skipped** (96s) |
 | Migrations on Postgres (as of the eligibility stage) | `alembic upgrade head` on a fresh `tf_ent` DB | 4 revisions applied; `schemas=5 public_tables=13 fks=15 head=20261215_04`; the six entitlement tables present (`plans` 11 cols … `eligibility_audit_logs` 7). Superseded for the current head by the trade-migration row below |
 | Migration rollback on Postgres | `alembic downgrade 20261215_03` → `upgrade head` **with a pre-existing user row** | tables and `users.is_admin` dropped then recreated; the seed row survived and came back with `is_admin = false` (server default) |
 | Trade migration on Postgres | fresh `tf_trade` DB, `alembic upgrade head` | `schemas=5 app_tables=23 fks=52 head=20261215_05 tables_in_schemas=0`; money columns are `bigint`, quantities `numeric(14,3)`, timestamps `timestamptz`; enum columns are `varchar` (no native Postgres enum, so no type-change migration later) |
 | Trade migration is reversible with data present | insert user/business/branch/products/movement, `downgrade 20261215_04`, `upgrade head` | 23 → 12 → 23 tables; `users` and `businesses` rows survived both directions (1/1); trade rows are gone by definition — the tables they lived in were dropped |
 | No accidental FK loss | baseline-only FK count on the migrated DB | still exactly 8, asserted in-test |
+| Defect pass proof | each suspicion was reproduced against the running app before being fixed (`probe_bugs.py`, since removed — the findings survive as `test_trade_defects.py`) | 17 confirmed bugs, each failing before its fix and passing after; e.g. the duplicate-line sale returned **201 with on_hand −3.0**, and `/debts` with 12 invoices issued **38 SELECTs** |
 | Route surface | `create_app()` + `/openapi.json` | **68 operations on 57 paths**, of which 27 are business-scoped trade routes; `docs/API_DOCUMENTATION.md` tables are generated from this and a test fails if they drift |
 | Stock cannot go negative | receive 4 yams, sell 6 | `409` whose detail names the available quantity (`4.0`); afterwards `count(Sale) == 0` and `count(StockMovement) == 1` — the receipt only, nothing half-written |
 | A stock count cannot push below zero | 3 garri on hand, adjust by −5 | `409`, detail contains `below zero` |

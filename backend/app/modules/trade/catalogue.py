@@ -11,13 +11,15 @@ from decimal import Decimal
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.time import LAGOS_TZ, utc_now
 from app.modules.auth.models import User
 from app.modules.trade.common import (
+    LIKE_ESCAPE,
+    like_pattern,
     load_product,
     resolve_branch,
     stock_on_hand,
@@ -41,7 +43,9 @@ def _clean(value: str | None) -> str | None:
 
 async def create_product(
     db: AsyncSession, business_id: str, actor: User, payload: dict[str, Any]
-) -> Product:
+) -> dict[str, Any]:
+    """Returns the derived view (with `on_hand`), not the ORM row: a route that answers
+    201 with a product must include the field the response model promises."""
     name = _clean(payload["name"])
     if not name:
         raise HTTPException(status_code=422, detail="Product name is required.")
@@ -108,9 +112,10 @@ async def list_products(
         stmt = stmt.where(Product.is_active.is_(True))
     term = _clean(search)
     if term:
-        lowered = term.lower()
+        pattern = like_pattern(term)
         stmt = stmt.where(
-            (Product.name.ilike(f"%{lowered}%")) | (Product.sku.ilike(f"%{lowered}%"))
+            func.lower(Product.name).like(pattern, escape=LIKE_ESCAPE)
+            | func.lower(Product.sku).like(pattern, escape=LIKE_ESCAPE)
         )
     products = list(await db.scalars(stmt.order_by(Product.name).limit(min(limit, 200))))
     on_hand = await stock_on_hand(db, business_id, [p.id for p in products], branch_id=branch_id)
@@ -162,19 +167,43 @@ async def update_product(
     for field in ("name", "sku", "barcode", "category", "unit", "note"):
         if field in payload:
             new_value = _clean(payload[field]) if field != "unit" else _clean(payload[field]) or "pc"
+            if field == "name" and not new_value:
+                raise HTTPException(
+                    status_code=422, detail="A product needs a name; use is_active=false instead."
+                )
             if getattr(product, field) != new_value:
                 changed[field] = {"from": getattr(product, field), "to": new_value}
                 setattr(product, field, new_value)
 
+    new_cost: int | None = None
+    cost_given = False
     for field in ("sale_price_minor", "cost_price_minor"):
         if field in payload:
             raw = payload[field]
             if raw is not None and int(raw) < 0:
                 raise HTTPException(status_code=422, detail=f"{field} cannot be negative.")
             new_value = int(raw) if raw is not None else None
+            if field == "cost_price_minor":
+                cost_given, new_cost = True, new_value
             if getattr(product, field) != new_value:
                 changed[field] = {"from": getattr(product, field), "to": new_value}
                 setattr(product, field, new_value)
+
+    # A stated cost is the trader correcting the record. It has to reach `avg_cost_minor`
+    # whenever there is no stock to average against — otherwise the edit changes the price
+    # on the label while cost of goods sold keeps using the old figure, and gross profit
+    # quietly overstates. Once stock exists the average is earned by deliveries and a label
+    # edit does not rewrite it.
+    if cost_given and new_cost is not None:
+        on_hand_now = await stock_on_hand(db, business_id, [product.id])
+        if (on_hand_now.get(product.id) or Decimal("0")) <= 0 or product.avg_cost_minor is None:
+            if product.avg_cost_minor != new_cost:
+                changed["avg_cost_minor"] = {
+                    "from": product.avg_cost_minor,
+                    "to": new_cost,
+                    "reason": "no stock on hand to average against",
+                }
+                product.avg_cost_minor = new_cost
 
     if "track_stock" in payload and bool(payload["track_stock"]) != product.track_stock:
         on_hand = await stock_on_hand(db, business_id, [product.id])

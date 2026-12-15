@@ -25,9 +25,10 @@ from app.core.time import utc_now
 from app.modules.auth.models import User
 from app.modules.trade.catalogue import parse_timestamp
 from app.modules.trade.common import (
-    default_branch,
     load_product,
+    money_from_quantity,
     next_identifier,
+    resolve_branch,
     to_decimal,
     write_audit,
     write_movement,
@@ -76,10 +77,15 @@ async def create_expense(
     if method not in {member.value for member in PaymentMethod}:
         raise HTTPException(status_code=422, detail=f"Unknown payment method: {method}")
     incurred_at = parse_timestamp(payload.get("incurred_at"), field="incurred_at") or utc_now()
+    # Resolve rather than store: an unvalidated `branch_id` was written straight to the
+    # column, which SQLite accepted as an arbitrary string (its foreign keys are off by
+    # default) and Postgres rejected as an unhandled IntegrityError — a 500 from a form
+    # field. `resolve_branch` returns 404 for both a typo and another business's branch.
+    branch = await resolve_branch(db, business_id, _clean(payload.get("branch_id")))
 
     expense = Expense(
         business_id=business_id,
-        branch_id=_clean(payload.get("branch_id")),
+        branch_id=branch.id,
         category=category.lower(),
         description=_clean(payload.get("description")),
         amount_minor=amount,
@@ -261,23 +267,63 @@ async def create_bill(
         created_by=actor.id,
     )
     db.add(bill)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError as exc:
+        # The unique constraint on (business_id, client_reference) is the offline-retry
+        # guard, and `POST /bills` was the one money route that let it surface as an
+        # unhandled IntegrityError: a phone retrying an upload after a dropped connection
+        # got a 500 and no bill id, which is the case the reference exists to serve.
+        await db.rollback()
+        reference = _clean(payload.get("client_reference"))
+        existing = None
+        if reference:
+            existing = await db.scalar(
+                select(SupplierBill.id).where(
+                    SupplierBill.business_id == business_id,
+                    SupplierBill.client_reference == reference,
+                )
+            )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                {"message": "This bill was already recorded.", "bill_id": existing,
+                 "client_reference": reference}
+                if existing
+                else "This bill could not be recorded (the supplier reference or document "
+                     "number is already taken). Retry the upload."
+            ),
+        ) from exc
 
     line_value = 0
     if lines:
-        branch_id = _clean(payload.get("branch_id"))
+        # Validated like every other branch reference in the module. Before this, a bill
+        # could be received into *another business's* branch: the id came from the request
+        # body, was never checked against `business_id`, and the movement was written
+        # against it, quietly moving the neighbour's stock figure.
+        branch = await resolve_branch(db, business_id, _clean(payload.get("branch_id")))
         for line in lines:
             product = await load_product(db, business_id, line["product_id"])
             quantity = to_decimal(line["quantity"])
             if quantity <= 0:
                 raise HTTPException(status_code=422, detail="Bill line quantity must be positive.")
             unit_cost = int(line["unit_price_minor"])
+            if unit_cost < 0:
+                raise HTTPException(status_code=422, detail="Unit cost cannot be negative.")
+            if receive and not product.track_stock:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"{product.name} is not stock-tracked, so it cannot be received "
+                        "into stock from a bill. Leave receive_into_stock off for services."
+                    ),
+                )
             if receive:
                 await write_movement(
                     db,
                     business_id=business_id,
                     product=product,
-                    branch_id=branch_id or await _default_branch_id(db, business_id),
+                    branch_id=branch.id,
                     kind=MovementKind.PURCHASE_IN,
                     quantity=quantity,
                     unit_cost_minor=unit_cost,
@@ -287,21 +333,24 @@ async def create_bill(
                     occurred_at=bill.bill_date,
                     update_average_cost=True,
                 )
-            line_value += int(quantity * unit_cost)
+            # Same rounding as an invoice line, so a bill and the sale of the same goods
+            # cannot disagree by a kobo because one truncated and the other rounded.
+            line_value += money_from_quantity(quantity, unit_cost)
 
-    if receive and abs(line_value - amount) > 0:
-        # Rounded per-line values can differ by a kobo from the bill total; more than
-        # that means the two records genuinely disagree, so the write is refused and
-        # the whole transaction rolls back (nothing half-booked survives).
-        if abs(line_value - amount) > max(len(lines), 1):
-            await db.rollback()
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    f"The lines add up to {line_value} kobo but the bill says {amount}. "
-                    "Make them agree, or record the stock receipt separately."
-                ),
-            )
+    if lines and line_value != amount:
+        # Checked whenever lines are supplied, not only when they restock: a bill whose
+        # stated total disagrees with its own lines is the same broken document either way.
+        # There is deliberately no tolerance. Each line is rounded half-up to the kobo by
+        # the same function an invoice uses, so `sum(lines)` is exact and final — a slack
+        # of one kobo would only hide the off-by-one keying error this check exists to catch.
+        await db.rollback()
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"The lines add up to {line_value} kobo but the bill says {amount}. "
+                "Make them agree, or leave the lines out."
+            ),
+        )
 
     if int(payload.get("amount_paid_now_minor") or 0) > 0:
         await _append_bill_payment(
@@ -561,7 +610,3 @@ async def list_bills(
         stmt = stmt.where(SupplierBill.status == status_filter)
     rows = await db.scalars(stmt.order_by(SupplierBill.bill_date.desc()).limit(min(limit, 500)))
     return [_bill_out(bill) for bill in rows]
-
-
-async def _default_branch_id(db: AsyncSession, business_id: str) -> str:
-    return (await default_branch(db, business_id)).id

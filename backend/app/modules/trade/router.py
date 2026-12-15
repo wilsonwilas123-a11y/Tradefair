@@ -33,7 +33,7 @@ from app.db.session import get_db
 from app.modules.auth.models import User
 from app.modules.trade import catalogue, counterparties, dashboard, ledger, sales
 from app.modules.trade.dashboard import window_bounds
-from app.modules.trade.models import AuditEvent
+from app.modules.trade.models import AuditEvent, BillStatus, MovementKind, SaleStatus
 from app.modules.trade.schemas import (
     AuditEventOut,
     BillCreate,
@@ -273,13 +273,14 @@ async def adjust_stock(
 async def list_movements(
     product_id: str | None = Query(default=None, max_length=36),
     branch_id: str | None = Query(default=None, max_length=36),
-    kind: str | None = Query(default=None, max_length=20),
+    kind: MovementKind | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     ctx: BusinessContext = Depends(require_business_access("inventory:read")),
     db: AsyncSession = Depends(get_db),
 ) -> list[MovementOut]:
     rows = await catalogue.list_movements(
-        db, ctx.business.id, product_id=product_id, branch_id=branch_id, kind=kind, limit=limit
+        db, ctx.business.id, product_id=product_id, branch_id=branch_id,
+        kind=kind.value if kind else None, limit=limit,
     )
     return [MovementOut.model_validate(row) for row in rows]
 
@@ -307,7 +308,10 @@ async def create_sale(
 
 @router.get("/sales", response_model=list[SaleOut])
 async def list_sales(
-    sale_status: str | None = Query(default=None, alias="status", max_length=12),
+    # Typed as the enum rather than a string: `?status=pai` (a typo, or a stale client
+    # after a rename) used to answer 200 with an empty list, which a mobile screen renders
+    # as "no sales today". FastAPI turns an unknown value into a 422 naming the allowed set.
+    sale_status: SaleStatus | None = Query(default=None, alias="status"),
     customer_id: str | None = Query(default=None, max_length=36),
     branch_id: str | None = Query(default=None, max_length=36),
     date_from: date | None = Query(default=None),
@@ -324,7 +328,8 @@ async def list_sales(
     else:
         start, end, _labels = window_bounds(date_from or date_to, date_to or date_from)
     return await sales.list_sales(
-        db, ctx.business.id, status_filter=sale_status, customer_id=customer_id,
+        db, ctx.business.id, status_filter=sale_status.value if sale_status else None,
+        customer_id=customer_id,
         branch_id=branch_id, date_from=start, date_to=end, limit=limit, offset=offset,
     )
 
@@ -453,13 +458,14 @@ async def create_bill(
 @router.get("/bills", response_model=list[BillOut])
 async def list_bills(
     supplier_id: str | None = Query(default=None, max_length=36),
-    bill_status: str | None = Query(default=None, alias="status", max_length=12),
+    bill_status: BillStatus | None = Query(default=None, alias="status"),
     limit: int = Query(default=100, ge=1, le=500),
     ctx: BusinessContext = Depends(require_business_access("financials:read")),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict[str, Any]]:
     return await ledger.list_bills(
-        db, ctx.business.id, supplier_id=supplier_id, status_filter=bill_status, limit=limit
+        db, ctx.business.id, supplier_id=supplier_id,
+        status_filter=bill_status.value if bill_status else None, limit=limit,
     )
 
 
