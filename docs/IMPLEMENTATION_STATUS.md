@@ -1,9 +1,8 @@
 # TradeFair — Implementation Status
 
-**As of:** 2026-12-15 · **Branch:** `main` · **Stage 5 code:** `343b09c` (this file is
-committed immediately after it, so the hash in the header is the code, not the docs).
-**Stage reached:** Stage 5 of the execution sequence (business management APIs) — code done
-except employee/role endpoints, both engines green.
+**As of:** 2026-12-15 · **Branch:** `main` · **Stage 5 code:** `343b09c`, repaired by the
+defect pass `99e7ddb`. **Stage reached:** Stage 5 of the execution sequence (business
+management APIs) — code done except employee/role endpoints, both engines green.
 Supersedes `TRADEFAIR_PROGRESS.md` (2026-12-09) and the "What Works Right Now"
 section of `BUILD_COMPLETE.md`, both of which are stale; both now carry a banner pointing here
 instead of being deleted.
