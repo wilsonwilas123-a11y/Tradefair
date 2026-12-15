@@ -1,5 +1,7 @@
 from httpx import AsyncClient
 
+from tests.conftest import complete_phone_verification
+
 
 async def _register(
     client: AsyncClient, phone: str, name: str, email: str
@@ -15,9 +17,13 @@ async def _register(
     )
     assert resp.status_code == 201, resp.text
     data = resp.json()
+    # Entitlement follows a *verified* number, so a tenant that wants to create a
+    # business has to complete the OTP step first. This mirrors what the app must
+    # do for a real user, and keeps the isolation test about isolation.
+    verified = await complete_phone_verification(client, data["access_token"], phone)
     return {
-        "user_id": data["user"]["id"],
-        "token": data["access_token"],
+        "user_id": verified["user"]["id"],
+        "token": verified["access_token"],
     }
 
 

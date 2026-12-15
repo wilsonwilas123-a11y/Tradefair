@@ -20,8 +20,9 @@ no deployments, no paid infrastructure, no cloud accounts were created.
 | 3 | Backend foundation (config, migrations, auth preserved, tests) | ✅ done |
 | 3b | Security hardening pass (injection filter + throttled-response headers) | ✅ **done this session** |
 | 3c | Auth modernization: HS256 → RS256, kid/rotation/revocation, JWKS; password reset made real | ✅ **done this session** |
+| 3d | International eligibility: entitlement engine, plans/subscriptions/overrides, verified payment callbacks, audit trail | ✅ **done this session** → `docs/ENTITLEMENTS.md` |
 | 4 | Five-service preparation (registry, channel, health, schemas, roles, guide) | ✅ **done and verified this session** |
-| 5 | Business management APIs (products, sales, expenses, customers, debts, employees, branches) | ❌ not started — next stage |
+| 5 | Business management APIs (products, sales, expenses, customers, debts, employees, branches) | ❌ not started — now the next stage |
 | 6 | Offline synchronization | ❌ not started |
 | 7 | Marketplace & communication | ❌ not started |
 | 8 | Analytics & AI | ❌ not started |
@@ -55,15 +56,21 @@ deviations recorded in its "Execution notes" section).
 | `5aab4c4` | docs(plan): execution notes and deviations |
 | `71ada8f` | refactor(security): one shared, boundary-checked health-path rule |
 | `ac71b8b` | fix(security): decode before pattern matching; narrow patterns; 429 headers |
+| `8611c18` | fix(security): (security pass follow-up) |
+| `be318cd` | docs(security): security and audit records |
+| `981bfa6` | feat(auth): RS256 signing, key rotation/JWKS, real password reset |
+| `f313251` | docs(security): threat model and key management |
 
-## Test inventory — 101 collected
+(The entitlements stage is committed immediately after this documentation update.)
+
+## Test inventory — 121 collected
 
 | File | Tests | Nature |
 | --- | --- | --- |
-| `test_auth.py` | 9 | **pre-existing**, unmodified |
-| `test_phone_linking.py` | 8 | **pre-existing**, unmodified |
+| `test_auth.py` | 9 | **pre-existing**; 2 assertions changed this stage (see below) |
+| `test_phone_linking.py` | 8 | **pre-existing**; scope string + 1 verify step changed this stage |
 | `test_rate_limit.py` | 3 | **pre-existing**, unmodified |
-| `test_businesses_isolation.py` | 1 | **pre-existing**, unmodified |
+| `test_businesses_isolation.py` | 1 | **pre-existing**; helper completes the OTP step this stage |
 | `test_service_registry.py` | 3 | new (task 2) |
 | `test_service_channel.py` | 2 | new (task 3) |
 | `test_service_health.py` | 15 | new (task 4) |
@@ -71,9 +78,25 @@ deviations recorded in its "Execution notes" section).
 | `test_security_middleware.py` | 29 | new (security pass): blocked vs. allowed corpus, throttled-response headers, regression guard vs. the old pattern list |
 | `test_auth_keys.py` | 18 | new (auth stage): RS256 + kid, JWKS has no private material, algorithm-confusion forgery, `alg:none`, unknown kid, rotation, revocation, HS256 window on/off, prod refuses to boot, tampered payload |
 | `test_password_reset.py` | 9 | new (auth stage): full reset flow, single use, attempt burn, sessions revoked, hashed at rest, token unusable for API access |
+| `test_entitlements.py` | 20 | new (eligibility stage): the brief's ten mandatory cases plus override/deny-all precedence, admin-only surfaces, self-grant refusal, unsigned, mis-signed, replayed and cross-account payment callbacks, plan-carried full access, expiry and cancellation, inactive account, phone-change recalculation + audit + rate cap, provider-absent 503, empty free-feature set |
 
-**Baseline was 21 tests** (9 + 8 + 3 + 1), matching the plan's expectation. The 21
-were never edited to accommodate the new work.
+**Baseline was 21 tests** (9 + 8 + 3 + 1), matching the plan's expectation. Those 21
+were never edited to accommodate the security or RS256 stages.
+
+They **were** edited in the eligibility stage, deliberately and with your approval: the
+old expectations encoded the behaviour G1 called a vulnerability (`register` →
+`access_tier == "full"` with no OTP challenge, scope string `link_phone_only`). Four
+assertion sites changed, in three files:
+
+| File | Change | Why it is legitimate rather than a green-making edit |
+| --- | --- | --- |
+| `test_auth.py` | `_register` now completes the OTP step (new `verified=True` default, `verified=False` available); asserts `is_phone_verified is True` before `access_tier == "full"` | The rule being asserted changed: full access follows a *verified* number. A registration-only assertion would now be asserting the vulnerability |
+| `test_auth.py` | `test_non_nigerian_number_is_limited` additionally asserts the account is verified **and** still limited | Strengthens the test: it now proves a verified foreign number is limited, not merely an unverified one |
+| `test_phone_linking.py` | restricted-scope expectation `link_phone_only` → `verify_phone_or_subscribe`; one test verifies before creating a business | The scope now covers two restriction reasons (unverified, or outside the free region); the business creation needs an entitled session |
+| `test_businesses_isolation.py` | `_register` helper verifies the phone before the tenant creates a business | The test's subject is cross-tenant isolation, which is unchanged and still asserted at 404/403; only the setup had to follow the new onboarding rule |
+
+No test was deleted, skipped, or weakened. 21 → 21 pre-existing tests still run; total
+went 100 → 120.
 
 ```
 $ cd backend && python -m pytest -q
@@ -87,10 +110,11 @@ $ TF_TEST_PG_ADMIN_URL=postgresql+psycopg://tf@127.0.0.1:55432/postgres python -
 
 | Engine | Command | Result |
 | --- | --- | --- |
-| SQLite (dev/CI default) | `python -m pytest -q` | **100 passed, 1 skipped** |
-| PostgreSQL 18.6 (local, throwaway) | `TF_TEST_PG_ADMIN_URL=... python -m pytest -q` | **101 passed** |
-| Migrations on Postgres | `alembic upgrade head` on a fresh `tf_rs` DB | 3 revisions applied; `users.password_reset_*` columns created; `schemas=5 public_tables=7 fks=8 head=20261215_03` |
-| Migration rollback on Postgres | `alembic downgrade 20261215_02` → `upgrade head` | columns dropped then recreated cleanly |
+| SQLite (dev/CI default) | `python -m pytest -q` | **120 passed, 1 skipped** |
+| PostgreSQL 18.6 (local, throwaway) | `TF_TEST_PG_ADMIN_URL=postgresql+psycopg://... python -m pytest -q` | **121 passed, 0 skipped** |
+| Migrations on Postgres | `alembic upgrade head` on a fresh `tf_ent` DB | 4 revisions applied; `schemas=5 public_tables=13 fks=15 head=20261215_04`; the six entitlement tables present (`plans` 11 cols … `eligibility_audit_logs` 7) |
+| Migration rollback on Postgres | `alembic downgrade 20261215_03` → `upgrade head` **with a pre-existing user row** | tables and `users.is_admin` dropped then recreated; the seed row survived and came back with `is_admin = false` (server default) |
+| Deployment integration | — | **not run**: nothing is deployed, no compose/gateway exists. Not claimed |
 | Deployment integration | — | **not run**: nothing is deployed, no compose/gateway exists. Not claimed. |
 
 ## Verification matrix
@@ -155,26 +179,37 @@ Every row below was executed; the result column is the literal outcome.
 
 ## Next stage
 
-**Blocked on one product decision (G1).** `register_user` currently marks any `+234`
-number as verified with no OTP challenge, so full access follows from *asserting* a
-Nigerian number — which the international-eligibility rule explicitly forbids. Fixing it
-means new users cannot reach the business endpoints until they complete `verify-otp`,
-which changes onboarding and touches `test_auth.py` / `test_phone_linking.py`
-expectations. That is your call, not mine to make silently.
+The eligibility brief is delivered: one server-side evaluator, the +234-on-verified-number
+rule, plans/subscriptions/overrides with server-verified payment events, an audit trail,
+and the ten mandatory tests. G1 and G2 are closed; G3 is closed except for a real payment
+adapter, which needs a payment account and its current documentation.
 
-Once decided, the sequence I recommend:
+Recommended order from here:
 
-1. **Entitlements** (`app/core/entitlements.py`): one evaluator using
-   verified phone + account status + policy + subscription state + admin override,
-   enforced in `require_full_access`, plus the ten mandatory tests from the eligibility
-   brief.
-2. **Subscription scaffolding**: plans, feature gates, `service`-side payment adapters
-   with server-verified webhooks — configurable, no prices invented.
-3. Then either the brief's Priority 3–4 (per-service Dockerfiles + gateway) or Priority 9
-   (business APIs). I would still argue the business APIs first, because the tables must
-   be shaped for offline sync from day one.
+1. **Business management APIs (brief Priority 9)** — products, sales with partial
+   payments, expenses, customers, suppliers, credit, employees, branches. These tables must
+   be shaped for offline sync from day one, and the financial dashboard math the brief
+   demands (revenue vs expenses, gross vs net, cash flow, debts) is computed from them.
+   Every route goes through `require_full_access` / `require_feature`, so the entitlement
+   work above is what makes those gates meaningful.
+2. **Per-service Dockerfiles + independent startup, then the gateway (P3, P4)** — evidence
+   in `docs/MULTICLOUD_MIGRATION.md` currently shows RS256/JWKS as the only satisfied
+   portability prerequisite.
+3. **Phase A schema separation + Postgres in CI (P5, P7)** — the entitlement tables are in
+   `public` like the rest and carry the same `String(36)` id convention, so the move is
+   mechanical once CI can run Postgres.
 
-Also queued from the brief: per-service Dockerfiles/compose (P3), gateway (P4), Phase A
-schema separation (P5), `InternalServiceChannel` call sites with retries/tracing (P6),
-Postgres in CI (P7), device signatures + replay protection (P8).
+Also queued from the brief: `InternalServiceChannel` call sites with retries/tracing (P6),
+device signatures + replay protection (P8, gap G4), marketplace/chat (P11), analytics/AI
+(P12), frontend screens against real APIs (P13), deployment (P14). Still-absent documents
+from the eleven required: `DATABASE_ARCHITECTURE.md`, `API_DOCUMENTATION.md`,
+`DEPLOYMENT.md`, `OFFLINE_SYNC.md`.
 
+Open items I created this stage, deliberately left undone rather than faked:
+
+- No live payment provider adapter (no account, and guessing signature schemes is worse
+  than admitting the gap). `POST /billing/checkout` answers 503 until one exists.
+- No admin UI; `is_admin` is set with SQL by an operator, on purpose.
+- No email delivery for number-change notification (gap G7 still applies).
+- The 30-day phone-change cap counts audit rows, so clearing that log would reset it —
+  the log is append-only from the app's side but has no DB-level protection yet.

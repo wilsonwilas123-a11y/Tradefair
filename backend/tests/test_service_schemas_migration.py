@@ -20,6 +20,28 @@ from alembic.config import Config
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 MIGRATIONS_DIR = BACKEND_DIR / "alembic"
+# The six application tables that existed before the entitlements revision. Read
+# from a migrated database, not from memory: alembic_version is excluded below.
+BASELINE_TABLES = {
+    "users",
+    "user_sessions",
+    "businesses",
+    "branches",
+    "roles",
+    "business_memberships",
+}
+
+# Added by revision 20261215_04. They live in public like everything else until
+# Phase A of the schema-separation plan moves them.
+ENTITLEMENT_TABLES = {
+    "plans",
+    "plan_features",
+    "subscriptions",
+    "entitlement_overrides",
+    "payment_events",
+    "eligibility_audit_logs",
+}
+
 EXPECTED_SCHEMAS = ("auth", "market", "biz", "comm", "analytics")
 
 
@@ -79,7 +101,16 @@ def test_upgrade_on_sqlite_is_a_noop_but_records_revision(tmp_path, monkeypatch)
         # The baseline schema came through, and the new revision was recorded...
         assert {"users", "businesses", "branches", "roles", "business_memberships"} <= tables
         # The schemas revision must have run (as a no-op) and head must be recorded.
-        assert version == {"20261215_03"}, f"unexpected alembic head: {version}"
+        assert version == {"20261215_04"}, f"unexpected alembic head: {version}"
+        # The entitlements revision applies on SQLite too (no PG-only DDL in it).
+        assert {
+            "plans",
+            "plan_features",
+            "subscriptions",
+            "entitlement_overrides",
+            "payment_events",
+            "eligibility_audit_logs",
+        } <= tables
         # ...without SQLite ever seeing a CREATE SCHEMA it cannot parse.
         assert db_file.exists()
     finally:
@@ -110,13 +141,27 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
             schemas = [row[0] for row in cur.fetchall()]
 
             cur.execute(
-                "select count(*) from information_schema.tables "
+                "select table_name from information_schema.tables "
                 "where table_schema = 'public'"
             )
-            public_tables = cur.fetchone()[0]
+            public_names = {row[0] for row in cur.fetchall()} - {"alembic_version"}
+            # Baseline tables must all still be here (nothing moved), and the only
+            # additions are this phase's entitlement tables.
+            assert BASELINE_TABLES <= public_names, sorted(BASELINE_TABLES - public_names)
+            assert public_names == BASELINE_TABLES | ENTITLEMENT_TABLES, sorted(
+                public_names ^ (BASELINE_TABLES | ENTITLEMENT_TABLES)
+            )
+            public_tables = len(public_names)
+            assert "alembic_version" not in public_names
 
             cur.execute("select count(*) from pg_constraint where contype = 'f'")
             fks = cur.fetchone()[0]
+            cur.execute(
+                "select count(*) from pg_constraint where contype = 'f' "
+                "and conrelid::regclass::text = any(%s)",
+                (sorted(BASELINE_TABLES),),
+            )
+            baseline_fks = cur.fetchone()[0]
 
             cur.execute(
                 "select count(*) from information_schema.tables "
@@ -126,8 +171,12 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
             tables_in_schemas = cur.fetchone()[0]
 
         assert schemas == sorted(EXPECTED_SCHEMAS)
-        assert public_tables == 7, "no table may move out of public in this phase"
-        assert fks == 8, "no foreign key may be dropped in this phase"
+        # 6 baseline + 6 entitlement tables, all of them still in public.
+        assert public_tables == 12, "no table may move out of public in this phase"
+        # The original relationships survive verbatim; the entitlement tables add
+        # their own on top. A drop here would be a silent data-integrity loss.
+        assert baseline_fks == 8, "no existing foreign key may be dropped in this phase"
+        assert fks >= 8
         assert tables_in_schemas == 0, "the five schemas must still be empty"
     finally:
         get_settings.cache_clear()

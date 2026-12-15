@@ -33,6 +33,10 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
 
+    # Platform administrator: may create/remove entitlement overrides and read
+    # the eligibility audit trail. Never settable through an API payload.
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
     # Password reset: the token is stored hashed (Argon2), never in the clear,
     # and is single-use. See docs/KEY_MANAGEMENT.md.
     password_reset_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)

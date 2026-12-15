@@ -53,11 +53,18 @@ that actually matter, in priority order:
 
 ## 3. Known gaps (open, by priority)
 
+Closed in the entitlements stage (see `docs/ENTITLEMENTS.md`):
+
+| # | Was | Now |
+| --- | --- | --- |
+| G1 | Registration set `is_phone_verified = phone.startswith("+234")`, so a typed number granted full access | Registration never verifies a number; full access requires the OTP challenge to complete (`test_unverified_234_does_not_grant_full_access`) |
+| G2 | `access_tier` derived from the phone prefix in `to_user_out`, ignoring verification and duplicating the rule | Single evaluator `app/core/entitlements.py:evaluate()`; `to_user_out` fails closed to limited without a decision, and `require_full_access` re-evaluates per request instead of trusting the token's `scope` claim |
+| G6 (partial) | No audit log | `eligibility_audit_logs` records every decision change (phone verified/changed, override grant/revoke, payment events) with actor and reasons; a **general** security audit trail for financial actions is still open |
+
 | # | Gap | Why it matters | Fix |
 | --- | --- | --- | --- |
-| G1 | **Registration marks any `+234` number as verified** (`service.py:136`: `is_phone_verified = payload.phone.startswith("+234")`) without an OTP challenge | Directly violates the server-side eligibility rule: an unverified number grants full access, and a VOIP/fabricated number passes | Needs a product decision (it changes onboarding): issue an OTP at registration, or gate full access until the existing `POST /auth/phone/verify-otp` path confirms it |
-| G2 | `access_tier` is computed from the phone prefix alone (`to_user_out`), ignoring `is_phone_verified` and living in two places | Eligibility must have **one** authoritative server-side evaluator | `app/core/entitlements.py` + tests, enforced in `require_full_access` |
-| G3 | No entitlement/subscription model at all (plans, feature gates, promo access, admin overrides, audit log) | Required for the international rollout | Next stage; the token layer (RS256 + `iss`/`aud`) is deliberately ready for it |
+| G3 | **Subscription model is scaffolding, not a business**: plans, subscriptions, overrides, verified-webhook application and the audit trail are implemented and tested, but no live payment provider adapter exists | Access can be granted by an operator and by a verified callback; it cannot yet be bought | Write a real adapter against that provider's current docs, test it against their sandbox, then flip `PAYMENTS_DEV_PROVIDER` off. Prices and the free/premium split remain operator decisions |
+| G9 | **Eligibility depends on SMS delivery.** Whoever receives the code is treated as the owner, so a SIM swap is still an escalation path (mitigated, not closed: change cap, audit trail, `deny_all`, session revocation) | The +234 grant is only as strong as the carrier | Needs a second factor on number changes — email confirmation, a hold period, or device re-enrolment (ties into G4) |
 | G4 | Device identity, request signatures, nonce/replay protection, selective payload encryption | Mobile-to-server integrity beyond TLS | Planned; see `docs/THREAT_MODEL.md` §4 |
 | G5 | No request bodies/headers pattern scanning, no WAF | Deliberate: bodies are Pydantic-validated; scanning JSON bodies produces false positives on legitimate product text ("100% juice", "5'10\" tripod") | Keep Pydantic + output encoding as the control |
 | G6 | No audit log table | Financial and security actions need an attributable trail | Phase with the business APIs (Stage 5) |

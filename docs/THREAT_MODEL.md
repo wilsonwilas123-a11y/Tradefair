@@ -66,16 +66,23 @@ trust at the next.
 ### 3.3 Eligibility and entitlements (the +234 arrangement)
 
 The product rule is that full access is granted **only** from a verified Nigerian
-number, evaluated server-side.
+number, evaluated server-side. Implemented in `app/core/entitlements.py`; the
+control column names the test that pins it.
 
-| Threat | Status | Detail |
+| Threat | Status | Control |
 | --- | --- | --- |
-| Unverified `+234` number grants full access | **open — G1** | `register_user` sets `is_phone_verified = payload.phone.startswith("+234")` with no OTP challenge, so asserting a number is enough. Contradicts the required process (submit → normalize → verify ownership → confirm +234 → evaluate). Fix changes onboarding UX, so it is pending a product decision |
-| `access_tier` derived from phone prefix only | **open — G2** | `to_user_out` ignores `is_phone_verified` and the rule is duplicated instead of centralized |
-| Client claims eligibility in a request field | **not possible today** | no request schema accepts an entitlement field; `require_full_access` reads the `scope` claim from the signed token |
-| Country selected at signup grants access | **not currently exploitable, fragile** | `country_code` is used for phone normalization and defaults, not for tiering — but that must be pinned by a test as part of the entitlements stage |
-| Payment event from client unlocks premium | **open — G3** | no subscription model exists yet; when built, verification must be server-side webhook verification, never a client report |
-| Expired subscription keeps premium access | **open — G3** | entitlement evaluation must be per-request, not cached in a long-lived token |
+| Unverified `+234` number grants full access | **closed** | `register_user` no longer sets `is_phone_verified` from a prefix — it records the number as self-declared and the account stays limited until the OTP challenge completes. `test_unverified_234_does_not_grant_full_access` |
+| `access_tier` derived from phone prefix only | **closed** | one evaluator (`evaluate()`), consulted by `require_full_access`, `/auth/me`, `/billing/entitlements` and token issue; `to_user_out` fails closed to limited when no decision is passed |
+| Client claims eligibility in a request field | **closed** | no request schema accepts a tier, feature or `is_admin`; the token's `scope` claim is display metadata and `require_full_access` ignores it — `test_tampered_scope_claim_grants_nothing` mints a genuinely server-signed token claiming `scope=full` for an unentitled account and asserts 403 |
+| Country selected at signup grants access | **closed** | `users.country_code` is used for normalization and defaults only; flipping it in the database after verification changes nothing. `test_selecting_nigeria_in_the_form_does_not_grant_full_access` |
+| Number that merely starts with the digits `234` | **closed** | `matches_full_access()` matches on digits, longest prefix, and rejects a remainder beginning with a trunk `0` or shorter than 8 digits — so `+2340244123456` (a Ghanaian national number normalized with `country_code=NG`) does not qualify. `test_full_access_prefix_rule_is_not_a_plain_startswith` |
+| Payment event from a client unlocks premium | **closed for the built path** | there is no endpoint that accepts a payment claim; a subscription moves only through `POST /billing/webhook` after an HMAC check over the **raw body** in constant time. Unsigned and mis-signed bodies return 400 and change nothing, and a signed event cannot be pointed at another account (`test_subscription_is_created_only_by_a_verified_webhook`) |
+| Webhook replay extends a period repeatedly | **closed** | `payment_events` has a unique `(provider, provider_event_id)`; the second delivery returns `applied=false` and `current_period_end` is unchanged |
+| Expired subscription keeps premium access | **closed** | the decision is computed per request from `current_period_end`; `test_expired_subscription_loses_premium_access` also asserts `require_feature` raises 403 for the same token that worked a moment earlier |
+| Admin surface abused by an ordinary user | **closed** | `require_admin` reads `users.is_admin`, which no payload can set (the register request silently drops the field — asserted), and the admin routes return 403 otherwise |
+| SIM swap / number-porting fraud to buy full access | **open — G9, mitigated** | changes go through OTP on the new number, keep the old number active until proven, are capped at `PHONE_CHANGE_LIMIT_30_DAYS` counted from the audit trail, revoke the session, and are recorded (`phone.changed` with previous/new number and resulting tier). Residual: whoever receives the SMS is treated as the owner. Needs a second channel on changes; ties into G4 |
+| Fabricated `grant_full` override stacking | **closed by design** | `set_override` deactivates the account's previous active overrides, requires a reason, records the actor, and every grant/deny/revoke writes the audit log |
+| Entitlements wrongly denied after a schema/incident fault | **mitigated, by policy** | `ENTITLEMENTS_ENABLED=false` is an explicit escape hatch reported as `source="disabled"`; it widens access, so it is a break-glass switch, not a default |
 
 ### 3.4 Data and injection
 
@@ -113,16 +120,20 @@ number, evaluated server-side.
 
 ## 4. Testing posture
 
-Executed here: 100 SQLite tests + 1 Postgres-tier test (101 passed against a live
-Postgres 18.6), including the algorithm-confusion forgery, JWKS private-material
+Executed here: **120 SQLite tests passed, 1 skipped** (the Postgres-tier case); with
+`TF_TEST_PG_ADMIN_URL` pointed at a live Postgres 18.6 the same suite is **121 passed,
+0 skipped**. Coverage includes the algorithm-confusion forgery, JWKS private-material
 absence, reset single-use and attempt burn, cross-tenant 404, throttled-response
-headers, and encoded attack payloads vs ordinary trader queries.
+headers, encoded attack payloads vs ordinary trader queries, and — new in the
+entitlements stage — the full matrix from spec §10: verified +234 → full, unverified
+→ not, country selection → never, forged `scope` claim → never, expired/canceled
+subscription → premium lost, verified number change → recalculated and audited,
+unsigned/mis-signed/replayed/cross-account payment callbacks → no effect, admin routes
+→ 403, self-granting `is_admin` → impossible.
 
-Not yet done, and required before claiming this model is enforced:
-the entitlement matrix from spec §10 (verified +234 → full; unverified → not; country
-selection → never; client manipulation → never; expired subscription → loses premium;
-number change → recalculation), device signature/replay/revocation tests, HTTPS
-enforcement tests, and a restore rehearsal.
+Not yet done, and required before claiming this model is enforced: device
+signature/replay/revocation tests, HTTPS enforcement tests, a restore rehearsal, and
+any test of a real payment provider (none is integrated).
 
 ## 5. Assumptions worth challenging
 

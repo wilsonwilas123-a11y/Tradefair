@@ -30,7 +30,8 @@ export interface AuthResponse {
   refresh_token: string;
   token_type: string;
   session_id: string;
-  access_scope: 'full' | 'link_phone_only';
+  // 'link_phone_only' is the pre-entitlements spelling of 'verify_phone_or_subscribe'.
+  access_scope: 'full' | 'verify_phone_or_subscribe' | 'link_phone_only';
   user: User;
 }
 
@@ -46,6 +47,11 @@ export interface User {
   email: string;
   phone: string | null;
   access_tier: 'full' | 'limited';
+  // Informational only: the backend re-checks entitlements on every request, so
+  // hiding a button here is not what protects a feature.
+  access_features?: string[];
+  entitlement_source?: string | null;
+  is_admin?: boolean;
   is_active: boolean;
   is_phone_verified: boolean;
   is_email_verified: boolean;
@@ -56,12 +62,52 @@ export interface User {
   created_at: string;
 }
 
+export interface EntitlementView {
+  access_tier: 'full' | 'limited';
+  features: string[];
+  source: string;
+  reasons: string[];
+  plan: string | null;
+  period_end: string | null;
+}
+
+export interface PlanView {
+  key: string;
+  name: string;
+  description: string | null;
+  billing_interval: 'none' | 'month' | 'year';
+  price_minor_units: number | null;
+  currency: string | null;
+  is_default: boolean;
+  features: string[];
+}
+
 export interface SignupData {
   fullName: string;
   email: string;
   phone: string;
   password: string;
   countryCode?: string;
+}
+
+export interface EntitlementView {
+  access_tier: 'full' | 'limited';
+  features: string[];
+  source: string;
+  reasons: string[];
+  plan: string | null;
+  period_end: string | null;
+}
+
+export interface PlanView {
+  key: string;
+  name: string;
+  description: string | null;
+  billing_interval: 'none' | 'month' | 'year';
+  price_minor_units: number | null;
+  currency: string | null;
+  is_default: boolean;
+  features: string[];
 }
 
 export interface SignupData {
@@ -275,6 +321,69 @@ class APIService {
         success: true,
         data: response.data,
       };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async changePhoneRequestOtp(
+    phone: string,
+    countryCode?: string,
+  ): Promise<APIResponse<PhoneOtpRequestResponse>> {
+    try {
+      const response = await this.client.post('/auth/phone/change/request-otp', {
+        phone,
+        ...(countryCode ? { country_code: countryCode } : {}),
+      });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async changePhoneConfirmOtp(
+    phone: string,
+    otp: string,
+    countryCode?: string,
+  ): Promise<APIResponse<AuthResponse>> {
+    try {
+      const response = await this.client.post('/auth/phone/change/confirm-otp', {
+        phone,
+        otp,
+        ...(countryCode ? { country_code: countryCode } : {}),
+      });
+      // The old session is revoked server-side, so the new tokens must be stored.
+      await this.saveAuth(response.data);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async getEntitlements(): Promise<APIResponse<EntitlementView>> {
+    try {
+      const response = await this.client.get('/billing/entitlements');
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async getPlans(): Promise<APIResponse<PlanView[]>> {
+    try {
+      const response = await this.client.get('/billing/plans');
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async startCheckout(planKey: string): Promise<
+    APIResponse<{ provider: string; merchant_reference: string; plan: string; checkout: any }>
+  > {
+    try {
+      const response = await this.client.post('/billing/checkout', { plan_key: planKey });
+      return { success: true, data: response.data };
     } catch (error) {
       return this.handleError(error);
     }

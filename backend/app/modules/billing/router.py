@@ -1,0 +1,179 @@
+"""Billing and entitlement endpoints.
+
+Access model in one line: reading your own entitlements is authenticated,
+defining plans / granting overrides is administrator-only, and a subscription
+advances **only** through a signature-verified provider webhook.
+"""
+
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.deps import get_current_user, require_admin
+from app.core.entitlements import evaluate as evaluate_entitlements
+from app.core.payments import (
+    PaymentProviderNotConfigured,
+    PaymentVerificationError,
+    get_provider,
+)
+from app.db.session import get_db
+from app.modules.auth.models import User
+from app.modules.billing.schemas import (
+    AuditEntry,
+    CheckoutRequest,
+    EntitlementView,
+    OverrideCreate,
+    OverrideOut,
+    PlanCreate,
+    PlanOut,
+)
+from app.modules.billing.service import (
+    apply_verified_event,
+    audit_trail,
+    create_plan,
+    list_public_plans,
+    revoke_override,
+    set_override,
+    start_checkout,
+)
+
+router = APIRouter(prefix="/billing", tags=["Billing"])
+
+
+@router.get("/plans", response_model=list[PlanOut])
+async def public_plans(db: AsyncSession = Depends(get_db)) -> list[dict[str, Any]]:
+    """Operator-defined plans and the features each grants. No invented prices."""
+    return await list_public_plans(db)
+
+
+@router.get("/entitlements", response_model=EntitlementView)
+async def my_entitlements(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> EntitlementView:
+    """What this account may do right now, evaluated from the database."""
+    decision = await evaluate_entitlements(db, current_user)
+    return EntitlementView(**decision.as_public_dict())
+
+
+@router.post("/checkout")
+async def checkout(
+    payload: CheckoutRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Start a payment. Changes nothing about access by itself."""
+    try:
+        return await start_checkout(db, current_user, payload.plan_key)
+    except PaymentProviderNotConfigured as exc:
+        # Honest 503 rather than a fake success the app could display.
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+
+@router.post("/webhook")
+async def payment_webhook(request: Request, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Provider callback. The signature over the raw body is the only authority.
+
+    Replaying the same event is a no-op, and an unsigned or mis-signed body
+    changes nothing at all — that is the difference between a payment system and
+    a wish.
+    """
+    body = await request.body()
+    signature = request.headers.get("x-tradefair-signature") or request.headers.get("signature")
+    try:
+        provider = get_provider()
+    except PaymentProviderNotConfigured as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    try:
+        event = provider.verify_webhook(body, signature)
+    except PaymentVerificationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return await apply_verified_event(db, event)
+
+
+# ------------------------------------------------------------- admin ------
+
+
+@router.post("/admin/plans", response_model=PlanOut, status_code=status.HTTP_201_CREATED)
+async def admin_create_plan(
+    payload: PlanCreate,
+    actor: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    plan = await create_plan(
+        db,
+        actor,
+        key=payload.key,
+        name=payload.name,
+        billing_interval=payload.billing_interval,
+        price_minor_units=payload.price_minor_units,
+        currency=payload.currency,
+        description=payload.description,
+        is_default=payload.is_default,
+        features=payload.features,
+    )
+    return {
+        "key": plan.key,
+        "name": plan.name,
+        "description": plan.description,
+        "billing_interval": plan.billing_interval,
+        "price_minor_units": plan.price_minor_units,
+        "currency": plan.currency,
+        "is_default": plan.is_default,
+        "features": payload.features,
+    }
+
+
+@router.post("/admin/overrides", response_model=OverrideOut, status_code=status.HTTP_201_CREATED)
+async def admin_set_override(
+    payload: OverrideCreate,
+    actor: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> OverrideOut:
+    override = await set_override(
+        db,
+        actor,
+        user_id=payload.user_id,
+        effect=payload.effect,
+        reason=payload.reason,
+        expires_in_days=payload.expires_in_days,
+    )
+    return OverrideOut(
+        id=override.id,
+        user_id=override.user_id,
+        effect=override.effect,
+        reason=override.reason,
+        expires_at=override.expires_at,
+        is_active=override.is_active,
+        created_by=override.created_by,
+    )
+
+
+@router.delete("/admin/overrides/{override_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def admin_revoke_override(
+    override_id: str,
+    actor: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    await revoke_override(db, actor, override_id)
+
+
+@router.get("/admin/audit/{user_id}", response_model=list[AuditEntry])
+async def admin_audit(
+    user_id: str,
+    actor: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> list[AuditEntry]:
+    rows = await audit_trail(db, user_id)
+    return [
+        AuditEntry(
+            id=row.id,
+            event=row.event,
+            tier=row.tier,
+            detail=row.detail,
+            actor_id=row.actor_id,
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]

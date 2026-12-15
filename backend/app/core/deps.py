@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.entitlements import evaluate as evaluate_entitlements
 from app.core.security import decode_token
 from app.core.time import utc_now
 from app.db.session import get_db
@@ -108,30 +109,64 @@ async def get_current_session_id(
 
 async def require_full_access(
     current_user: User = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
+    db: AsyncSession = Depends(get_db),
 ) -> User:
-    """Allow only sessions that have completed phone linking.
+    """Full access, decided from the database on every request.
 
-    Tokens issued before scoping existed have no ``scope`` claim; they are
-    treated as full access so existing sessions are not broken.
+    The token's ``scope`` claim is deliberately ignored here: it is display
+    metadata the client can carry around stale or forged. A user who verified a
+    +234 number, holds an admin grant, or subscribes to a plan carrying
+    ``platform:full_access`` passes; a typed-but-unverified number does not.
     """
-    if credentials is None or credentials.scheme.lower() != "bearer":
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required.",
-        )
-    try:
-        claims = decode_token(credentials.credentials)
-    except jwt.PyJWTError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired access token.",
-        ) from exc
-
-    if claims.get("scope", "full") != "full":
+    decision = await evaluate_entitlements(db, current_user)
+    if not decision.is_full:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Verify your phone number to continue.",
+            detail={
+                "message": "Verify your phone number or upgrade to continue.",
+                "reasons": list(decision.reasons),
+                "tier": decision.tier,
+            },
+        )
+    return current_user
+
+
+def require_feature(feature: str) -> Callable[..., User]:
+    """Gate one capability on a subscription/entitlement, not on the tier.
+
+    Used for premium-but-not-full-access features, so an international subscriber
+    gets exactly what was purchased and nothing more.
+    """
+
+    async def _dependency(
+        current_user: User = Depends(get_current_user),
+        db: AsyncSession = Depends(get_db),
+    ) -> User:
+        decision = await evaluate_entitlements(db, current_user)
+        if not decision.allows(feature):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail={
+                    "message": f"This feature requires an active plan: {feature}",
+                    "feature": feature,
+                    "reasons": list(decision.reasons),
+                    "tier": decision.tier,
+                },
+            )
+        return current_user
+
+    return _dependency
+
+
+async def require_admin(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Platform administrator. ``is_admin`` is set by an operator in the database,
+    never by an API payload — it is absent from every request schema."""
+    if not current_user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator access required.",
         )
     return current_user
 

@@ -96,3 +96,46 @@ async def client(
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as async_client:
         yield async_client
+
+
+# Fixed OTP for tests: app.modules.auth.service.secrets.randbelow is patched so
+# the code is deterministic without reading it out of the response (the API
+# deliberately never returns it).
+OTP_CODE = "123456"
+
+
+async def complete_phone_verification(
+    client,
+    token: str,
+    phone: str,
+    *,
+    country_code: str = "NG",
+    change: bool = False,
+) -> dict:
+    """Verify ``phone`` by OTP and return the new (full-access) session payload.
+
+    Registration no longer verifies a number, so this is the step that turns a
+    restricted session into an entitled one. The original access token is
+    revoked by the server on success, which is why the caller must use the
+    tokens from this response.
+    """
+    from unittest.mock import patch
+
+    headers = {"Authorization": f"Bearer {token}"}
+    # A verified account replaces its number through the change endpoints, which
+    # are the audited and rate-limited path.
+    base = "/api/v1/auth/phone/change" if change else "/api/v1/auth/phone"
+    with patch("app.modules.auth.service.secrets.randbelow", lambda _: int(OTP_CODE)):
+        requested = await client.post(
+            f"{base}/request-otp",
+            headers=headers,
+            json={"phone": phone, "country_code": country_code},
+        )
+        assert requested.status_code == 202, requested.text
+        verified = await client.post(
+            f"{base}/confirm-otp" if change else f"{base}/verify-otp",
+            headers=headers,
+            json={"phone": phone, "country_code": country_code, "otp": OTP_CODE},
+        )
+    assert verified.status_code == 200, verified.text
+    return verified.json()

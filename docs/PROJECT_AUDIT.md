@@ -56,9 +56,11 @@ branch stock transfers, receipts (PDF/WhatsApp), AI assistant, offline sync endp
 marketplace (storefronts, listings, search, reviews, verification), chat,
 notifications, social/ads integrations, OCR/voice ingestion, audit logging.
 Infrastructure: Dockerfiles per service, `docker-compose.yml`, CI, backup/restore
-scripts, `deploy/gateway`. Docs: `API_DOCUMENTATION.md`, `DEPLOYMENT.md`,
-`OFFLINE_SYNC.md`, `SECURITY.md` (listed in the brief, not yet written — deliberately
-not stubbed with invented content).
+scripts, `deploy/gateway`. Docs still absent: `API_DOCUMENTATION.md`, `DEPLOYMENT.md`,
+`OFFLINE_SYNC.md`, `DATABASE_ARCHITECTURE.md` (listed in the brief, not yet written —
+deliberately not stubbed with invented content). Written since the audit:
+`SECURITY.md`, `THREAT_MODEL.md`, `KEY_MANAGEMENT.md`, `ENTITLEMENTS.md`,
+`ARCHITECTURE.md`, `MULTICLOUD_MIGRATION.md`, `IMPLEMENTATION_STATUS.md`.
 
 ## 4. Defects found while auditing (with status)
 
@@ -166,16 +168,19 @@ done (`981bfa6`), so what remains there is the gateway and the first extraction.
 Full detail with control status lives in `docs/SECURITY.md` §3 and
 `docs/THREAT_MODEL.md` §3. Ranked by what I would actually worry about first:
 
-1. **G1 — `+234` numbers are marked verified at registration without an OTP**
-   (`app/modules/auth/service.py:136`). A fabricated or VOIP Nigerian number therefore
-   grants full access. This is the one finding that contradicts a stated product rule,
-   and fixing it changes the onboarding UX, so it is awaiting your decision.
-2. **G2 — no single entitlement evaluator.** `access_tier` is computed inline from the
-   phone prefix in `to_user_out()` and the `scope` claim is computed separately in
-   `_issue_session_tokens()`. Two sources of truth for who gets what.
-3. **G3 — no subscription/plan model**, so nothing exists to enforce entitlements
-   against yet. The RS256 work (signed `iss`/`aud`, per-request verification) was done
-   first precisely so this can be added without re-cutting tokens.
+1. **G1 — closed in the eligibility stage.** Registration no longer marks a number as
+   verified; it records it as self-declared and the account stays limited until the OTP
+   challenge completes. You chose that stricter option explicitly, which is why the
+   pre-existing tests asserting full access right after `register` were corrected rather
+   than left alone (`docs/ENTITLEMENTS.md` §1, `docs/IMPLEMENTATION_STATUS.md`).
+2. **G2 — closed.** `app/core/entitlements.py::evaluate()` is the single evaluator;
+   `to_user_out` requires a decision and fails closed to limited, and
+   `require_full_access` re-evaluates per request instead of trusting the token claim.
+3. **G3 — closed except for a live payment adapter.** Plans, features, subscriptions,
+   overrides and a verified-webhook path exist and are tested; no Paystack/Flutterwave/
+   Stripe adapter is written, because guessing a signature scheme is worse than saying the
+   integration is missing. No prices are invented — `plans` is empty until an operator
+   fills it.
 4. **Stolen access token valid for up to 30 minutes** — there is no `jti` denylist, only
    session-row revocation.
 5. **Device integrity absent** — no device keypairs, request signatures, nonce/replay

@@ -11,7 +11,16 @@ async def _register(
     full_name: str = "Adaeze Okafor",
     country_code: str = "NG",
     password: str = PASSWORD,
+    verified: bool = True,
 ) -> dict:
+    """Register, then (by default) complete phone verification.
+
+    ``verified=True`` is the honest way to obtain a full-access session now that
+    a +234 number no longer grants one at registration: entitlement comes from a
+    verified number, so tests that need to create a business must prove control
+    of the phone first. Pass ``verified=False`` to assert on the restricted
+    session registration itself returns.
+    """
     resp = await client.post(
         "/api/v1/auth/register",
         json={
@@ -23,7 +32,14 @@ async def _register(
         },
     )
     assert resp.status_code == 201, resp.text
-    return resp.json()
+    data = resp.json()
+    if not verified:
+        return data
+    from tests.conftest import complete_phone_verification
+
+    return await complete_phone_verification(
+        client, data["access_token"], phone, country_code=country_code
+    )
 
 
 async def _create_business(client: AsyncClient, token: str, name: str) -> dict:
@@ -80,8 +96,11 @@ async def test_register_login_refresh_and_remote_logout(client: AsyncClient) -> 
     )
     assert reg_data["user"]["phone"] == "+2348031234567"
     assert reg_data["user"]["email"] == "adaeze@example.com"
+    # Full access only after the OTP step: entitlement follows the *verified*
+    # number, never the number someone typed into a form.
     assert reg_data["user"]["access_tier"] == "full"
     assert reg_data["access_scope"] == "full"
+    assert reg_data["user"]["is_phone_verified"] is True
     assert reg_data["user"]["has_pin"] is False
     access_token = reg_data["access_token"]
     refresh_token = reg_data["refresh_token"]
@@ -171,6 +190,9 @@ async def test_non_nigerian_number_is_limited(client: AsyncClient) -> None:
     )
     assert reg["user"]["phone"] == "+233244123456"
     assert reg["user"]["access_tier"] == "limited"
+    # Verified, not just typed: a non-+234 number stays limited even after the
+    # OTP proves control of it.
+    assert reg["user"]["is_phone_verified"] is True
 
     login = await client.post(
         "/api/v1/auth/login",

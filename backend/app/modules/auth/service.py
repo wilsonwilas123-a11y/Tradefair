@@ -24,8 +24,14 @@ from app.core.security import (
     verify_secret,
 )
 from app.core.security_middleware import validate_password_strength
+from app.core.entitlements import (
+    EntitlementDecision,
+    audit as audit_entitlement,
+    evaluate as evaluate_entitlements,
+)
 from app.core.sms import SmsDeliveryError, send_sms
 from app.core.time import utc_now
+from app.modules.billing.models import EligibilityAuditLog
 from app.modules.auth.identifiers import resolve_identifier_type
 from app.modules.auth.models import User, UserSession
 from app.modules.auth.schemas import (
@@ -54,16 +60,24 @@ _RESET_GENERIC_MESSAGE = "If an account with this identifier exists, a reset lin
 _RESET_MAX_ATTEMPTS = 5  # guesses allowed against a issued token before it is burned
 
 
-def to_user_out(user: User) -> UserOut:
+def to_user_out(user: User, decision: EntitlementDecision | None = None) -> UserOut:
+    """Serialize a user with their entitlement state.
+
+    A missing decision fails **closed** to "limited": callers must load the
+    database state rather than guess from the phone number.
+    """
     return UserOut(
         id=user.id,
         phone=user.phone,
         email=user.email,
         full_name=user.full_name,
-        access_tier="full" if user.phone and user.phone.startswith("+234") else "limited",
+        access_tier=decision.tier if decision is not None else "limited",
+        access_features=sorted(decision.features) if decision is not None else [],
+        entitlement_source=decision.source if decision is not None else None,
         is_active=user.is_active,
         is_phone_verified=user.is_phone_verified,
         is_email_verified=user.is_email_verified,
+        is_admin=user.is_admin,
         has_pin=user.pin_hash is not None,
         avatar_url=user.avatar_url,
         google_id=user.google_id,
@@ -92,7 +106,11 @@ async def _issue_session_tokens(
     db.add(session)
     await db.flush()
 
-    scope = "full" if user.phone and user.is_phone_verified else "link_phone_only"
+    # The scope claim is display metadata derived from the same evaluation the
+    # server enforces; require_full_access never trusts it, so a forged or stale
+    # claim cannot widen access.
+    decision = await evaluate_entitlements(db, user)
+    scope = "full" if decision.is_full else "verify_phone_or_subscribe"
     access_token = create_access_token(
         subject=user.id,
         session_id=session.id,
@@ -107,7 +125,7 @@ async def _issue_session_tokens(
         refresh_token=refresh_token,
         session_id=session.id,
         access_scope=scope,
-        user=to_user_out(user),
+        user=to_user_out(user, decision),
     )
 
 
@@ -132,16 +150,19 @@ async def register_user(
             detail="An account with this email already exists.",
         )
 
-    # Nigerian (+234) numbers get full access immediately; other countries need phone verification.
-    is_phone_verified = payload.phone.startswith("+234")
-
+    # No phone is verified at signup — including +234. Ownership is proven by the
+    # OTP challenge (`POST /auth/phone/request-otp` then `verify-otp`), which is
+    # what makes the Nigerian full-access arrangement abuse-resistant: a typed
+    # number, a VOIP number or a selected country cannot unlock anything.
+    # New users land in the same restricted state an unverified international
+    # user does, and the app prompts for the one-minute code.
     user = User(
         phone=payload.phone,
         email=payload.email,
         full_name=payload.full_name.strip(),
         password_hash=hash_secret(payload.password),
-        is_phone_verified=is_phone_verified,
-        phone_verified_at=utc_now() if is_phone_verified else None,
+        is_phone_verified=False,
+        phone_verified_at=None,
     )
     db.add(user)
     await db.flush()
@@ -258,20 +279,54 @@ def _as_utc(value: datetime | None) -> datetime | None:
     return value
 
 
+async def _assert_phone_change_allowed(db: AsyncSession, user: User) -> None:
+    """Cap verified-number changes per rolling window.
+
+    Entitlement follows the verified phone, so changing it is a privilege
+    escalation vector: count the changes recorded in the eligibility audit trail
+    and refuse beyond the limit rather than trusting a client-side timer.
+    """
+    limit = get_settings().PHONE_CHANGE_LIMIT_30_DAYS
+    if limit <= 0:
+        return
+    since = utc_now() - timedelta(days=30)
+    rows = await db.scalars(
+        select(EligibilityAuditLog).where(
+            EligibilityAuditLog.user_id == user.id,
+            EligibilityAuditLog.event == "phone.changed",
+            EligibilityAuditLog.created_at >= since,
+        )
+    )
+    used = len(list(rows))
+    if used >= limit:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=(
+                "This account has changed its phone number too often. "
+                "Contact support to change it again."
+            ),
+        )
+
+
 async def request_phone_link_otp(
     db: AsyncSession,
     user: User,
     payload: PhoneOtpRequest,
+    *,
+    allow_change: bool = False,
 ) -> PhoneOtpRequestResponse:
     settings = get_settings()
 
-    # Accounts verifying their own signup phone are allowed; accounts that
-    # already hold a verified number may not add or change it here.
+    # Accounts verifying their own signup phone are allowed. An account that
+    # already holds a verified number may only add or change it through the
+    # explicit change flow (allow_change=True), which is rate limited and audited.
     if user.phone and user.is_phone_verified:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Your account already has a phone number.",
-        )
+        if not allow_change:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Your account already has a phone number.",
+            )
+        await _assert_phone_change_allowed(db, user)
 
     now = utc_now()
     sent_at = _as_utc(user.phone_otp_sent_at)
@@ -357,10 +412,12 @@ async def verify_phone_link_otp(
     payload: PhoneOtpVerifyRequest,
     current_session_id: str,
     ip_address: str | None = None,
+    *,
+    allow_change: bool = False,
 ) -> TokenResponse:
     settings = get_settings()
 
-    if user.phone and user.is_phone_verified:
+    if user.phone and user.is_phone_verified and not allow_change:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Your account already has a phone number.",
@@ -414,10 +471,38 @@ async def verify_phone_link_otp(
             detail="This phone number is already linked to another account.",
         )
 
+    previous_phone = user.phone
+    was_verified = user.is_phone_verified
     user.phone = payload.phone
     user.is_phone_verified = True
     user.phone_verified_at = now
     _clear_phone_otp(user)
+    # A verified phone change recalculates eligibility immediately and records
+    # both the previous number and the resulting tier: +234 <-> international
+    # switching is the cheapest way to try to buy full access, so it must be
+    # visible to whoever reads the audit trail.
+    decision = await evaluate_entitlements(db, user)
+    await audit_entitlement(
+        db,
+        user.id,
+        (
+            # The first OTP ever passed is a verification even when the account
+            # already carried a self-declared number from signup — that number was
+            # typed, never proven, so it must not be recorded as a "re-verification".
+            "phone.verified"
+            if not was_verified
+            else "phone.reverified"
+            if previous_phone == payload.phone
+            else "phone.changed"
+        ),
+        decision,
+        extra={
+            "previous_phone_e164": previous_phone,
+            "previously_verified": was_verified,
+            "new_phone_e164": payload.phone,
+            "country_code": payload.country_code,
+        },
+    )
     try:
         await db.commit()
     except IntegrityError as exc:

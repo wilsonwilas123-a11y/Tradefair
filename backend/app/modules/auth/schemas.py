@@ -164,9 +164,17 @@ class UserOut(BaseModel):
     email: str | None
     full_name: str
     access_tier: Literal["full", "limited"] = "limited"
+    # Informational only. The backend re-evaluates entitlements on every
+    # protected request; nothing here is trusted as an authorization decision.
+    access_features: list[str] = []
+    entitlement_source: str | None = None
     is_active: bool
     is_phone_verified: bool
     is_email_verified: bool
+    # Read-only: set by an operator in the database. No request schema accepts it,
+    # so a client cannot promote itself; it is here so the app knows whether to
+    # show the admin area at all (the endpoints deny again independently).
+    is_admin: bool = False
     has_pin: bool = False
     avatar_url: str | None = None
     google_id: str | None = None
@@ -179,7 +187,11 @@ class TokenResponse(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
     session_id: str
-    access_scope: Literal["full", "link_phone_only"] = "full"
+    # ``verify_phone_or_subscribe`` replaces ``link_phone_only``: a session is
+    # restricted either because no phone is verified yet or because the verified
+    # number is outside the free full-access region. ``link_phone_only`` stays
+    # accepted so a token issued before this change still validates.
+    access_scope: Literal["full", "verify_phone_or_subscribe", "link_phone_only"] = "full"
     user: UserOut
 
 

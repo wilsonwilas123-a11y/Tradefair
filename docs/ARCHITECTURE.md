@@ -80,32 +80,46 @@ Two consequences, both observed:
 
 ## 4. Data model today
 
-Six tables, all in `public` (deliberately: the schemas are created empty in
+Twelve tables, all in `public` (deliberately: the schemas are created empty in
 `20261215_02` and nothing has been moved):
 
-`users` ─┬─ `user_sessions` (device/session tracking, remote logout)
-         └─ `businesses.owner_id` (FK, RESTRICT) ── `branches`, `roles`, `business_memberships`
+```
+users ─┬─ user_sessions                    (device/session tracking, remote logout)
+       ├─ businesses.owner_id (FK, RESTRICT) ── branches, roles, business_memberships
+       ├─ subscriptions ── plans ── plan_features
+       ├─ entitlement_overrides            (grant_full / deny_all, reason + actor)
+       ├─ eligibility_audit_logs           (who got what access, when, why)
+       └─ payment_events                   (verified provider callbacks; no FK by design)
+```
 
 `business_memberships` is the tenant-scoping table: it ties a user to a business with a
 role, and `app/core/deps.py::require_business_access` is what every business-scoped
-endpoint calls before touching data. 8 foreign keys total; verified identical before and
-after the schema revision on both engines.
+endpoint calls before touching data. 8 foreign keys on the original tables, verified
+identical before and after every revision on both engines; 15 total since the
+entitlements revision added 7 of its own.
+
+`payment_events` is the idempotency boundary: unique on `(provider, provider_event_id)`, so
+a redelivered webhook cannot extend a subscription twice.
 
 Money is integer kobo or `NUMERIC(14,2)`; timestamps are stored UTC and presented in
 `Africa/Lagos`; `Business.seller_code` is a unique `TF-XXXXXXXX` public identity.
 
 ## 5. Security model
 
-Argon2 for passwords and PINs; HS256 JWT access/refresh with server-side session rows
-(so sessions can be revoked per device); Nigerian phone normalisation; generic
-"Invalid credentials" on every auth failure; 404 (not 403) for another tenant's ids.
+Argon2 for passwords and PINs; **RS256** JWT access/refresh signed by the auth service
+with a `kid`, verified by peers from a JWKS — no shared secret leaves that service — with
+server-side session rows (so sessions can be revoked per device); Nigerian phone
+normalisation; generic "Invalid credentials" on every auth failure; 404 (not 403) for
+another tenant's ids.
 In-flight: rate limiting per client fingerprint, injection-pattern filtering on query
 strings, security headers, HSTS/CSP in production.
 
 **Known gaps, stated plainly (each verified, not assumed):**
 
-- HS256 means every future service would need the shared signing secret; RS256 + JWKS is
-  Phase B and has not started.
+- Signing is RS256 with rotation/revocation and a published JWKS
+  (`docs/KEY_MANAGEMENT.md`); the pre-cutover HS256 window is still open
+  (`JWT_ALLOW_HS256_LEGACY=true`) so existing sessions survived the migration, and it
+  closes once `REFRESH_TOKEN_EXPIRE_DAYS` has elapsed.
 - Path and query strings are pattern-scanned **after percent-decoding**, and both
   directions are pinned by tests: `<script>`/`<iframe>`/`javascript:`/`onerror=alert(...)`
   and the SQLi set return `400 Suspicious request detected`, while ordinary filters
@@ -118,12 +132,21 @@ strings, security headers, HSTS/CSP in production.
   `SecurityMiddleware`.
 - Tenant isolation is verified at the 404 level for `GET /businesses/{id}`; every *new*
   endpoint in Stage 5 must go through `require_business_access` — there is no global
-  guard that fails closed if someone forgets.
+  guard that fails closed if someone forgets. The same applies to entitlements:
+  `require_full_access` and `require_feature(...)` are per-route, so a route that omits
+  them is ungated by accident rather than by design.
+- Eligibility is computed in exactly one place (`app/core/entitlements.py::evaluate`),
+  from database state only, and the token's `scope` claim is never consulted for a
+  decision — see `docs/ENTITLEMENTS.md`. Stale expectations in the pre-existing auth tests
+  that assumed registration granted full access were corrected, not silently kept green.
 
 ## 6. Deliberately not built yet
 
 No gateway deployable, no per-service Dockerfiles, no `docker-compose.yml`, no event bus
-or outbox table, no offline-sync endpoint, no AI provider adapter. Each has a phase in
+or outbox table, no offline-sync endpoint, no AI provider adapter, and **no live payment
+provider adapter** — `app/core/payments.py` ships the contract plus a loopback development
+provider, and `POST /billing/checkout` returns 503 until a real one is written against that
+provider's documentation and tested in their sandbox. Each has a phase in
 `docs/superpowers/specs/2026-12-15-multicloud-services-design.md` §13 and a row in
 `docs/IMPLEMENTATION_STATUS.md`. Building them now would mean inventing the business
 domain they are supposed to serve.

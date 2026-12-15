@@ -5,6 +5,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.time import utc_now
+from tests.conftest import complete_phone_verification
 from app.modules.auth.models import User
 
 PASSWORD = "StrongPassword123"
@@ -41,13 +42,21 @@ async def _make_phone_less(session_factory: SessionFactory, email: str) -> None:
 
 
 async def _restricted_login(client: AsyncClient, email: str) -> dict:
+    """Sign in as an account that holds no entitlement.
+
+    The restricted scope is now called ``verify_phone_or_subscribe``: an account
+    can be restricted either because no number is verified yet, or because the
+    verified number sits outside the free full-access region. A phone-less account
+    is the first case, so the assertion is on the restriction, not the reason.
+    """
     resp = await client.post(
         "/api/v1/auth/login",
         json={"phone_or_email": email, "password": PASSWORD},
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["access_scope"] == "link_phone_only"
+    assert body["access_scope"] == "verify_phone_or_subscribe"
+    assert body["user"]["access_tier"] == "limited"
     assert body["user"]["phone"] is None
     return body
 
@@ -276,6 +285,9 @@ async def test_business_name_errors_do_not_reveal_existence(
     client: AsyncClient,
 ) -> None:
     reg = await _register(client, phone="08012341111", email="business@example.com")
+    # Registering no longer grants full access, so verify the number before
+    # creating the business this test logs in against.
+    reg = await complete_phone_verification(client, reg["access_token"], "08012341111")
     created = await client.post(
         "/api/v1/businesses",
         headers=_headers(reg["access_token"]),

@@ -31,6 +31,7 @@ from app.modules.auth.schemas import (
     TokenResponse,
     UserOut,
 )
+from app.core.entitlements import evaluate as evaluate_entitlements
 from app.modules.auth.service import (
     authenticate_oauth_user,
     authenticate_user,
@@ -133,6 +134,45 @@ async def request_phone_otp(
     return await request_phone_link_otp(db, current_user, payload)
 
 
+@router.post(
+    "/phone/change/request-otp",
+    response_model=PhoneOtpRequestResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def request_phone_change_otp(
+    payload: PhoneOtpRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PhoneOtpRequestResponse:
+    """Begin replacing a verified number.
+
+    The current number stays active until the new one is proven: a request that is
+    never confirmed changes nothing, so an attacker who can reach this endpoint but
+    not the new SIM gains no entitlement. The attempt is rate limited per account.
+    """
+    return await request_phone_link_otp(db, current_user, payload, allow_change=True)
+
+
+@router.post("/phone/change/confirm-otp", response_model=TokenResponse)
+async def confirm_phone_change_otp(
+    payload: PhoneOtpVerifyRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    session_id: str = Depends(get_current_session_id),
+    db: AsyncSession = Depends(get_db),
+) -> TokenResponse:
+    """Complete the change: re-verify, recalculate entitlements, audit, re-issue."""
+    ip = request.client.host if request.client else None
+    return await verify_phone_link_otp(
+        db,
+        current_user,
+        payload,
+        session_id,
+        ip_address=ip,
+        allow_change=True,
+    )
+
+
 @router.post("/phone/verify-otp", response_model=TokenResponse)
 async def verify_phone_otp(
     payload: PhoneOtpVerifyRequest,
@@ -202,8 +242,13 @@ async def refresh(
 
 
 @router.get("/me", response_model=UserOut)
-async def get_me(current_user: User = Depends(get_current_user)) -> UserOut:
-    return to_user_out(current_user)
+async def get_me(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> UserOut:
+    """Evaluated on the spot, so an expired subscription or a revoked override
+    shows up immediately instead of surviving until the next token refresh."""
+    return to_user_out(current_user, await evaluate_entitlements(db, current_user))
 
 
 @router.get("/sessions", response_model=list[SessionOut])

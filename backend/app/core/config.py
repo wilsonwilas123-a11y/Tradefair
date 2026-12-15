@@ -19,6 +19,25 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
 
+    # --- Entitlements: server-side eligibility -------------------------------
+    # Country calling codes whose VERIFIED numbers get full access. This is a
+    # policy list, not a product opinion: change it in the environment.
+    FULL_ACCESS_PHONE_PREFIXES: str = "+234"
+    # Incident escape hatch. When false every account is treated as full access
+    # so broken entitlement data cannot brick the product.
+    ENTITLEMENTS_ENABLED: bool = True
+
+    # Payment provider wiring. Nothing here is a credential and nothing here
+    # enables a real charge: the dev provider is loopback-only and refuses to
+    # run when APP_ENV=production.
+    # Anti-abuse for verified-number changes: entitlement follows the phone, so a
+    # SIM-swap or a hijacked session that swaps numbers is capped by count per
+    # rolling window and recorded in the eligibility audit trail.
+    PHONE_CHANGE_LIMIT_30_DAYS: int = 3
+
+    PAYMENTS_DEV_PROVIDER: bool = False
+    PAYMENTS_WEBHOOK_SECRET: str = ""
+
     # --- Token signing: HS256 -> RS256 migration -----------------------------
     # RS256 means only auth needs the private key; other services verify with
     # public keys from JWT_KEYSET_DIR or a cached JWKS document.
