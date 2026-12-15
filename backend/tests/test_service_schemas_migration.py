@@ -72,13 +72,14 @@ def test_upgrade_on_sqlite_is_a_noop_but_records_revision(tmp_path, monkeypatch)
                     "select name from sqlite_master where type = 'table'"
                 )
             }
-            version = conn.execute("select version_num from alembic_version").fetchall()
+            version = {row[0] for row in conn.execute("select version_num from alembic_version")}
         finally:
             conn.close()
 
         # The baseline schema came through, and the new revision was recorded...
         assert {"users", "businesses", "branches", "roles", "business_memberships"} <= tables
-        assert version == [("20261215_02",)]
+        # The schemas revision must have run (as a no-op) and head must be recorded.
+        assert version == {"20261215_03"}, f"unexpected alembic head: {version}"
         # ...without SQLite ever seeing a CREATE SCHEMA it cannot parse.
         assert db_file.exists()
     finally:

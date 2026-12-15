@@ -15,9 +15,30 @@ class Settings(BaseSettings):
     API_V1_PREFIX: str = "/api/v1"
 
     SECRET_KEY: str = "dev-only-insecure-secret-key-change-in-production-32bytes"
-    ALGORITHM: str = "HS256"
+    ALGORITHM: str = "HS256"  # legacy name, superseded by JWT_SIGNING_ALGORITHM
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+
+    # --- Token signing: HS256 -> RS256 migration -----------------------------
+    # RS256 means only auth needs the private key; other services verify with
+    # public keys from JWT_KEYSET_DIR or a cached JWKS document.
+    JWT_SIGNING_ALGORITHM: str = "RS256"
+    JWT_ISSUER: str = "tradefair"
+    JWT_AUDIENCE: str = "tradefair-app"
+    # Migration window. Keep true until every pre-cutover refresh token has
+    # expired or rotated, then set false to stop accepting HS256 entirely.
+    JWT_ALLOW_HS256_LEGACY: bool = True
+    # Directory holding private_<kid>.pem / public_<kid>.pem / keyset.json.
+    # Blank uses ./keys/jwt, which is gitignored. Mount a secret here in prod:
+    # the app auto-creates a keyset in development only, never in production.
+    JWT_KEYSET_DIR: str | None = None
+    # For deployments that verify but must never hold a private key.
+    JWT_JWKS_URL: str | None = None
+    JWT_JWKS_FETCH_TIMEOUT_SECONDS: float = 5.0
+    JWT_JWKS_REFRESH_SECONDS: int = 300
+    # How long a rotated-out key stays trusted (>= refresh token lifetime).
+    JWT_ROTATED_KEY_RETENTION_DAYS: int = 30
+    PASSWORD_RESET_TOKEN_TTL_MINUTES: int = 30
 
     DATABASE_URL: str = "sqlite+aiosqlite:///./tradefair_dev.db"
 

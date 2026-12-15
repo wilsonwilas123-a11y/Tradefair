@@ -13,7 +13,11 @@ import inspect
 from httpx import AsyncClient
 import pytest
 
-from app.core.security_middleware import is_health_path, rate_limit_middleware
+from app.core.security_middleware import (
+    SecurityMiddleware,
+    is_health_path,
+    rate_limit_middleware,
+)
 
 
 async def test_health_services_unauthenticated_returns_200(client: AsyncClient) -> None:
@@ -26,11 +30,15 @@ async def test_health_services_unauthenticated_returns_200(client: AsyncClient) 
 
 
 def test_rate_limit_skips_health_prefix() -> None:
-    # The exemption is prefix-based (nested probes covered), not an exact match.
+    # The exemption is prefix-based (nested probes covered), not an exact match,
+    # and both middlewares route through the one shared helper.
     src = inspect.getsource(is_health_path)
     assert 'startswith(HEALTH_PREFIX + "/")' in src
-    assert is_health_path is not None  # imported by rate_limit_middleware
-    assert "is_health_path(request.url.path)" in inspect.getsource(rate_limit_middleware)
+    limiter_src = inspect.getsource(rate_limit_middleware)
+    assert "is_public_infra_path(request.url.path)" in limiter_src
+    assert "path in self.excluded_paths or is_public_infra_path(path)" in inspect.getsource(
+        SecurityMiddleware._is_excluded
+    )
 
 
 @pytest.mark.parametrize(

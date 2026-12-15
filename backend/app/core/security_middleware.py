@@ -77,6 +77,7 @@ rate_limiter = RateLimiter()
 # unauthenticated orchestrator: exempt from rate limiting and from the security
 # path checks. "/health" itself plus any nested "/health/<sub>".
 HEALTH_PREFIX = "/health"
+WELL_KNOWN_PREFIX = "/.well-known"
 
 
 def is_health_path(path: str) -> bool:
@@ -139,6 +140,16 @@ _SUSPICIOUS_RE = re.compile(
     ),
     re.IGNORECASE,
 )
+
+
+def is_public_infra_path(path: str) -> bool:
+    """Paths an orchestrator or a peer service must always reach unauthenticated.
+
+    The health subtree plus the JWKS document (`/.well-known/jwks.json`). Both are
+    polled by infrastructure, so throttling or pattern-scanning them creates
+    outages that look like app bugs.
+    """
+    return is_health_path(path) or path == WELL_KNOWN_PREFIX or path.startswith(WELL_KNOWN_PREFIX + "/")
 
 
 def _scan_text(request: Request) -> str:
@@ -211,7 +222,7 @@ async def rate_limit_middleware(
     # Health probes ("/health", "/health/services", ...) are never throttled.
     # is_health_path() is shared with SecurityMiddleware so the two exemptions
     # cannot drift, and never matches look-alikes such as /healthz.
-    if is_health_path(request.url.path):
+    if is_public_infra_path(request.url.path):
         return await call_next(request)
 
     # Get client identifier
@@ -260,7 +271,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         probes are exempt from both middlewares and look-alikes are exempt from
         neither.
         """
-        return path in self.excluded_paths or is_health_path(path)
+        return path in self.excluded_paths or is_public_infra_path(path)
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         # Skip security checks for excluded paths

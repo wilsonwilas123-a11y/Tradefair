@@ -33,6 +33,14 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
 
+    # Password reset: the token is stored hashed (Argon2), never in the clear,
+    # and is single-use. See docs/KEY_MANAGEMENT.md.
+    password_reset_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    password_reset_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    password_reset_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
     # OAuth provider fields
     google_id: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
     apple_id: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)

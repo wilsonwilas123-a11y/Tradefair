@@ -15,6 +15,8 @@ from app.modules.auth.models import User
 from app.modules.auth.schemas import (
     LoginRequest,
     OAuthLoginRequest,
+    PasswordResetConfirm,
+    PasswordResetConfirmResponse,
     PasswordResetRequest,
     PasswordResetResponse,
     PhoneOtpRequest,
@@ -35,6 +37,7 @@ from app.modules.auth.service import (
     list_user_sessions,
     refresh_user_session,
     register_user,
+    confirm_password_reset,
     request_password_reset,
     request_phone_link_otp,
     revoke_all_sessions,
@@ -154,6 +157,25 @@ async def password_reset_request(
     db: AsyncSession = Depends(get_db),
 ) -> PasswordResetResponse:
     return await request_password_reset(db, payload)
+
+
+@router.post(
+    "/password/reset/confirm",
+    response_model=PasswordResetConfirmResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def password_reset_confirm(
+    payload: PasswordResetConfirm,
+    db: AsyncSession = Depends(get_db),
+) -> PasswordResetConfirmResponse:
+    """Redeem a reset token with a new password.
+
+    Single-use: success clears the stored token and revokes every session, so an
+    attacker holding the old password (or a stolen token they replay) loses
+    access. Failures are intentionally generic and rate-limited by the shared
+    attempt counter rather than by anything the client controls.
+    """
+    return await confirm_password_reset(db, payload)
 
 
 @router.post("/oauth/login", response_model=TokenResponse)

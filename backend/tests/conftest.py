@@ -1,4 +1,5 @@
 from collections.abc import AsyncGenerator, Generator
+import os
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -10,6 +11,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from app.core.config import get_settings
+from app.core.keys import reset_keyset_cache
 from app.core.rate_limit import login_attempt_limiter, otp_request_limiter
 from app.core.security_middleware import ip_blocker, rate_limiter
 from app.db.base import Base
@@ -26,6 +28,23 @@ async def reset_rate_limiters() -> None:
     rate_limiter.reset()
     await login_attempt_limiter.reset_all()
     await otp_request_limiter.reset_all()
+
+
+@pytest.fixture(autouse=True, scope="session")
+def shared_test_keyset(tmp_path_factory) -> Generator[str, None, None]:
+    """One throwaway RS256 keyset for the whole run, outside the repository.
+
+    Without this the suite would auto-generate ./keys/jwt inside the working
+    tree. Tests that need their own keyset override JWT_KEYSET_DIR.
+    """
+    directory = tmp_path_factory.mktemp("jwt-keys")
+    os.environ["JWT_KEYSET_DIR"] = str(directory)
+    get_settings.cache_clear()
+    reset_keyset_cache()
+    yield str(directory)
+    os.environ.pop("JWT_KEYSET_DIR", None)
+    reset_keyset_cache()
+    get_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)

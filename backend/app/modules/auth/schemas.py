@@ -217,3 +217,30 @@ class PasswordResetRequest(BaseModel):
 
 class PasswordResetResponse(BaseModel):
     message: str
+    expires_in_minutes: int | None = None
+    # Development/test only: never populated when APP_ENV is production, because
+    # the reset token is a bearer credential.
+    reset_token: str | None = None
+
+
+class PasswordResetConfirm(BaseModel):
+    identifier: str = Field(..., min_length=3, max_length=255)
+    identifier_type: Literal["phone", "email"]
+    token: str = Field(..., min_length=16, max_length=2048)
+    new_password: str = Field(..., min_length=8, max_length=128)
+    country_code: str = Field(default="NG", pattern=r"^[A-Za-z]{2}$")
+
+    @model_validator(mode="after")
+    def normalize(self):
+        self.identifier_type = self.identifier_type.lower()
+        self.country_code = self.country_code.upper()
+        if self.identifier_type == "phone":
+            self.identifier = normalize_phone(self.identifier, self.country_code)
+        else:
+            self.identifier = self.identifier.strip().lower()
+        return self
+
+
+class PasswordResetConfirmResponse(BaseModel):
+    message: str
+    sessions_revoked: int

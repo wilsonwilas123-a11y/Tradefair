@@ -1,0 +1,288 @@
+"""RS256 key management, the HS256 migration window, and verification hardening.
+
+These tests exist because the interesting failure modes of moving from a shared
+HMAC secret to asymmetric signing are all silent:
+
+* the JWKS endpoint leaking private material,
+* algorithm confusion (attacker uses the *published* RSA public key as the HMAC
+  secret and mints an accepted token),
+* a rotation logging out every active session,
+* production minting a throwaway keyset at boot that vanishes on restart.
+"""
+
+from datetime import timedelta
+import json
+from pathlib import Path
+
+import jwt
+import pytest
+
+from app.core.config import get_settings
+from app.core.keys import KeySetError, get_keyset, reset_keyset_cache
+from app.core.security import (
+    create_access_token,
+    create_password_reset_token,
+    create_refresh_token,
+    decode_token,
+)
+from app.core.time import utc_now
+
+
+@pytest.fixture(autouse=True)
+def isolated_keyset(tmp_path, monkeypatch) -> Path:
+    """Give every test its own keyset directory."""
+    directory = tmp_path / "jwt"
+    monkeypatch.setenv("JWT_KEYSET_DIR", str(directory))
+    monkeypatch.setenv("JWT_ALLOW_HS256_LEGACY", "true")
+    get_settings.cache_clear()
+    reset_keyset_cache()
+    yield directory
+    reset_keyset_cache()
+    get_settings.cache_clear()
+
+
+def _header(token: str) -> dict:
+    return jwt.get_unverified_header(token)
+
+
+def test_access_tokens_are_rs256_and_carry_a_kid() -> None:
+    token = create_access_token(subject="user-1", session_id="sess-1")
+    header = _header(token)
+    assert header["alg"] == "RS256"
+    assert header["kid"] == get_keyset().active.kid
+    claims = decode_token(token)
+    assert claims["sub"] == "user-1"
+    assert claims["sid"] == "sess-1"
+    assert claims["type"] == "access"
+    assert claims["iss"] == get_settings().JWT_ISSUER
+    assert claims["aud"] == get_settings().JWT_AUDIENCE
+
+
+def test_keyset_persists_to_disk_and_is_reused() -> None:
+    first = get_keyset().active.kid
+    reset_keyset_cache()
+    assert get_keyset().active.kid == first, "keyset was regenerated instead of loaded"
+
+
+def test_development_auto_generates_a_keyset(isolated_keyset: Path) -> None:
+    get_keyset().active  # first use is what triggers generation
+    assert (isolated_keyset / "keyset.json").exists()
+    assert list(isolated_keyset.glob("private_*.pem"))
+    assert list(isolated_keyset.glob("public_*.pem"))
+
+
+def test_private_key_files_are_owner_readable_only(isolated_keyset: Path) -> None:
+    for path in isolated_keyset.glob("private_*.pem"):
+        mode = path.stat().st_mode & 0o777
+        assert mode == 0o600, f"{path.name} is mode {oct(mode)}, expected 0o600"
+
+
+# ---------------------------------------------------------------- JWKS -----
+
+async def test_jwks_endpoint_publishes_the_active_kid_without_private_material(
+    client, isolated_keyset
+) -> None:
+    token = create_access_token(subject="user-2", session_id="sess-2")
+    res = await client.get("/.well-known/jwks.json")
+    assert res.status_code == 200
+    doc = res.json()
+    kids = {key["kid"] for key in doc["keys"]}
+    assert _header(token)["kid"] in kids
+    for key in doc["keys"]:
+        assert key["kty"] == "RSA" and key["alg"] == "RS256"
+        assert {"n", "e", "kid"} <= set(key)
+        # The parameters that would constitute a private key.
+        assert not ({"d", "p", "q", "dp", "dq", "qi", "priv_exponent"} & set(key))
+    assert "private" not in json.dumps(doc).lower().replace("p5c_hint", "")
+
+
+# --------------------------------------------------- algorithm confusion ---
+
+def test_public_key_used_as_hmac_secret_is_rejected() -> None:
+    """The classic RS256->HS256 confusion attack must not authenticate.
+
+    The attacker reads /.well-known/jwks.json (or the public PEM), takes the key,
+    and signs an HS256 token with it as the HMAC secret. Verification is split
+    into one call per algorithm, so this token is checked against SECRET_KEY
+    only — and fails.
+    """
+    import base64
+    import hmac
+    import hashlib
+
+    # PyJWT refuses to *create* such a token, so the HMAC is assembled by hand —
+    # an attacker is not going to use the library's guard rails.
+    def b64(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    header = b64(json.dumps({"alg": "HS256", "typ": "JWT", "kid": get_keyset().active.kid}).encode())
+    body = b64(
+        json.dumps(
+            {
+                "sub": "attacker",
+                "sid": "x",
+                "type": "access",
+                "iat": int(utc_now().timestamp()),
+                "exp": int((utc_now() + timedelta(hours=1)).timestamp()),
+                "iss": get_settings().JWT_ISSUER,
+                "aud": get_settings().JWT_AUDIENCE,
+            }
+        ).encode()
+    )
+    signing_input = f"{header}.{body}".encode()
+    signature = b64(
+        hmac.new(get_keyset().active.public_pem.encode(), signing_input, hashlib.sha256).digest()
+    )
+    evil = f"{signing_input.decode()}.{signature}"
+
+    assert _header(evil)["alg"] == "HS256"  # the attack really is the HMAC path
+    with pytest.raises(jwt.PyJWTError):
+        decode_token(evil)
+
+
+def test_unknown_or_untrusted_kid_is_rejected() -> None:
+    # Sign with a key that is not part of the keyset at all.
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    stray = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    private_pem = stray.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    ).decode()
+    token = jwt.encode(
+        {"sub": "u", "sid": "s", "type": "access", "iat": int(utc_now().timestamp()),
+         "exp": int((utc_now() + timedelta(minutes=5)).timestamp()),
+         "iss": get_settings().JWT_ISSUER, "aud": get_settings().JWT_AUDIENCE},
+        private_pem,
+        algorithm="RS256",
+        headers={"kid": "not-a-real-kid"},
+    )
+    with pytest.raises(jwt.InvalidKeyError):
+        decode_token(token)
+
+
+def test_alg_none_token_is_rejected() -> None:
+    import base64
+
+    def b64(obj: dict) -> str:
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+
+    none_token = f'{b64({"alg": "none", "typ": "JWT"})}.{b64({"sub":"u","type":"access"})}.'
+    with pytest.raises(jwt.PyJWTError):
+        decode_token(none_token)
+
+
+# ------------------------------------------------- HS256 migration window ---
+
+def _legacy_hs256_token(**claims) -> str:
+    payload = {
+        "sub": "legacy-user",
+        "sid": "legacy-session",
+        "type": "access",
+        "iat": int(utc_now().timestamp()),
+        "exp": int((utc_now() + timedelta(minutes=10)).timestamp()),
+    }
+    payload.update(claims)
+    return jwt.encode(payload, get_settings().SECRET_KEY, algorithm="HS256")
+
+
+def test_pre_migration_hs256_tokens_still_work(monkeypatch) -> None:
+    monkeypatch.setenv("JWT_ALLOW_HS256_LEGACY", "true")
+    get_settings.cache_clear()
+    reset_keyset_cache()
+    token = _legacy_hs256_token()
+    assert decode_token(token)["sub"] == "legacy-user"
+
+
+def test_sessions_survive_a_rotation_then_the_window_closes(monkeypatch) -> None:
+    """Rotation must not log anyone out; closing the window must stop HS256."""
+    monkeypatch.setenv("JWT_ALLOW_HS256_LEGACY", "true")
+    get_settings.cache_clear()
+    old_token = _legacy_hs256_token()
+    get_keyset().rotate()  # new active key, old keys still trusted
+    assert decode_token(old_token)["sub"] == "legacy-user"
+    fresh = create_access_token(subject="post-rotation", session_id="s")
+    assert decode_token(fresh)["sub"] == "post-rotation"
+
+    monkeypatch.setenv("JWT_ALLOW_HS256_LEGACY", "false")
+    get_settings.cache_clear()
+    with pytest.raises(jwt.InvalidAlgorithmError):
+        decode_token(old_token)
+    assert decode_token(fresh)["sub"] == "post-rotation"
+
+
+def test_revoking_a_key_kills_tokens_signed_with_it() -> None:
+    token = create_access_token(subject="victim-of-key-leak", session_id="s")
+    kid = _header(token)["kid"]
+    assert get_keyset().revoke(kid) is True
+    with pytest.raises(jwt.InvalidKeyError):
+        decode_token(token)
+
+
+def test_rotate_creates_new_active_key_and_keeps_old_verifiable() -> None:
+    old_kid = get_keyset().active.kid
+    token = create_access_token(subject="u", session_id="s")
+    new_kid = get_keyset().rotate().kid
+    assert new_kid != old_kid
+    assert _header(create_access_token(subject="u2", session_id="s"))["kid"] == new_kid
+    assert decode_token(token)["sub"] == "u"  # rotated-out key still trusted
+    assert {k["kid"] for k in get_keyset().jwks()["keys"]} == {old_kid, new_kid}
+
+
+# ------------------------------------------------------------ expiry ------
+
+def test_expired_token_is_rejected(monkeypatch) -> None:
+    monkeypatch.setenv("ACCESS_TOKEN_EXPIRE_MINUTES", "-1")
+    get_settings.cache_clear()
+    with pytest.raises(jwt.ExpiredSignatureError):
+        decode_token(create_access_token(subject="u", session_id="s"))
+
+
+def test_refresh_token_carries_a_distinct_type_claim() -> None:
+    assert decode_token(create_refresh_token(subject="u", session_id="s", jti="jti-1"))["type"] == "refresh"
+
+
+async def test_refresh_token_rejected_by_api(client) -> None:
+    from httpx import AsyncClient  # noqa: F401  (typing only)
+
+    token = create_refresh_token(subject="u", session_id="s", jti="jti-2")
+    res = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert res.status_code == 401
+
+
+async def test_password_reset_token_cannot_be_used_for_api_access(client) -> None:
+    token = create_password_reset_token(subject="someone")
+    res = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+    assert res.status_code == 401
+
+
+# ------------------------------------------------- production behaviour ----
+
+def test_production_does_not_mint_a_keyset(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SECRET_KEY", "x" * 48)
+    monkeypatch.setenv("JWT_KEYSET_DIR", str(tmp_path / "empty-keyset"))
+    get_settings.cache_clear()
+    reset_keyset_cache()
+    try:
+        with pytest.raises(KeySetError) as exc_info:
+            get_keyset().load()
+        assert "rotate" in str(exc_info.value)
+    finally:
+        reset_keyset_cache()
+        get_settings.cache_clear()
+
+
+def test_tampered_rs256_payload_is_rejected() -> None:
+    token = create_access_token(subject="honest", session_id="s")
+    header, payload, signature = token.split(".")
+    import base64
+
+    def b64d(part: str) -> bytes:
+        return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+
+    claims = json.loads(b64d(payload))
+    claims["sub"] = "someone-else"
+    forged = ".".join([header, base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("="), signature])
+    with pytest.raises(jwt.PyJWTError):
+        decode_token(forged)

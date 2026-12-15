@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import logging
 import secrets
 import uuid
 from typing import Any
@@ -14,18 +15,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.rate_limit import otp_request_limiter
 from app.core.security import (
+    PASSWORD_RESET,
     create_access_token,
+    create_password_reset_token,
     create_refresh_token,
     decode_token,
     hash_secret,
     verify_secret,
 )
+from app.core.security_middleware import validate_password_strength
 from app.core.sms import SmsDeliveryError, send_sms
 from app.core.time import utc_now
 from app.modules.auth.identifiers import resolve_identifier_type
 from app.modules.auth.models import User, UserSession
 from app.modules.auth.schemas import (
     LoginRequest,
+    PasswordResetConfirm,
+    PasswordResetConfirmResponse,
     OAuthLoginRequest,
     PasswordResetRequest,
     PasswordResetResponse,
@@ -41,6 +47,11 @@ from app.modules.businesses.models import Business
 
 # A fixed hash used to equalize timing when an identifier does not exist.
 _DUMMY_PASSWORD_HASH = hash_secret("tradefair-timing-equalizer-not-a-real-password")
+
+logger = logging.getLogger("tradefair.auth")
+
+_RESET_GENERIC_MESSAGE = "If an account with this identifier exists, a reset link has been sent."
+_RESET_MAX_ATTEMPTS = 5  # guesses allowed against a issued token before it is burned
 
 
 def to_user_out(user: User) -> UserOut:
@@ -421,45 +432,159 @@ async def verify_phone_link_otp(
     return await _issue_session_tokens(db, user, None, ip_address)
 
 
+async def _find_user_by_identifier(
+    db: AsyncSession,
+    identifier: str,
+    identifier_type: str,
+) -> User | None:
+    if identifier_type == "email":
+        return await db.scalar(select(User).where(User.email == identifier))
+    if identifier_type == "phone":
+        return await db.scalar(select(User).where(User.phone == identifier))
+    return None
+
+
 async def request_password_reset(
     db: AsyncSession,
     payload: PasswordResetRequest,
 ) -> PasswordResetResponse:
-    """Handle a password reset request by phone or email.
+    """Issue a single-use reset token for an existing account.
 
-    Timing-safe: always returns success even if the identifier does not exist,
-    to avoid account enumeration.
+    Enumeration-safe and timing-equalized: an unknown identifier runs a dummy
+    Argon2 verify and returns the same message, so response content and latency
+    do not reveal whether the account exists.
+
+    The token itself is a signed JWT (RS256, see app/core/keys.py) and is stored
+    only as an Argon2 hash with an expiry — a database leak must not hand out
+    live reset links. Delivery is SMS for phone identifiers; there is no email
+    provider in this build, so an email request is recorded and reported to the
+    operator rather than pretending to send. The token is returned in the
+    response only when APP_ENV is not production.
     """
     settings = get_settings()
+    user = await _find_user_by_identifier(db, payload.identifier, payload.identifier_type)
 
-    user: User | None = None
-
-    if payload.identifier_type == "email":
-        user = await db.scalar(select(User).where(User.email == payload.identifier))
-    elif payload.identifier_type == "phone":
-        user = await db.scalar(select(User).where(User.phone == payload.identifier))
-
-    # Time-equalize: run a dummy hash even when the user doesn't exist.
     if user is None:
         verify_secret("tradefair-timing-equalizer", _DUMMY_PASSWORD_HASH)
-        return PasswordResetResponse(
-            message="If an account with this identifier exists, a reset link has been sent.",
+        return PasswordResetResponse(message=_RESET_GENERIC_MESSAGE)
+
+    if not user.is_active:
+        verify_secret("tradefair-timing-equalizer", _DUMMY_PASSWORD_HASH)
+        return PasswordResetResponse(message=_RESET_GENERIC_MESSAGE)
+
+    ttl = settings.PASSWORD_RESET_TOKEN_TTL_MINUTES
+    reset_token = create_password_reset_token(subject=user.id, ttl_minutes=ttl)
+
+    user.password_reset_hash = hash_secret(reset_token)
+    user.password_reset_expires_at = utc_now() + timedelta(minutes=ttl)
+    user.password_reset_attempts = 0
+    await db.commit()
+
+    if payload.identifier_type == "phone" and user.phone:
+        try:
+            await send_sms(
+                user.phone,
+                f"TradeFair password reset code: {reset_token}. "
+                f"Valid for {ttl} minutes. Never share this code.",
+            )
+        except SmsDeliveryError as exc:
+            # The token exists and is stored; the operator must know delivery failed.
+            logger.warning("reset SMS failed for user %s: %s", user.id, exc)
+    else:
+        logger.warning(
+            "password reset requested for user %s (%s) but no email provider is configured; "
+            "the token is stored and will expire unused",
+            user.id,
+            payload.identifier_type,
         )
 
-    # Generate a reset token (JWT) and send it.
-    jti = str(uuid.uuid4())
-    now = utc_now()
-    reset_token = jwt.encode(
-        {"sub": str(user.id), "type": "password_reset", "jti": jti, "iat": now},
-        settings.JWT_SECRET_KEY,
-        algorithm=settings.JWT_ALGORITHM,
+    return PasswordResetResponse(
+        message=_RESET_GENERIC_MESSAGE,
+        expires_in_minutes=ttl,
+        reset_token=None if settings.APP_ENV == "production" else reset_token,
     )
 
-    # Store reset token temporarily on the session/verification flow.
-    # For this Phase 1, we persist it via SecureStore-equivalent: return
-    # the token so the mobile app can submit it to /auth/password/reset/confirm.
-    return PasswordResetResponse(
-        message=f"If an account exists for this {payload.identifier_type}, a reset link has been sent.",
+
+async def confirm_password_reset(
+    db: AsyncSession,
+    payload: PasswordResetConfirm,
+) -> PasswordResetConfirmResponse:
+    """Redeem a reset token: verify it, set the new password, kill all sessions.
+
+    Every failure returns the same generic message and consumes the same work
+    (a dummy hash when no token is stored), so this endpoint cannot be used to
+    probe which part of the check failed. A successful reset revokes every
+    session for the account — an attacker's live token dies with the old
+    password.
+    """
+    invalid = HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="This reset link is not valid or has expired.",
+    )
+
+    user = await _find_user_by_identifier(db, payload.identifier, payload.identifier_type)
+
+    # _as_utc because SQLite hands back naive datetimes for timezone-aware
+    # columns; comparing them against utc_now() raises TypeError (the OTP flow
+    # already relies on this helper for the same reason).
+    stored_expiry = _as_utc(user.password_reset_expires_at) if user else None
+
+    if (
+        user is None
+        or user.password_reset_hash is None
+        or stored_expiry is None
+        or stored_expiry <= utc_now()
+        or user.password_reset_attempts >= _RESET_MAX_ATTEMPTS
+    ):
+        # Burn comparable CPU whether or not an account/token exists.
+        verify_secret(payload.token, _DUMMY_PASSWORD_HASH)
+        raise invalid
+
+    async def _count_failure() -> None:
+        """Every rejected attempt counts, whatever stage rejected it.
+
+        Signature failures included: the point is a bounded number of tries
+        against a live token, not which check happened to catch the guess.
+        """
+        user.password_reset_attempts += 1
+        if user.password_reset_attempts >= _RESET_MAX_ATTEMPTS:
+            user.password_reset_hash = None
+            user.password_reset_expires_at = None
+            user.password_reset_attempts = 0
+        await db.commit()
+
+    try:
+        claims = decode_token(payload.token)
+    except Exception:
+        verify_secret(payload.token, user.password_reset_hash)
+        await _count_failure()
+        raise invalid
+
+    if claims.get("type") != PASSWORD_RESET or claims.get("sub") != user.id:
+        verify_secret(payload.token, user.password_reset_hash)
+        await _count_failure()
+        raise invalid
+
+    if not verify_secret(payload.token, user.password_reset_hash):
+        await _count_failure()
+        raise invalid
+
+    is_valid, errors = validate_password_strength(payload.new_password)
+    if not is_valid:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="; ".join(errors),
+        )
+
+    user.password_hash = hash_secret(payload.new_password)
+    user.password_reset_hash = None
+    user.password_reset_expires_at = None
+    user.password_reset_attempts = 0
+    revoked = await revoke_all_sessions(db, user.id)  # commits
+    logger.info("password reset completed for user %s (%d sessions revoked)", user.id, revoked)
+    return PasswordResetConfirmResponse(
+        message="Password updated. Please sign in again.",
+        sessions_revoked=revoked,
     )
 
 

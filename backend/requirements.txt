@@ -13,6 +13,8 @@ aiosqlite==0.20.0
 # Postgres driver. Dev/tests use SQLite (aiosqlite above); .env.prod.example
 # points DATABASE_URL at postgresql+psycopg://, so this is what that URL needs.
 psycopg[binary]>=3.2,<4
+# RS256 JWT signing/verification (PyJWT needs a crypto backend for asymmetric algs).
+cryptography>=44,<46
 httpx==0.28.1
 pytest==8.3.4
 pytest-asyncio==0.25.0
