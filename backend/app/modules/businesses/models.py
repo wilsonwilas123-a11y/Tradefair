@@ -36,7 +36,11 @@ ALL_PERMISSIONS: tuple[str, ...] = (
     # Added with the trade module: expenses have no other write key, and the brief
     # requires that financial access is not the default for every employee role.
     "expenses:manage",
+    # Employee and role management (stage 5b). Read and write are split so an owner can
+    # give a manager a staff list without handing them the ability to hire, fire or re-role.
+    "employees:read",
     "employees:manage",
+    "roles:manage",
     "reports:read",
     "business:manage",
 )

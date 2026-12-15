@@ -460,7 +460,6 @@ async def test_cashier_can_sell_but_cannot_see_the_books(
         session_factory,
         business_id=business_id,
         user_id=cashier["user"]["id"],
-        permissions=["sales:create", "sales:read", "inventory:read"],
         role_name="Cashier",
     )
     cashier_headers = headers(cashier["access_token"])

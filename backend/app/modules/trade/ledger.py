@@ -219,6 +219,7 @@ def _expense_out(expense: Expense) -> dict[str, Any]:
         "supplier_id": expense.supplier_id,
         "status": expense.status,
         "void_reason": expense.void_reason,
+        "created_by": expense.created_by,
         "created_at": expense.created_at,
     }
 
@@ -580,6 +581,7 @@ def _bill_out(bill: SupplierBill) -> dict[str, Any]:
         "due_date": bill.due_date,
         "received_into_stock": bill.received_into_stock,
         "void_reason": bill.void_reason,
+        "created_by": bill.created_by,
         "created_at": bill.created_at,
         "payments": [
             {

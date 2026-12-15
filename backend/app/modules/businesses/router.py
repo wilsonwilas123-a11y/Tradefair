@@ -1,3 +1,5 @@
+from typing import Any
+
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +17,25 @@ from app.modules.businesses.schemas import (
     BusinessCreate,
     BusinessOut,
     BusinessUpdate,
+    EmployeeCreate,
+    EmployeeDeactivateRequest,
+    EmployeeOut,
+    EmployeeUpdate,
     OnboardingStatusOut,
+    RoleCreate,
+    RoleOut,
+    RoleUpdate,
+)
+from app.modules.businesses.staff import (
+    add_employee,
+    create_role,
+    delete_role,
+    get_employee,
+    list_employees,
+    list_roles,
+    set_employee_active,
+    update_employee,
+    update_role,
 )
 from app.modules.businesses.service import (
     compute_onboarding_status,
@@ -112,3 +132,137 @@ async def mobile_business_setup(
     """
     business = await create_business(db, current_user, payload)
     return BusinessOut.model_validate(business)
+
+
+# ------------------------------------------------------------------ staff ----
+#
+# Reads require `employees:read`, writes `employees:manage`, role edits `roles:manage`. The
+# owner bypasses the permission check in `require_business_access`, so this is the shape an
+# owner has without being granted anything; everyone else sees these as ordinary permissions
+# they can be given or withheld. See app/modules/businesses/staff.py for the rules these
+# routes enforce.
+
+
+@router.get("/{business_id}/employees", response_model=list[EmployeeOut])
+async def list_business_employees(
+    ctx: BusinessContext = Depends(require_business_access("employees:read")),
+    db: AsyncSession = Depends(get_db),
+    include_inactive: bool = True,
+) -> list[EmployeeOut]:
+    rows = await list_employees(db, ctx.business.id, include_inactive=include_inactive)
+    return [EmployeeOut.model_validate(r) for r in rows]
+
+
+@router.post(
+    "/{business_id}/employees",
+    response_model=EmployeeOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_business_employee(
+    payload: EmployeeCreate,
+    current_user: User = Depends(get_current_user),
+    ctx: BusinessContext = Depends(require_business_access("employees:manage")),
+    db: AsyncSession = Depends(get_db),
+) -> EmployeeOut:
+    row = await add_employee(db, ctx, current_user, payload.model_dump(exclude_unset=True))
+    return EmployeeOut.model_validate(row)
+
+
+@router.get("/{business_id}/employees/{membership_id}", response_model=EmployeeOut)
+async def get_business_employee(
+    membership_id: str,
+    ctx: BusinessContext = Depends(require_business_access("employees:read")),
+    db: AsyncSession = Depends(get_db),
+) -> EmployeeOut:
+    return EmployeeOut.model_validate(await get_employee(db, ctx.business.id, membership_id))
+
+
+@router.patch("/{business_id}/employees/{membership_id}", response_model=EmployeeOut)
+async def update_business_employee(
+    membership_id: str,
+    payload: EmployeeUpdate,
+    current_user: User = Depends(get_current_user),
+    ctx: BusinessContext = Depends(require_business_access("employees:manage")),
+    db: AsyncSession = Depends(get_db),
+) -> EmployeeOut:
+    row = await update_employee(
+        db, ctx, membership_id, current_user, payload.model_dump(exclude_unset=True)
+    )
+    return EmployeeOut.model_validate(row)
+
+
+@router.post("/{business_id}/employees/{membership_id}/deactivate", response_model=EmployeeOut)
+async def deactivate_business_employee(
+    membership_id: str,
+    payload: EmployeeDeactivateRequest | None = None,
+    current_user: User = Depends(get_current_user),
+    ctx: BusinessContext = Depends(require_business_access("employees:manage")),
+    db: AsyncSession = Depends(get_db),
+) -> EmployeeOut:
+    row = await set_employee_active(
+        db,
+        ctx,
+        membership_id,
+        current_user,
+        active=False,
+        reason=payload.reason if payload else None,
+    )
+    return EmployeeOut.model_validate(row)
+
+
+@router.post("/{business_id}/employees/{membership_id}/restore", response_model=EmployeeOut)
+async def restore_business_employee(
+    membership_id: str,
+    current_user: User = Depends(get_current_user),
+    ctx: BusinessContext = Depends(require_business_access("employees:manage")),
+    db: AsyncSession = Depends(get_db),
+) -> EmployeeOut:
+    row = await set_employee_active(
+        db, ctx, membership_id, current_user, active=True, reason=None
+    )
+    return EmployeeOut.model_validate(row)
+
+
+@router.get("/{business_id}/roles", response_model=list[RoleOut])
+async def list_business_roles(
+    ctx: BusinessContext = Depends(require_business_access("employees:read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[RoleOut]:
+    return [RoleOut.model_validate(r) for r in await list_roles(db, ctx.business.id)]
+
+
+@router.post(
+    "/{business_id}/roles", response_model=RoleOut, status_code=status.HTTP_201_CREATED
+)
+async def create_business_role(
+    payload: RoleCreate,
+    current_user: User = Depends(get_current_user),
+    ctx: BusinessContext = Depends(require_business_access("roles:manage")),
+    db: AsyncSession = Depends(get_db),
+) -> RoleOut:
+    row = await create_role(db, ctx, current_user, payload.model_dump(exclude_unset=True))
+    return RoleOut.model_validate(row)
+
+
+@router.patch("/{business_id}/roles/{role_id}", response_model=RoleOut)
+async def update_business_role(
+    role_id: str,
+    payload: RoleUpdate,
+    current_user: User = Depends(get_current_user),
+    ctx: BusinessContext = Depends(require_business_access("roles:manage")),
+    db: AsyncSession = Depends(get_db),
+) -> RoleOut:
+    row = await update_role(
+        db, ctx, role_id, current_user, payload.model_dump(exclude_unset=True)
+    )
+    return RoleOut.model_validate(row)
+
+
+@router.delete("/{business_id}/roles/{role_id}")
+async def delete_business_role(
+    role_id: str,
+    current_user: User = Depends(get_current_user),
+    ctx: BusinessContext = Depends(require_business_access("roles:manage")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await delete_role(db, ctx, role_id, current_user)

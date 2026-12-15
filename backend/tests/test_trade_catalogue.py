@@ -273,12 +273,15 @@ async def test_stock_read_requires_permission(
     clerk = await register_verified(
         client, phone="08031238888", email="clerk@example.com", full_name="Tunde Clerk"
     )
+    # A custom role, not the built-in Cashier: the point of the test is that
+    # `inventory:read` is missing, and editing Cashier's permissions to make it missing
+    # would be testing a role this test created rather than the one the product ships.
     await add_member(
         session_factory,
         business_id=business_id,
         user_id=clerk["user"]["id"],
         permissions=["sales:create"],
-        role_name="Cashier",
+        role_name="Sales only",
     )
     denied = await client.get(
         f"/api/v1/businesses/{business_id}/products", headers=headers(clerk["access_token"])

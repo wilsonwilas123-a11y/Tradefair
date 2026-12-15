@@ -181,6 +181,7 @@ class MovementOut(BaseModel):
     reference_type: str | None = None
     reference_id: str | None = None
     note: str | None = None
+    actor_id: str | None = None
     occurred_at: datetime
 
 
@@ -328,6 +329,9 @@ class SaleOut(BaseModel):
     created_at: datetime
     voided_at: datetime | None = None
     void_reason: str | None = None
+    # Who recorded it. `created_by` is a column on the row, so this costs no join; the id is
+    # resolved against GET /employees rather than denormalising a name that could go stale.
+    created_by: str | None = None
     items: list[SaleItemOut] = Field(default_factory=list)
     payments: list[SalePaymentOut] = Field(default_factory=list)
 
@@ -345,6 +349,7 @@ class ExpenseOut(BaseModel):
     supplier_id: str | None = None
     status: str
     void_reason: str | None = None
+    created_by: str | None = None
     created_at: datetime
 
 
@@ -371,6 +376,7 @@ class BillOut(BaseModel):
     due_date: datetime | None = None
     received_into_stock: bool
     void_reason: str | None = None
+    created_by: str | None = None
     created_at: datetime
     payments: list[BillPaymentOut] = Field(default_factory=list)
 

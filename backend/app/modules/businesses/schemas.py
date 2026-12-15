@@ -112,3 +112,79 @@ class OnboardingStatusOut(BaseModel):
     completed_steps: list[str]
     remaining_steps: list[str]
     completion_percentage: int
+
+
+# ------------------------------------------------------- employees / roles ----
+#
+# The write models are deliberately small. There is no `is_owner` and no `permissions` on an
+# employee payload: ownership is a column only `create_business()` sets, and an employee's
+# permissions always come from the role they hold, so the API cannot express "a person with
+# these bespoke rights". If either were accepted here, the staff list would stop being a
+# truthful answer to "what can this person do?".
+
+
+class EmployeeOut(BaseModel):
+    membership_id: str
+    user_id: str
+    full_name: str | None
+    phone: str | None
+    email: str | None
+    role_id: str
+    role_name: str | None
+    role_is_system: bool
+    permissions: list[str]
+    branch_id: str | None
+    branch_name: str | None
+    is_owner: bool
+    is_active: bool
+    # Employment and account status are separate facts: a resigned cashier and a cashier
+    # whose login we suspended are different rows in the audit trail.
+    account_active: bool
+    phone_verified: bool
+    joined_at: datetime
+
+
+class EmployeeCreate(BaseModel):
+    """Add an existing account to the business.
+
+    Phone is matched after normalisation, so the owner can paste "0803 123 4567" and reach
+    the account that registered as "+238031234567".
+    """
+
+    role_id: str
+    phone: str | None = Field(default=None, min_length=7, max_length=20)
+    email: str | None = Field(default=None, max_length=255)
+    branch_id: str | None = None
+
+
+class EmployeeUpdate(BaseModel):
+    role_id: str | None = None
+    branch_id: str | None = None
+    is_active: bool | None = None
+
+
+class EmployeeDeactivateRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class RoleOut(BaseModel):
+    id: str
+    name: str
+    permissions: list[str]
+    is_system: bool
+    employee_count: int
+    ever_held_by: int
+    # Mirrors `is_system` from the client's point of view: the app uses this to grey out the
+    # edit control rather than letting the owner hit a 409 after filling in the form.
+    editable: bool
+    created_at: datetime
+
+
+class RoleCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+    permissions: list[str] = Field(default_factory=list, max_length=64)
+
+
+class RoleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=60)
+    permissions: list[str] | None = Field(default=None, max_length=64)

@@ -614,6 +614,7 @@ def _sale_out(sale: Sale) -> dict[str, Any]:
         "created_at": sale.created_at,
         "voided_at": sale.voided_at,
         "void_reason": sale.void_reason,
+        "created_by": sale.created_by,
         "items": [
             {
                 "id": item.id,
