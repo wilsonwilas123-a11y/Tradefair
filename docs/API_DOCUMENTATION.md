@@ -36,9 +36,13 @@ a stock movement. Corrections are `POST …/payments/{payment_id}/refund`, `POST
 unique per business. A retry after a dropped connection answers 409 with the id of the record
 that already exists, so the mobile app can never create a second copy of an invoice.
 
-**Time.** `occurred_at`, `paid_at`, `bill_date` accept an offset and are stored in UTC;
-back-dating is allowed, forward-dating is refused with 422. Day boundaries in every report
-are computed in the business's timezone (`Africa/Lagos`), never in UTC.
+**Time.** `occurred_at`, `paid_at`, `bill_date` accept an offset and are stored in UTC; a
+value with no offset is read as Lagos time rather than as the server's clock. Back-dating is
+allowed — a delivery recorded on Friday morning happened Thursday evening — forward-dating is
+refused with 422. Day boundaries in every report (`/dashboard`, and the `date_from`/`date_to`
+filters on `/sales`, `/expenses`) are computed in the business's timezone (`Africa/Lagos`),
+never in UTC, and a reversed range (`date_from` after `date_to`) is a 422 rather than an empty
+window: a report that silently returns zeros looks like a bad month.
 
 **Errors.** Validation failures are 422 with a Pydantic detail list. Business-rule refusals
 are 409 or 422 with a plain-language `detail` string, and a refusal never leaves a partial
