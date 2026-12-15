@@ -1,0 +1,120 @@
+# TradeFair — Implementation Status
+
+**As of:** 2026-12-15 · **Branch:** `main` · **HEAD:** `71ada8f`
+**Stage reached:** Stage 4 of the execution sequence (five-service preparation).
+Supersedes `TRADEFAIR_PROGRESS.md` (2026-12-09) and the "What Works Right Now"
+section of `BUILD_COMPLETE.md`, both of which are stale; both now carry a banner pointing here
+instead of being deleted.
+
+Rules applied throughout: nothing is marked done unless it was executed here;
+no deployments, no paid infrastructure, no cloud accounts were created.
+
+---
+
+## Stage status
+
+| # | Stage | Status |
+| --- | --- | --- |
+| 1 | Repository audit | ✅ done → `docs/PROJECT_AUDIT.md` |
+| 2 | Architecture & implementation plan | ✅ done → this file, `docs/ARCHITECTURE.md`, `docs/superpowers/` |
+| 3 | Backend foundation (config, migrations, auth preserved, tests) | ✅ done |
+| 4 | Five-service preparation (registry, channel, health, schemas, roles, guide) | ✅ **done and verified this session** |
+| 5 | Business management APIs (products, sales, expenses, customers, debts, employees, branches) | ❌ not started — next stage |
+| 6 | Offline synchronization | ❌ not started |
+| 7 | Marketplace & communication | ❌ not started |
+| 8 | Analytics & AI | ❌ not started |
+| 9 | Frontend integration onto real APIs | ⚠️ partially: auth + business setup wired; other screens have no backend yet |
+| 10 | Deployment readiness | ❌ not started (no Dockerfiles, no CI, nothing deployed) |
+
+## The multi-cloud foundations plan — all six tasks
+
+`docs/superpowers/plans/2026-12-15-multicloud-foundations.md` (checkboxes ticked,
+deviations recorded in its "Execution notes" section).
+
+| Task | Deliverable | Commit | Tests |
+| --- | --- | --- | --- |
+| 1 | Five `*_SERVICE_URL` settings + `.env.staging.example` / `.env.prod.example` | `1b86ec5` | via task 2 |
+| 2 | `app/core/service_registry.py` (names, prefixes, env mapping, routing table) | `7a515a6` | `test_service_registry.py` (3) |
+| 3 | `app/core/service_channel.py` (`InternalServiceChannel`, `ServiceColocatedError`) | `2d31057` | `test_service_channel.py` (2) |
+| 4 | `app/modules/system/router.py` → `GET /health/services` + `/health` exemptions | `5e3bcfe`, `71ada8f` | `test_service_health.py` (15) |
+| 5 | Alembic `20261215_02` (five schemas, Postgres-only) + `deploy/infra/` roles script | `8a4cc46` | `test_service_schemas_migration.py` (4) |
+| 6 | `docs/ops/service-migration-guide.md` | `a752c63` | doc reviewed against code |
+
+## Test inventory — 45 collected
+
+| File | Tests | Nature |
+| --- | --- | --- |
+| `test_auth.py` | 9 | **pre-existing**, unmodified |
+| `test_phone_linking.py` | 8 | **pre-existing**, unmodified |
+| `test_rate_limit.py` | 3 | **pre-existing**, unmodified |
+| `test_businesses_isolation.py` | 1 | **pre-existing**, unmodified |
+| `test_service_registry.py` | 3 | new (task 2) |
+| `test_service_channel.py` | 2 | new (task 3) |
+| `test_service_health.py` | 15 | new (task 4) |
+| `test_service_schemas_migration.py` | 4 | new (task 5); 1 needs a live Postgres |
+
+**Baseline was 21 tests** (9 + 8 + 3 + 1), matching the plan's expectation. The 21
+were never edited to accommodate the new work.
+
+```
+$ cd backend && python -m pytest -q
+44 passed, 1 skipped in 8.64s          # no Postgres: the opt-in tier skips
+
+$ TF_TEST_PG_ADMIN_URL=postgresql+psycopg://tf@127.0.0.1:55432/postgres python -m pytest -q
+45 passed in 9.64s                     # with a throwaway local Postgres 18.6
+```
+
+## Verification matrix
+
+Every row below was executed; the result column is the literal outcome.
+
+| Requirement | How it was verified | Result |
+| --- | --- | --- |
+| Existing auth still works | `POST /auth/register` → `GET /auth/me` on a migrated SQLite DB | `201` then `200`, `full_name` returned |
+| Existing login still works | `POST /auth/login` with `phone_or_email` = email | `200` → `access_token`, `refresh_token`, `session_id`, `access_scope`, `token_type`, `user` |
+| Phone login still works | same endpoint with `+2348031112223` | `200` |
+| Bad credentials stay generic | wrong password on a real business name | `401 Invalid credentials.` |
+| Refresh rejects junk | `POST /auth/refresh` with `refresh_token="x"` | `422` (validation), never a 500 |
+| Onboarding still works | `POST /businesses` → `GET /businesses` → `POST /businesses/{id}/branches` | `201`, `200` (count 1), `201` |
+| Business-name login (the cross-module join) | `POST /auth/login` with `identifier_type=business_name` and a real business name | `200` — the `join(Business, …)` path in `auth/service.py` is intact and was not rerouted |
+| Tenant isolation | second owner reads another business's id | `404 Business not found.` |
+| SQLite dev/test still functional | full suite on `sqlite+aiosqlite:///:memory:`; `alembic upgrade head` on a clean file | 44 passed; tables `users, user_sessions, businesses, branches, roles, business_memberships` + `alembic_version` |
+| Postgres schema migration works | fresh `tf_final` database on a local Postgres 18.6, `alembic upgrade head` | `schemas: analytics, auth, biz, comm, market` · `tables in public: 7, tables in the 5 schemas: 0, FKs: 8, revision: 20261215_02` |
+| Migration is a no-op on SQLite | same revision chain on SQLite | recorded `20261215_02`, no `CREATE SCHEMA` attempted |
+| No accidental relationship change | FK dump before/after the new revision, both engines; `alembic check` | 8 FKs on SQLite, 8 on Postgres, identical set · `No new upgrade operations detected` |
+| Roles script works and is idempotent | `init_roles.sql` twice against a live server | first run 0 errors; rerun → 5 × `role svc_x already exists, skipping` |
+| Roles are actually restricted | login as `svc_biz` under `scram-sha-256` | `search_path=biz`; `CREATE TABLE biz.probe` ok; `CREATE TABLE comm.nope` → `permission denied for schema comm`; `SELECT public.users` → `permission denied for table users` |
+| Downgrade is safe | `alembic downgrade 20261211_00` | ran; the five schemas intentionally retained (documented no-op) |
+| Registry config works | env-driven URLs read through `get_routing_table()` | blank → `base_url: null`; set → value surfaces verbatim |
+| Health monitoring works | live local HTTP server for one service, dead port for another | `marketplace → remote`, `analytics → unreachable`, others `colocated` |
+| `/health/*` exempt, nothing else | 150 probes with a SQLi-shaped query; 130 calls to `/healthz` | health: all `200`, limiter never engaged; `/healthz`: `429` appears (not exempted) |
+| Security controls still active elsewhere | 130 rapid API calls; SQLi-shaped query on an API path | `429` rate limit; `400 Suspicious request detected` |
+| Middleware nesting is what we think it is | read `app.user_middleware` | outermost → innermost: `GZip, CORS, timing, rate_limit, Security` — so a 429 short-circuits before security headers (verified: 429 has `Retry-After`, no `X-Content-Type-Options`) |
+| XSS filter actually fires | probed `_is_suspicious_request` with `<script>alert(1)</script>`, `<iframe src=a>`, `javascript:`, `onerror=` | **`False` for all four** — pre-existing defect, values reach the regex still percent-encoded. Documented as open item 0 in `docs/PROJECT_AUDIT.md` §4; not fixed here because changing which requests get rejected is its own security pass |
+| No secrets in git | `git ls-files` for env/key files | only `.env.example`, `.env.staging.example`, `.env.prod.example` tracked |
+| Nothing deployed | no cloud CLI, no container registry, no DNS changes | confirmed — only a sandbox-local Postgres, torn down after use |
+
+## Honest limitations
+
+1. **Co-located by design.** All five services still run in one FastAPI process; no
+   service was extracted and no deployment exists. The plan delivered seams, not splits.
+2. **`InternalServiceChannel` has one consumer** (`/health/services`). No business call
+   site uses it yet, so its retry/idempotency behaviour is untested under load.
+3. **Tables are still in `public`.** The five schemas are empty; per-service roles have
+   privileges on objects that do not exist yet.
+4. **HS256 with a shared secret.** A service on another cloud could not verify user
+   tokens today; RS256 + JWKS is a prerequisite for the first real split.
+5. **The gateway does not exist.** `/health/services` is the routing table of record;
+   there is no router enforcing it.
+6. **Postgres tier of the test suite is opt-in** (`TF_TEST_PG_ADMIN_URL`), so a CI run
+   without a database validates the SQLite path only.
+7. **Frontend checks not run** here — no `node_modules` in the sandbox; no frontend file
+   was modified by any of the six tasks.
+
+## Next stage
+
+**Stage 5 — business management APIs**, starting with `products` + inventory ledger and
+`sales` + `sale_items` (integer kobo, one migration and one router per slice, tests per
+slice, tenant scoping through the existing `require_business_access`). This is where the
+`biz` schema first earns its keep, and it is what `RecordSaleScreen` needs before it can
+stop being UI-only.

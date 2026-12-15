@@ -1,5 +1,12 @@
 # TradeFair — Development Progress
 
+> **Stale as of 2026-12-15.** This file is kept as the original phase log. The current,
+> evidence-backed status lives in [`docs/IMPLEMENTATION_STATUS.md`](docs/IMPLEMENTATION_STATUS.md);
+> the audit of what actually runs lives in [`docs/PROJECT_AUDIT.md`](docs/PROJECT_AUDIT.md).
+> Specifically: the "In Progress" items below (pip install, running pytest, generating the
+> initial Alembic migration) are all done — the suite is 45 tests and head revision is
+> `20261215_02`.
+
 **Current Phase:** Phase 1 — Foundation  
 **Last Updated:** 2026-12-09
 

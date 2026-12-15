@@ -1,5 +1,10 @@
 # 🎉 TradeFair Complete Build Summary
 
+> **Read this as a frontend/UI log, not a completion report.** Title notwithstanding,
+> only auth + onboarding exist end to end: there are no sales, inventory, expense,
+> marketplace, chat, sync or receipt APIs behind those screens (`RecordSaleScreen` has no
+> API at all). Verified scope: [`docs/IMPLEMENTATION_STATUS.md`](docs/IMPLEMENTATION_STATUS.md).
+
 **Date:** December 9, 2026  
 **Project:** TradeFair Mobile App (React Native)  
 **Status:** ✅ **READY TO RUN**

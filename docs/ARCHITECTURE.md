@@ -1,0 +1,126 @@
+# TradeFair — Architecture
+
+**As of:** 2026-12-15 · Matches HEAD `71ada8f`. See
+`docs/ops/service-migration-guide.md` for the operational procedure and
+`docs/superpowers/specs/2026-12-15-multicloud-services-design.md` for the full design.
+
+## 1. Shape today: modular monolith, service-ready
+
+One deployable (`backend/app/main.py`) hosts all current logic. Modules are separated by
+directory and by route prefix, and every cross-service reference goes through one config
+lookup — so a module can be lifted out without touching business logic.
+
+```
+mobile (Expo / React Native, axios, SecureStore tokens)
+      │  https://api.tradefair.com/api/v1/...   (today: one host)
+      ▼
+┌───────────────────────────────────────────────────────────┐
+│ FastAPI app                                               │
+│  middleware: GZip → CORS → timing → rate limit → security  │
+│  ┌──────────────┐ ┌────────────────┐ ┌─────────────────┐  │
+│  │ modules/auth │ │modules/businesses│ │ modules/system │  │
+│  │ users        │ │ businesses       │ │ /health/services│ │
+│  │ user_sessions│ │ branches         │ └─────────────────┘  │
+│  └──────────────┘ │ roles, memberships│                      │
+│                   └──────────────────┘                      │
+│  core/config.py ─ core/service_registry.py ─ core/service_channel.py │
+└───────────────────────┬─────────────────────────────────────┘
+                        ▼
+      SQLite (dev/tests)  ·  PostgreSQL (production target)
+```
+
+### Middleware order (read from `app.user_middleware`, not assumed)
+
+`add_middleware` inserts at position 0, so the **last** registration is the
+**outermost** layer. The live stack, outermost → innermost:
+
+```
+GZipMiddleware → CORSMiddleware → request-timing → rate_limit_middleware → SecurityMiddleware → router
+```
+
+Two consequences, both observed:
+
+- A throttled response short-circuits **before** `SecurityMiddleware`, so a 429 carries
+  `Retry-After` but **no** `X-Content-Type-Options` / `X-Frame-Options` / HSTS. (Verified:
+  101 rapid calls → `429`, headers absent.) Harmless for JSON, but worth knowing if a
+  browser ever renders an error page from this endpoint. The comment in `main.py` that
+  SecurityMiddleware is "first to catch all requests" describes intent, not the actual
+  order — registration order is what Starlette honours.
+- Health probes are exempt from *both* middlewares through one shared predicate,
+  `is_health_path()` (`/health` and `/health/<sub>`, never `/healthz`), so the two
+  exemption lists cannot drift apart.
+
+## 2. The five logical services
+
+| Service | Prefix | Module today | Schema | Role | Env var |
+| --- | --- | --- | --- | --- | --- |
+| auth | `/auth` | `app/modules/auth` | `auth` | `svc_auth` | `AUTH_SERVICE_URL` |
+| businesses | `/businesses` | `app/modules/businesses` | `biz` | `svc_biz` | `BUSINESSES_SERVICE_URL` |
+| marketplace | `/marketplace` | not built | `market` | `svc_market` | `MARKETPLACE_SERVICE_URL` |
+| communication | `/communication` | not built | `comm` | `svc_comm` | `COMMUNICATION_SERVICE_URL` |
+| analytics | `/analytics` | not built | `analytics` | `svc_analytics` | `ANALYTICS_SERVICE_URL` |
+
+`app/core/service_registry.py` is the single definition of that table
+(`SERVICE_PREFIXES`, `_SERVICE_URL_FIELDS`, `get_service_url`, `get_service_info`,
+`get_routing_table`). Nothing else may hardcode a service URL or prefix.
+
+## 3. Portability seams
+
+- **`*_SERVICE_URL` blank ⇒ co-located ⇒ zero HTTP.** The default, and today's reality.
+- **`app/core/service_channel.py`** reaches a service by logical name
+  (`channel.request("auth", "GET", "/internal/users/{id}")`). `base_url()` strips the
+  trailing slash; calling a co-located service raises `ServiceColocatedError` instead of
+  silently making a loopback request.
+- **`GET /health/services`** is the placement report: `name`, `prefix`, `base_url`,
+  `mode ∈ colocated | remote | unreachable`. It is the gateway's routing table before a
+  gateway exists.
+- **No provider names in `app/`.** Nothing under `app/core` or `app/modules` references a
+  cloud vendor; placement is environment only.
+- **Database**: one Postgres with five schemas now, five instances later — moving a service
+  is a new `DATABASE_URL` plus `pg_dump --schema`, not a rewrite.
+
+## 4. Data model today
+
+Six tables, all in `public` (deliberately: the schemas are created empty in
+`20261215_02` and nothing has been moved):
+
+`users` ─┬─ `user_sessions` (device/session tracking, remote logout)
+         └─ `businesses.owner_id` (FK, RESTRICT) ── `branches`, `roles`, `business_memberships`
+
+`business_memberships` is the tenant-scoping table: it ties a user to a business with a
+role, and `app/core/deps.py::require_business_access` is what every business-scoped
+endpoint calls before touching data. 8 foreign keys total; verified identical before and
+after the schema revision on both engines.
+
+Money is integer kobo or `NUMERIC(14,2)`; timestamps are stored UTC and presented in
+`Africa/Lagos`; `Business.seller_code` is a unique `TF-XXXXXXXX` public identity.
+
+## 5. Security model
+
+Argon2 for passwords and PINs; HS256 JWT access/refresh with server-side session rows
+(so sessions can be revoked per device); Nigerian phone normalisation; generic
+"Invalid credentials" on every auth failure; 404 (not 403) for another tenant's ids.
+In-flight: rate limiting per client fingerprint, injection-pattern filtering on query
+strings, security headers, HSTS/CSP in production.
+
+**Known gaps, stated plainly (each verified, not assumed):**
+
+- HS256 means every future service would need the shared signing secret; RS256 + JWKS is
+  Phase B and has not started.
+- The XSS patterns in the security middleware do not fire on percent-encoded input
+  (`docs/PROJECT_AUDIT.md` §4 item 0). SQLi patterns do: a `union select` query string on
+  an API path returns `400 Suspicious request detected`.
+- Request bodies and headers are not pattern-checked; only `request.query_params` is.
+- Throttled (429) responses never reach the security-header layer, because the rate
+  limiter sits outside `SecurityMiddleware`.
+- Tenant isolation is verified at the 404 level for `GET /businesses/{id}`; every *new*
+  endpoint in Stage 5 must go through `require_business_access` — there is no global
+  guard that fails closed if someone forgets.
+
+## 6. Deliberately not built yet
+
+No gateway deployable, no per-service Dockerfiles, no `docker-compose.yml`, no event bus
+or outbox table, no offline-sync endpoint, no AI provider adapter. Each has a phase in
+`docs/superpowers/specs/2026-12-15-multicloud-services-design.md` §13 and a row in
+`docs/IMPLEMENTATION_STATUS.md`. Building them now would mean inventing the business
+domain they are supposed to serve.
