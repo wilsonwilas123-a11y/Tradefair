@@ -1,7 +1,9 @@
 # TradeFair — Implementation Status
 
-**As of:** 2026-12-15 · **Branch:** `main` · **HEAD:** `981bfa6`
-**Stage reached:** Stage 4 of the execution sequence (five-service preparation).
+**As of:** 2026-12-15 · **Branch:** `main` · **Stage 5 code:** `343b09c` (this file is
+committed immediately after it, so the hash in the header is the code, not the docs).
+**Stage reached:** Stage 5 of the execution sequence (business management APIs) — code done
+except employee/role endpoints, both engines green.
 Supersedes `TRADEFAIR_PROGRESS.md` (2026-12-09) and the "What Works Right Now"
 section of `BUILD_COMPLETE.md`, both of which are stale; both now carry a banner pointing here
 instead of being deleted.
@@ -22,7 +24,7 @@ no deployments, no paid infrastructure, no cloud accounts were created.
 | 3c | Auth modernization: HS256 → RS256, kid/rotation/revocation, JWKS; password reset made real | ✅ **done this session** |
 | 3d | International eligibility: entitlement engine, plans/subscriptions/overrides, verified payment callbacks, audit trail | ✅ **done this session** → `docs/ENTITLEMENTS.md` |
 | 4 | Five-service preparation (registry, channel, health, schemas, roles, guide) | ✅ **done and verified this session** |
-| 5 | Business management APIs (products, sales, expenses, customers, debts, employees, branches) | ❌ not started — now the next stage |
+| 5 | Business management APIs (products, sales, expenses, customers, debts, employees, branches) | ⚠️ **mostly done this session** — catalogue, stock, sales/payments, expenses, bills, dashboard, debts, audit (27 routes) landed as `343b09c`; **employee and role management endpoints are not built**, roles are still created by onboarding and by operators |
 | 6 | Offline synchronization | ❌ not started |
 | 7 | Marketplace & communication | ❌ not started |
 | 8 | Analytics & AI | ❌ not started |
@@ -61,9 +63,10 @@ deviations recorded in its "Execution notes" section).
 | `981bfa6` | feat(auth): RS256 signing, key rotation/JWKS, real password reset |
 | `f313251` | docs(security): threat model and key management |
 
-(The entitlements stage is committed immediately after this documentation update.)
+| `fe2a563` | feat(billing): entitlement engine, subscription model and verified payment path |
+| `343b09c` | feat(trade): business management APIs — catalogue, sales, expenses, bills, reporting |
 
-## Test inventory — 121 collected
+## Test inventory — 161 collected
 
 | File | Tests | Nature |
 | --- | --- | --- |
@@ -78,7 +81,18 @@ deviations recorded in its "Execution notes" section).
 | `test_security_middleware.py` | 29 | new (security pass): blocked vs. allowed corpus, throttled-response headers, regression guard vs. the old pattern list |
 | `test_auth_keys.py` | 18 | new (auth stage): RS256 + kid, JWKS has no private material, algorithm-confusion forgery, `alg:none`, unknown kid, rotation, revocation, HS256 window on/off, prod refuses to boot, tampered payload |
 | `test_password_reset.py` | 9 | new (auth stage): full reset flow, single use, attempt burn, sessions revoked, hashed at rest, token unusable for API access |
+| `test_trade_catalogue.py` | 9 | new (stage 5): derived on-hand, weighted-average cost, count-based adjustment, negative-stock refusal, untracked products, duplicate SKU, cross-tenant id, permission gate |
+| `test_trade_sales.py` | 15 | new (stage 5): price/cost snapshotting, partial → settled, overpayment refusal with nothing half-written, refund caps, void restores stock exactly, idempotent retry, no-edit route probe, audit trail, unverified tier |
+| `test_trade_reporting.py` | 16 | new (stage 5): a hand-computed month for every dashboard figure, Lagos day boundaries, reversed-range refusal, debts, purchases ≠ expenses, cashier vs owner gating, tenancy |
+| `test_service_schemas_migration.py` | 4 | five assertion sites updated across three tests this stage: expected head `20261215_05`, the trade table set enumerated by name, `public_tables == 23`, `fks == 52`; the eight baseline FKs are still pinned separately so a dropped one cannot hide inside a larger total |
 | `test_entitlements.py` | 20 | new (eligibility stage): the brief's ten mandatory cases plus override/deny-all precedence, admin-only surfaces, self-grant refusal, unsigned, mis-signed, replayed and cross-account payment callbacks, plan-carried full access, expiry and cancellation, inactive account, phone-change recalculation + audit + rate cap, provider-absent 503, empty free-feature set |
+
+The 40 stage-5 tests are new; no pre-existing test was deleted to make room for them.
+One **vacuous** test written earlier in this stage (`test_dashboard_period_is_lagos_days`,
+whose body was `x = (...) if False else None`) was removed and replaced by a real
+`test_dashboard_days_are_lagos_days` that asserts a 00:30 Lagos sale lands on the 14th and
+not the 13th. A stub that passes without asserting is worse than no test, so it is recorded
+here rather than quietly deleted.
 
 **Baseline was 21 tests** (9 + 8 + 3 + 1), matching the plan's expectation. Those 21
 were never edited to accommodate the security or RS256 stages.
@@ -110,12 +124,30 @@ $ TF_TEST_PG_ADMIN_URL=postgresql+psycopg://tf@127.0.0.1:55432/postgres python -
 
 | Engine | Command | Result |
 | --- | --- | --- |
-| SQLite (dev/CI default) | `python -m pytest -q` | **120 passed, 1 skipped** |
-| PostgreSQL 18.6 (local, throwaway) | `TF_TEST_PG_ADMIN_URL=postgresql+psycopg://... python -m pytest -q` | **121 passed, 0 skipped** |
-| Migrations on Postgres | `alembic upgrade head` on a fresh `tf_ent` DB | 4 revisions applied; `schemas=5 public_tables=13 fks=15 head=20261215_04`; the six entitlement tables present (`plans` 11 cols … `eligibility_audit_logs` 7) |
+| SQLite (dev/CI default) | `python -m pytest -q` | **160 passed, 1 skipped** (77s) |
+| PostgreSQL 18.6 (local, throwaway) | `TF_TEST_PG_ADMIN_URL=postgresql+psycopg://... python -m pytest -q` | **161 passed, 0 skipped** (78s) |
+| Migrations on Postgres (as of the eligibility stage) | `alembic upgrade head` on a fresh `tf_ent` DB | 4 revisions applied; `schemas=5 public_tables=13 fks=15 head=20261215_04`; the six entitlement tables present (`plans` 11 cols … `eligibility_audit_logs` 7). Superseded for the current head by the trade-migration row below |
 | Migration rollback on Postgres | `alembic downgrade 20261215_03` → `upgrade head` **with a pre-existing user row** | tables and `users.is_admin` dropped then recreated; the seed row survived and came back with `is_admin = false` (server default) |
+| Trade migration on Postgres | fresh `tf_trade` DB, `alembic upgrade head` | `schemas=5 app_tables=23 fks=52 head=20261215_05 tables_in_schemas=0`; money columns are `bigint`, quantities `numeric(14,3)`, timestamps `timestamptz`; enum columns are `varchar` (no native Postgres enum, so no type-change migration later) |
+| Trade migration is reversible with data present | insert user/business/branch/products/movement, `downgrade 20261215_04`, `upgrade head` | 23 → 12 → 23 tables; `users` and `businesses` rows survived both directions (1/1); trade rows are gone by definition — the tables they lived in were dropped |
+| No accidental FK loss | baseline-only FK count on the migrated DB | still exactly 8, asserted in-test |
+| Route surface | `create_app()` + `/openapi.json` | **68 operations on 57 paths**, of which 27 are business-scoped trade routes; `docs/API_DOCUMENTATION.md` tables are generated from this and a test fails if they drift |
+| Stock cannot go negative | receive 4 yams, sell 6 | `409` whose detail names the available quantity (`4.0`); afterwards `count(Sale) == 0` and `count(StockMovement) == 1` — the receipt only, nothing half-written |
+| A stock count cannot push below zero | 3 garri on hand, adjust by −5 | `409`, detail contains `below zero` |
+| Payment state is derived | invoice total 400,000, pay 150,000, then 250,000 | after the first: `received_minor` 150,000, `balance_minor` 250,000, `status` `partial`; after the second: `settled`, `balance_minor` 0, payment rows `[150000, 250000]`. No request ever set `status` |
+| Overpayment is refused, not banked as credit | 100,000 sale, `POST /payments` with 250,000 | `422` whose detail says it `overpays`; then `count(SalePayment) == 0` — the refusal wrote nothing |
+| The customer balance is arithmetic, not a second ledger | the hand-built month: two invoices, one payment | `receivables_minor == (12,900,000 + 150,000) − 5,000,000` |
+| Void restores stock precisely | receive 6 flour, sell 2 paid 360,000, void with `payment_handling=issue_refund` | `refunds_written == 1`, `stock_restored == [2.0]`, product `on_hand` back to `6.0`, payment rows `[360000, -360000]` both kept, `received_minor == 0`; a void without the refund flag is refused 422 first, and voiding twice is 409 |
+| Offline retry cannot duplicate | same `client_reference` twice | second call `409` carrying the first `sale_id`; totals in DB: 1 sale, 2 movements |
+| Invoices are immutable | every `PATCH`/`PUT`/`DELETE` combination probed against `/sales/{id}`, its payments, movements and products | each probe lands on 405, 404 or 400 — no mutating route exists; the only correction paths are refund, void and stock-adjust, and voiding needs `sales:delete` |
+| Purchases are not expenses | ₦1,500,000 supplier bill, ₦500,000 paid, 5 bags of garri received into stock the same month | `expenses_minor` is 850,000 (transport + rent only — the bill is absent), `cash_paid_out_minor` 750,000 (transport 250,000 + bill payment 500,000), `payables_minor` 1,000,000, and `cogs_minor` is 2×3,800,000 + 3×900,000 from sold units only, so the purchase did not enter cost of sales |
+| Accrual and cash are separate | record ₦600,000 rent unpaid, then `POST /expenses/{id}/pay` | before: `expenses_minor` 600,000, `cash_paid_out_minor` 0; after: `expenses_minor` still 600,000, `cash_paid_out_minor` 600,000, `cash_flow_minor` −600,000 |
+| Lagos day boundaries | sale at `2026-12-14T00:30+01:00` | stored `2026-12-13T23:30Z`; the 14th's report contains it (60,000), the 13th's does not |
+| Reversed report range | `date_from=2026-12-20&date_to=2026-12-01` | `422` "date_from … is after date_to" — previously `200` with all-zero figures |
+| Cashier cannot reach the P&L | second verified user added with `sales:create`, `sales:read`, `inventory:read` only | `POST /sales` → 201 and `GET /sales` → 200 (1 row); `GET /dashboard`, `/debts`, `/audit-events`, `/expenses` → 403 each naming `financials:read`; `POST /expenses` → 403 naming `expenses:manage`; the owner's dashboard then reports `revenue_minor == 4500000` |
+| Reads are gated too | user with `sales:create` only | `GET /products` → 403 naming `inventory:read` — the check is not write-only |
+| Unverified account is refused | register (no OTP) → `POST /businesses` → `GET /businesses/{id}/sales` | both `403`, and the trade route's detail carries `tier: "limited"` — entitlement is evaluated before tenancy, so an unverified caller is not redirected into a 404 leak |
 | Deployment integration | — | **not run**: nothing is deployed, no compose/gateway exists. Not claimed |
-| Deployment integration | — | **not run**: nothing is deployed, no compose/gateway exists. Not claimed. |
 
 ## Verification matrix
 
@@ -159,6 +191,15 @@ Every row below was executed; the result column is the literal outcome.
 
 ## Honest limitations
 
+0. **Stage 5 is not finished.** Employee and role management has no HTTP API: `roles` and
+   `business_memberships` are written only by `create_business()` (Owner + Cashier) and by
+   direct database access in tests. Until that exists, a seller cannot add a cashier at all.
+   Because `roles(business_id, name)` is unique and every business already owns a Cashier
+   role, `tests/trade_support.add_member()` **overwrites the permissions on that existing
+   role** instead of creating one. That is a test-support shortcut, not product behaviour, and
+   it is one reason the role API should come next: permission tests cannot currently hold two
+   different cashier roles in one business.
+
 1. **Co-located by design.** All five services still run in one FastAPI process; no
    service was extracted and no deployment exists. The plan delivered seams, not splits.
 1b. **Only the path and query string are pattern-scanned.** Request bodies are validated
@@ -179,19 +220,28 @@ Every row below was executed; the result column is the literal outcome.
 
 ## Next stage
 
-The eligibility brief is delivered: one server-side evaluator, the +234-on-verified-number
-rule, plans/subscriptions/overrides with server-verified payment events, an audit trail,
-and the ten mandatory tests. G1 and G2 are closed; G3 is closed except for a real payment
-adapter, which needs a payment account and its current documentation.
+Stage 5 delivered the ledger: eleven tables, twenty-seven business-scoped routes, the
+five financial invariants, the dashboard's accrual-vs-cash split, and an audit trail that
+records who moved money and why (`audit_events` closes gap G6; the 404-not-403 tenancy rule
+closes G10; `client_reference` uniqueness is the guard G4/P10 will build on).
 
 Recommended order from here:
 
-1. **Business management APIs (brief Priority 9)** — products, sales with partial
-   payments, expenses, customers, suppliers, credit, employees, branches. These tables must
-   be shaped for offline sync from day one, and the financial dashboard math the brief
-   demands (revenue vs expenses, gross vs net, cash flow, debts) is computed from them.
-   Every route goes through `require_full_access` / `require_feature`, so the entitlement
-   work above is what makes those gates meaningful.
+1. **Employee and role management (the rest of Priority 9)** — `POST /businesses/{id}/employees`,
+   role CRUD and permission editing. Everything downstream of it (a cashier who cannot see the
+   P&L) is already gated and tested, but today only onboarding's two built-in roles exist and a
+   seller cannot hire anyone. Tests also need this: `add_member` currently overwrites the
+   built-in Cashier role's permissions because `(business_id, name)` is unique.
+2. **Offline synchronization (Priority 10, gaps G4/G5)** — the tables are already shaped for it
+   (`client_reference`, `business_id` on every row, void-instead-of-delete, derived stock).
+   What is missing is the sync protocol itself: a device identity, an `updated_at`-based
+   delta endpoint per table, conflict rules, and a queue drain on the client.
+3. **Per-service Dockerfiles + independent startup, then the gateway (P3, P4)** — evidence
+   in `docs/MULTICLOUD_MIGRATION.md` currently shows RS256/JWKS as the only satisfied
+   portability prerequisite.
+4. **Phase A schema separation + Postgres in CI (P5, P7)** — the trade tables joined the
+   entitlement ones in `public` and use the same `String(36)` id convention, so the move stays
+   mechanical once CI can run Postgres.
 2. **Per-service Dockerfiles + independent startup, then the gateway (P3, P4)** — evidence
    in `docs/MULTICLOUD_MIGRATION.md` currently shows RS256/JWKS as the only satisfied
    portability prerequisite.
@@ -202,8 +252,9 @@ Recommended order from here:
 Also queued from the brief: `InternalServiceChannel` call sites with retries/tracing (P6),
 device signatures + replay protection (P8, gap G4), marketplace/chat (P11), analytics/AI
 (P12), frontend screens against real APIs (P13), deployment (P14). Still-absent documents
-from the eleven required: `DATABASE_ARCHITECTURE.md`, `API_DOCUMENTATION.md`,
-`DEPLOYMENT.md`, `OFFLINE_SYNC.md`.
+from the eleven required: `DATABASE_ARCHITECTURE.md`, `DEPLOYMENT.md`, `OFFLINE_SYNC.md`.
+`API_DOCUMENTATION.md` was written this stage and is generated from the app's own OpenAPI
+document (`backend/scripts/dump_api_docs.py`), with a test that fails if it drifts.
 
 Open items I created this stage, deliberately left undone rather than faked:
 
