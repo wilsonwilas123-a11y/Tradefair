@@ -10,6 +10,9 @@ pyjwt==2.10.1
 argon2-cffi==25.1.0
 python-dotenv==1.2.2
 aiosqlite==0.20.0
+# Postgres driver. Dev/tests use SQLite (aiosqlite above); .env.prod.example
+# points DATABASE_URL at postgresql+psycopg://, so this is what that URL needs.
+psycopg[binary]>=3.2,<4
 httpx==0.28.1
 pytest==8.3.4
 pytest-asyncio==0.25.0

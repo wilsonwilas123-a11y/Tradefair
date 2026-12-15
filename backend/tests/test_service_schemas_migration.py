@@ -1,0 +1,151 @@
+"""Tests for the multi-cloud schema migration (Task 5).
+
+Two tiers:
+
+* Always-on: the revision chain is linear and the SQLite path is a clean no-op,
+  which is what `alembic upgrade head` does on every dev machine and CI run.
+* Opt-in Postgres tier: skipped unless TF_TEST_PG_ADMIN_URL points at a
+  throwaway database server. That is the only way to prove the schemas are
+  really created and that no table or foreign key moved; it is not run in CI
+  because CI has no Postgres.
+"""
+
+import importlib.util
+import os
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+MIGRATIONS_DIR = BACKEND_DIR / "alembic"
+EXPECTED_SCHEMAS = ("auth", "market", "biz", "comm", "analytics")
+
+
+def _load_revision():
+    path = MIGRATIONS_DIR / "versions" / "20261215_02_service_schemas.py"
+    spec = importlib.util.spec_from_file_location("rev_20261215_02", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _alembic_config() -> Config:
+    cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(MIGRATIONS_DIR))
+    return cfg
+
+
+def test_revision_chain_is_linear_with_schemas_on_top() -> None:
+    rev = _load_revision()
+    assert rev.revision == "20261215_02"
+    assert rev.down_revision == "20261211_00"
+    assert rev.SERVICE_SCHEMAS == EXPECTED_SCHEMAS
+
+
+def test_schemas_cover_every_registered_service() -> None:
+    """Every logical service in the registry gets exactly one schema."""
+    from app.core.service_registry import SERVICE_PREFIXES
+
+    assert len(EXPECTED_SCHEMAS) == len(SERVICE_PREFIXES)
+    # auth is shared by name; the other four are deliberately abbreviated.
+    assert set(EXPECTED_SCHEMAS) == {"auth", "market", "biz", "comm", "analytics"}
+
+
+def test_upgrade_on_sqlite_is_a_noop_but_records_revision(tmp_path, monkeypatch) -> None:
+    import sqlite3
+
+    from app.core.config import get_settings
+
+    db_file = tmp_path / "migrate.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_file}")
+    get_settings.cache_clear()
+    try:
+        command.upgrade(_alembic_config(), "head")
+
+        conn = sqlite3.connect(db_file)
+        try:
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "select name from sqlite_master where type = 'table'"
+                )
+            }
+            version = conn.execute("select version_num from alembic_version").fetchall()
+        finally:
+            conn.close()
+
+        # The baseline schema came through, and the new revision was recorded...
+        assert {"users", "businesses", "branches", "roles", "business_memberships"} <= tables
+        assert version == [("20261215_02",)]
+        # ...without SQLite ever seeing a CREATE SCHEMA it cannot parse.
+        assert db_file.exists()
+    finally:
+        get_settings.cache_clear()
+
+
+pg_admin_url = os.environ.get("TF_TEST_PG_ADMIN_URL")
+
+
+@pytest.mark.skipif(pg_admin_url is None, reason="no Postgres available for this run")
+def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatch) -> None:
+    import psycopg
+
+    from app.core.config import get_settings
+
+    monkeypatch.setenv("DATABASE_URL", pg_db_url)
+    get_settings.cache_clear()
+    try:
+        command.upgrade(_alembic_config(), "head")
+
+        dsn = pg_db_url.replace("postgresql+psycopg://", "postgresql://")
+        with psycopg.connect(dsn, autocommit=True) as conn, conn.cursor() as cur:
+            cur.execute(
+                "select schema_name from information_schema.schemata "
+                "where schema_name = any(%s) order by 1",
+                (list(EXPECTED_SCHEMAS),),
+            )
+            schemas = [row[0] for row in cur.fetchall()]
+
+            cur.execute(
+                "select count(*) from information_schema.tables "
+                "where table_schema = 'public'"
+            )
+            public_tables = cur.fetchone()[0]
+
+            cur.execute("select count(*) from pg_constraint where contype = 'f'")
+            fks = cur.fetchone()[0]
+
+            cur.execute(
+                "select count(*) from information_schema.tables "
+                "where table_schema = any(%s)",
+                (list(EXPECTED_SCHEMAS),),
+            )
+            tables_in_schemas = cur.fetchone()[0]
+
+        assert schemas == sorted(EXPECTED_SCHEMAS)
+        assert public_tables == 7, "no table may move out of public in this phase"
+        assert fks == 8, "no foreign key may be dropped in this phase"
+        assert tables_in_schemas == 0, "the five schemas must still be empty"
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.fixture
+def pg_db_url():
+    """Create (and later drop) a throwaway database on the test server."""
+    import psycopg
+
+    dbname = "tf_migration_test"
+    admin_dsn = pg_admin_url.replace("postgresql+psycopg://", "postgresql://")
+    # Same server, same credentials, throwaway database.
+    base = pg_admin_url.rsplit("/", 1)[0]
+    with psycopg.connect(admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
+        cur.execute(f"DROP DATABASE IF EXISTS {dbname}")
+        cur.execute(f"CREATE DATABASE {dbname}")
+    try:
+        yield f"{base}/{dbname}"
+    finally:
+        with psycopg.connect(admin_dsn, autocommit=True) as conn, conn.cursor() as cur:
+            cur.execute(f"DROP DATABASE IF EXISTS {dbname}")
