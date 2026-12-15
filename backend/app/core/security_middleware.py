@@ -63,9 +63,30 @@ class RateLimiter:
             "reset": int(now + window_seconds),
         }
 
+    def reset(self) -> None:
+        """Drop all recorded traffic. Used by the test suite for isolation."""
+        self._requests.clear()
+
 
 # Global rate limiter instance
 rate_limiter = RateLimiter()
+
+
+# Health probes live at the root, outside /api/v1, and must stay reachable to an
+# unauthenticated orchestrator: exempt from rate limiting and from the security
+# path checks. "/health" itself plus any nested "/health/<sub>".
+HEALTH_PREFIX = "/health"
+
+
+def is_health_path(path: str) -> bool:
+    """Return True for the health probe subtree only.
+
+    Prefix-matched rather than an exact ``== "/health"`` so that nested probes
+    (/health/services, /health/deep, ...) are covered without editing this file
+    again. The boundary test after the prefix is what keeps unrelated look-alike
+    paths (/healthz, /healthcare, /healthcheck) from riding along.
+    """
+    return path == HEALTH_PREFIX or path.startswith(HEALTH_PREFIX + "/")
 
 
 def get_client_identifier(request: Request) -> str:
@@ -97,9 +118,10 @@ async def rate_limit_middleware(
     window_seconds: int = 60,
 ) -> Response:
     """Rate limiting middleware."""
-    # Skip rate limiting for health checks: the root probe and any "/health/*"
-    # sub-path (e.g. /health/services), so probes are never throttled.
-    if request.url.path.startswith("/health"):
+    # Health probes ("/health", "/health/services", ...) are never throttled.
+    # is_health_path() is shared with SecurityMiddleware so the two exemptions
+    # cannot drift, and never matches look-alikes such as /healthz.
+    if is_health_path(request.url.path):
         return await call_next(request)
 
     # Get client identifier
@@ -139,16 +161,13 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         self.settings = get_settings()
 
     def _is_excluded(self, path: str) -> bool:
-        """Excluded paths are skipped outright; health paths are skipped by prefix.
+        """Excluded paths are skipped outright; the health subtree by prefix.
 
-        "/health" exempts the whole subtree, so new probes (/health/services,
-        /health/deep, ...) are covered without touching the wiring again.
+        is_health_path() is the same rule the rate limiter uses, so "/health/*"
+        probes are exempt from both middlewares and look-alikes are exempt from
+        neither.
         """
-        if path in self.excluded_paths:
-            return True
-        if path.startswith("/health/"):
-            return True
-        return False
+        return path in self.excluded_paths or is_health_path(path)
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         # Skip security checks for excluded paths
