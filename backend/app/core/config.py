@@ -53,6 +53,13 @@ class Settings(BaseSettings):
     SIGNUP_MAX_PER_IP: int = 5
     SIGNUP_WINDOW_SECONDS: int = 3600
 
+    # Service registry (multi-cloud foundation). Leave blank to run co-located.
+    AUTH_SERVICE_URL: str | None = None
+    BUSINESSES_SERVICE_URL: str | None = None
+    MARKETPLACE_SERVICE_URL: str | None = None
+    COMMUNICATION_SERVICE_URL: str | None = None
+    ANALYTICS_SERVICE_URL: str | None = None
+
 
 @lru_cache
 def get_settings() -> Settings:
