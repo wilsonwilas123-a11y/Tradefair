@@ -631,7 +631,9 @@ async def test_api_documentation_matches_the_running_app(client: AsyncClient) ->
     documented route that was removed, fails here instead of surprising a client later.
     """
     module = _load_dump_script()
-    document = (Path(__file__).resolve().parents[2] / "docs" / "API_DOCUMENTATION.md").read_text()
+    document = (Path(__file__).resolve().parents[2] / "docs" / "API_DOCUMENTATION.md").read_text(
+        encoding="utf-8"  # locale-independent: a cp1252 runner misreads em-dashes
+    )
     spec = (await client.get("/openapi.json")).json()
 
     assert module.BEGIN in document and module.END in document, (
