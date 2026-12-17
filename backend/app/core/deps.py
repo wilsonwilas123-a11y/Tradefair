@@ -24,6 +24,39 @@ class BusinessContext:
     membership: BusinessMembership
     permissions: set[str]
 
+    @property
+    def branch_pin(self) -> str | None:
+        """The branch this actor is confined to, or None for business-wide access.
+
+        `business_memberships.branch_id` has always been stored and returned; nothing
+        read it for enforcement, which is the defect this property starts. An owner is
+        business-wide by definition (`create_business()` gives them `branch_id=None`),
+        and a member pinned to a stall sees that stall — permissions say *what* they may
+        do, the pin says *where*. A manager who legitimately needs every branch is a
+        member with `branch_id=None`.
+        """
+        if self.membership.is_owner:
+            return None
+        return self.membership.branch_id
+
+    def scope_branch(self, requested: str | None) -> str | None:
+        """The branch a request may touch, honouring the caller's pin.
+
+        Unpinned actors get what they asked for, including None (the whole business).
+        A pinned actor who names no branch is defaulted to their own — otherwise every
+        unscoped list would silently read the company, and the default is what the pin
+        means. Naming someone else's branch is refused.
+        """
+        pin = self.branch_pin
+        if pin is None:
+            return requested
+        if requested in (None, pin):
+            return pin
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="That branch is outside your assignment.",
+        )
+
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),

@@ -158,6 +158,55 @@ class RedisSlidingWindow:
             await self._client.delete(*keys)
 
 
+class RedisGlobalWindow:
+    """The global request limiter's shared counter.
+
+    ``rate_limit_middleware`` used to be hard-wired to an in-process
+    ``RateLimiter``, so the advertised 100 req/60 s was really 100 req/60 s *per
+    worker*: measured on the running server, a single-worker process answered the
+    first 101st rotated-header request with 429 while an identical two-worker
+    process on the same origin did not throttle until request 154. Setting
+    ``REDIS_URL`` now makes every worker charge the same bucket.
+
+    It returns the middleware's ``(allowed, headers)`` shape rather than a bare bool
+    because the throttle response publishes X-RateLimit-Remaining on every request,
+    which needs the post-decrement count in the same round trip.
+    """
+
+    def __init__(self, client: Redis) -> None:
+        self._client = client
+
+    def _full_key(self, key: str) -> str:
+        return f"{KEY_PREFIX}:global:{key}"
+
+    async def is_allowed(
+        self, key: str, max_requests: int, window_seconds: int
+    ) -> tuple[bool, dict[str, int]]:
+        now = time.time()
+        cutoff = now - window_seconds
+        full_key = self._full_key(key)
+        pipe = self._client.pipeline(transaction=False)
+        pipe.zremrangebyscore(full_key, "-inf", cutoff)
+        pipe.zcard(full_key)
+        _, count = await pipe.execute()
+        allowed = count < max_requests
+        if allowed:
+            member = f"{now}:{uuid.uuid4().hex}"
+            await self._client.zadd(full_key, {member: now})
+            await self._client.expire(full_key, window_seconds + 1)
+        used = count + (1 if allowed else 0)
+        return allowed, {
+            "limit": max_requests,
+            "remaining": max(0, max_requests - used),
+            "reset": int(now + window_seconds),
+        }
+
+    async def reset(self) -> None:
+        keys = [key async for key in self._client.scan_iter(f"{KEY_PREFIX}:global:*")]
+        if keys:
+            await self._client.delete(*keys)
+
+
 class RedisLoginAttempts:
     def __init__(self, client: Redis) -> None:
         self._client = client

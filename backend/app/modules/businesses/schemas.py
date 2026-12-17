@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.modules.businesses.models import OperatingType, VerificationStatus
 
@@ -28,6 +28,16 @@ class BusinessCreate(BaseModel):
     existing_software_name: str | None = Field(default=None, max_length=120)
 
 
+# Columns the backend derives from real events: hiring someone sets
+# has_employees/employees_have_phones (staff.py:305-308) and creating a branch sets
+# has_multiple_branches (service.py:162-163). They were also writable here, so a client
+# could erase what the server had observed — hire a cashier, add a branch, then PATCH all
+# three false and the business keeps the staff and the branch while reporting neither.
+# Nothing recomputes them on read, so the wrong value stayed. They remain accepted on
+# create, where they are the owner's declared onboarding intent.
+DERIVED_SIGNAL_FIELDS = ("has_employees", "employees_have_phones", "has_multiple_branches")
+
+
 class BusinessUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=160)
     category: str | None = Field(default=None, min_length=2, max_length=80)
@@ -48,6 +58,23 @@ class BusinessUpdate(BaseModel):
     has_multiple_branches: bool | None = None
     uses_existing_software: bool | None = None
     existing_software_name: str | None = Field(default=None, max_length=120)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_derived_signals(cls, data):
+        # Refusing beats ignoring: ignoring keeps the data honest but leaves the client
+        # believing its write landed, which is how this class of drift goes unnoticed.
+        # A 422 naming the columns and the events that set them is the cheaper surprise.
+        if isinstance(data, dict):
+            present = [field for field in DERIVED_SIGNAL_FIELDS if field in data]
+            if present:
+                raise ValueError(
+                    "Derived by the server from real events, not settable here: "
+                    + ", ".join(present)
+                    + ". Hire an employee or create a branch instead; these are accepted "
+                    "when the business is created."
+                )
+        return data
 
 
 class BranchCreate(BaseModel):

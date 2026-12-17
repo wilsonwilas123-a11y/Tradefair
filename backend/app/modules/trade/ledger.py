@@ -128,9 +128,10 @@ async def create_expense(
 
 
 async def mark_expense_paid(
-    db: AsyncSession, business_id: str, expense_id: str, actor: User, payload: dict[str, Any]
+    db: AsyncSession, business_id: str, expense_id: str, actor: User, payload: dict[str, Any],
+    *, branch_pin: str | None = None,
 ) -> dict[str, Any]:
-    expense = await _get_expense(db, business_id, expense_id)
+    expense = await _get_expense(db, business_id, expense_id, branch_pin=branch_pin)
     if expense.status == RecordStatus.VOIDED.value:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Expense is voided.")
     if expense.paid_at is not None:
@@ -154,10 +155,11 @@ async def mark_expense_paid(
 
 
 async def void_expense(
-    db: AsyncSession, business_id: str, expense_id: str, actor: User, payload: dict[str, Any]
+    db: AsyncSession, business_id: str, expense_id: str, actor: User, payload: dict[str, Any],
+    *, branch_pin: str | None = None,
 ) -> dict[str, Any]:
     """Reverse an expense. The row stays; the reason is mandatory."""
-    expense = await _get_expense(db, business_id, expense_id)
+    expense = await _get_expense(db, business_id, expense_id, branch_pin=branch_pin)
     if expense.status == RecordStatus.VOIDED.value:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Already voided.")
     reason = _clean(payload.get("reason"))
@@ -183,9 +185,11 @@ async def void_expense(
 
 async def list_expenses(
     db: AsyncSession, business_id: str, *, category: str | None = None,
-    date_from=None, date_to=None, limit: int = 100,
+    date_from=None, date_to=None, limit: int = 100, branch_id: str | None = None,
 ) -> list[dict[str, Any]]:
     stmt = select(Expense).where(Expense.business_id == business_id)
+    if branch_id is not None:
+        stmt = stmt.where(Expense.branch_id == branch_id)
     if category:
         stmt = stmt.where(Expense.category == category.lower())
     if date_from is not None:
@@ -196,10 +200,13 @@ async def list_expenses(
     return [_expense_out(expense) for expense in rows]
 
 
-async def _get_expense(db: AsyncSession, business_id: str, expense_id: str) -> Expense:
-    expense = await db.scalar(
-        select(Expense).where(Expense.id == expense_id, Expense.business_id == business_id)
-    )
+async def _get_expense(
+    db: AsyncSession, business_id: str, expense_id: str, *, branch_pin: str | None = None
+) -> Expense:
+    stmt = select(Expense).where(Expense.id == expense_id, Expense.business_id == business_id)
+    if branch_pin is not None:
+        stmt = stmt.where(Expense.branch_id == branch_pin)
+    expense = await db.scalar(stmt)
     if expense is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Expense not found.")
     return expense

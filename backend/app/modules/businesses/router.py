@@ -102,6 +102,12 @@ async def get_business_branches(
     db: AsyncSession = Depends(get_db),
 ) -> list[BranchOut]:
     branches = await list_branches(db, ctx.business.id)
+    pin = ctx.branch_pin
+    if pin is not None:
+        # Not a secrets question — branch ids are the handle every scoped endpoint takes
+        # as a parameter, so handing a pinned actor the full list hands them the map of
+        # what to try.
+        branches = [b for b in branches if b.id == pin]
     return [BranchOut.model_validate(b) for b in branches]
 
 
@@ -149,7 +155,9 @@ async def list_business_employees(
     db: AsyncSession = Depends(get_db),
     include_inactive: bool = True,
 ) -> list[EmployeeOut]:
-    rows = await list_employees(db, ctx.business.id, include_inactive=include_inactive)
+    rows = await list_employees(
+        db, ctx.business.id, include_inactive=include_inactive, branch_id=ctx.branch_pin
+    )
     return [EmployeeOut.model_validate(r) for r in rows]
 
 

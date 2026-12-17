@@ -1012,3 +1012,92 @@ async def test_deactivating_through_the_generic_field_cannot_skip_the_reason(
     )
     assert back.status_code == 200, back.text
     assert back.json()["is_active"] is True
+
+
+# ------------------------- F4: derived signals are not client-writable -------
+# Found by attacking the running server after the frontend started sending these
+# fields again. The columns are the backend's own conclusions — a hire sets
+# has_employees/employees_have_phones, a created branch sets has_multiple_branches —
+# and BusinessUpdate also accepted them, so:
+#   hire -> (1,1,0); add branch -> (1,1,1); PATCH all false -> (0,0,0)
+# while the membership and the branch rows were still in the database, with nothing
+# recomputing them on read. Create keeps accepting them (declared onboarding intent).
+
+@pytest.mark.parametrize(
+    "field, idx",
+    [
+        ("has_employees", 1),
+        ("employees_have_phones", 2),
+        ("has_multiple_branches", 3),
+    ],
+)
+async def test_derived_signals_cannot_be_erased_by_patch(
+    client: AsyncClient, field: str, idx: int
+) -> None:
+    business_id, auth = await _owner(
+        client, f"080312{4000 + idx:05d}", f"signal{idx}@e.ng", f"Signal {idx} Owner"
+    )
+    token = auth["access_token"]
+    roles = await client.get(f"/api/v1/businesses/{business_id}/roles", headers=headers(token))
+    cashier = next(r for r in roles.json() if r["name"] == "Cashier")
+    await _hire(
+        client, auth, business_id,
+        role_id=cashier["id"], phone=f"080512{4000 + idx:05d}",
+        email=f"worker{idx}@e.ng", full_name="Worker",
+    )
+    await client.post(
+        f"/api/v1/businesses/{business_id}/branches", headers=headers(token), json={"name": "Stall 2"}
+    )
+
+    before = (await client.get(f"/api/v1/businesses/{business_id}", headers=headers(token))).json()
+    assert before["has_employees"] is True, before
+    assert before["has_multiple_branches"] is True, before
+    assert before["employees_have_phones"] is True, before
+
+    res = await client.patch(
+        f"/api/v1/businesses/{business_id}", headers=headers(token), json={field: False}
+    )
+    assert res.status_code == 422, (
+        f"PATCH {field}=False returned {res.status_code}; the derived column is still "
+        "client-writable"
+    )
+    assert field in res.text
+
+    after = (await client.get(f"/api/v1/businesses/{business_id}", headers=headers(token))).json()
+    assert after[field] is True, f"{field} was erased anyway: {after[field]}"
+
+    # The membership and the branch are untouched, which is the point: the data was
+    # always there, only the summary column was lying.
+    staff = await client.get(f"/api/v1/businesses/{business_id}/employees", headers=headers(token))
+    assert len(staff.json()) == 2, staff.json()
+    branches = await client.get(f"/api/v1/businesses/{business_id}/branches", headers=headers(token))
+    assert len(branches.json()) == 2, branches.json()
+
+
+async def test_a_normal_business_patch_still_works(client: AsyncClient) -> None:
+    """The guard must not have turned the whole endpoint into a refusal."""
+    business_id, auth = await _owner(client, "08031119001", "plain@e.ng", "Plain Owner")
+    res = await client.patch(
+        f"/api/v1/businesses/{business_id}",
+        headers=headers(auth["access_token"]),
+        json={"name": "Renamed shop", "timezone": "UTC", "currency": "NGN"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["name"] == "Renamed shop"
+    assert res.json()["timezone"] == "UTC"
+
+
+async def test_create_still_accepts_declared_onboarding_signals(client: AsyncClient) -> None:
+    """Documented boundary: intent at creation, derivation afterwards."""
+    auth = await register_verified(client, phone="08031119002", email="intent@e.ng", full_name="Intent Owner")
+    resp = await client.post(
+        "/api/v1/businesses",
+        headers=headers(auth["access_token"]),
+        json={
+            "name": "Declared shop", "category": "frozen_food",
+            "has_employees": True, "has_multiple_branches": True,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["has_employees"] is True
+    assert resp.json()["has_multiple_branches"] is True

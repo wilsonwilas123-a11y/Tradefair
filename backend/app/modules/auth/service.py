@@ -12,7 +12,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.core.config import LOCAL_ENVIRONMENTS, get_settings
 from app.core.rate_limit import otp_request_limiter
 from app.core.security import (
     PASSWORD_RESET,
@@ -583,10 +583,15 @@ async def request_password_reset(
             payload.identifier_type,
         )
 
+    # The token is a bearer credential that changes a password. Returning it outside
+    # production was meant as a local convenience but the condition was written as
+    # "anything except production", so staging — which can hold real accounts — handed
+    # it to any caller who POSTed an identifier. It is now echoed only where the whole
+    # app is a sandbox, and a test pins that.
     return PasswordResetResponse(
         message=_RESET_GENERIC_MESSAGE,
         expires_in_minutes=ttl,
-        reset_token=None if settings.APP_ENV == "production" else reset_token,
+        reset_token=reset_token if settings.APP_ENV in LOCAL_ENVIRONMENTS else None,
     )
 
 
@@ -908,16 +913,19 @@ async def authenticate_oauth_user(
 
     if payload.provider == "google":
         if not settings.GOOGLE_CLIENT_ID:
+            # 503, not 500: nothing broke here, the feature is simply not wired up.
+            # A 5xx on an unauthenticated route pages whoever owns error alerting and
+            # teaches an attacker that the endpoint is reachable but half-built.
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Google OAuth not configured.",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Google sign-in is not configured on this deployment.",
             )
         user_info = await _verify_google_token(payload.id_token)
     elif payload.provider == "apple":
         if not settings.APPLE_CLIENT_ID:
             raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Apple OAuth not configured.",
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Apple sign-in is not configured on this deployment.",
             )
         user_info = await _verify_apple_token(payload.id_token)
     else:

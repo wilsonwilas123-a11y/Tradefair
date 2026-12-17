@@ -349,9 +349,10 @@ async def _append_payment(
 
 
 async def record_sale_payment(
-    db: AsyncSession, business_id: str, sale_id: str, actor: User, payload: dict[str, Any]
+    db: AsyncSession, business_id: str, sale_id: str, actor: User, payload: dict[str, Any],
+    *, branch_pin: str | None = None,
 ) -> dict[str, Any]:
-    sale = await _get_sale_row(db, business_id, sale_id)
+    sale = await _get_sale_row(db, business_id, sale_id, branch_pin=branch_pin)
     if sale.status == SaleStatus.VOIDED.value:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="This invoice has been voided."
@@ -379,7 +380,7 @@ async def record_sale_payment(
 
 async def refund_sale_payment(
     db: AsyncSession, business_id: str, sale_id: str, payment_id: str, actor: User,
-    payload: dict[str, Any],
+    payload: dict[str, Any], *, branch_pin: str | None = None,
 ) -> dict[str, Any]:
     """Append a negative payment that points back at the one it reverses.
 
@@ -387,7 +388,7 @@ async def refund_sale_payment(
     trader's cash history, which is precisely the "silently overwrite financial
     records" failure the brief rules out.
     """
-    sale = await _get_sale_row(db, business_id, sale_id)
+    sale = await _get_sale_row(db, business_id, sale_id, branch_pin=branch_pin)
     original = await db.scalar(
         select(SalePayment).where(SalePayment.id == payment_id, SalePayment.sale_id == sale.id)
     )
@@ -456,10 +457,10 @@ async def refund_sale_payment(
 
 async def void_sale(
     db: AsyncSession, business_id: str, seller_code: str, sale_id: str, actor: User,
-    payload: dict[str, Any],
+    payload: dict[str, Any], *, branch_pin: str | None = None,
 ) -> dict[str, Any]:
     """Cancel an invoice: stock back out, money dealt with explicitly, rows preserved."""
-    sale = await _get_sale_row(db, business_id, sale_id)
+    sale = await _get_sale_row(db, business_id, sale_id, branch_pin=branch_pin)
     if sale.status == SaleStatus.VOIDED.value:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="This invoice is already voided."
@@ -574,11 +575,15 @@ async def void_sale(
     }
 
 
-async def get_sale(db: AsyncSession, business_id: str, sale_id: str) -> dict[str, Any]:
-    return _sale_out(await _get_sale_row(db, business_id, sale_id))
+async def get_sale(
+    db: AsyncSession, business_id: str, sale_id: str, *, branch_pin: str | None = None
+) -> dict[str, Any]:
+    return _sale_out(await _get_sale_row(db, business_id, sale_id, branch_pin=branch_pin))
 
 
-async def _get_sale_row(db: AsyncSession, business_id: str, sale_id: str) -> Sale:
+async def _get_sale_row(
+    db: AsyncSession, business_id: str, sale_id: str, *, branch_pin: str | None = None
+) -> Sale:
     # The relationships are always loaded: _sale_out() touches them, and a lazy
     # load inside an async request would raise MissingGreenlet instead of working.
     stmt = (
@@ -586,6 +591,11 @@ async def _get_sale_row(db: AsyncSession, business_id: str, sale_id: str) -> Sal
         .where(Sale.id == sale_id, Sale.business_id == business_id)
         .options(selectinload(Sale.items), selectinload(Sale.payments))
     )
+    # Filtering the SELECT rather than checking afterwards means a branch-confined
+    # actor cannot void, refund or pay an invoice at another stall even by guessing
+    # its id: the row is simply not there for them, same 404 as another business's.
+    if branch_pin is not None:
+        stmt = stmt.where(Sale.branch_id == branch_pin)
     sale = await db.scalar(stmt)
     if sale is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Sale not found.")

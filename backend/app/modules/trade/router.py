@@ -209,7 +209,7 @@ async def list_products(
 ) -> list[dict[str, Any]]:
     return await catalogue.list_products(
         db, ctx.business.id, search=search, include_inactive=include_inactive,
-        branch_id=branch_id,
+        branch_id=ctx.scope_branch(branch_id),
     )
 
 
@@ -220,7 +220,9 @@ async def get_product(
     ctx: BusinessContext = Depends(require_business_access("inventory:read")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    return await catalogue.get_product(db, ctx.business.id, product_id, branch_id=branch_id)
+    return await catalogue.get_product(
+        db, ctx.business.id, product_id, branch_id=ctx.scope_branch(branch_id)
+    )
 
 
 @router.patch("/products/{product_id}", response_model=ProductOut)
@@ -249,7 +251,10 @@ async def receive_stock(
     return await catalogue.receive_stock(
         db, ctx.business.id, current_user,
         {
-            "branch_id": payload.branch_id,
+            # A pinned actor can only ever move stock at their own branch; the
+            # request's branch_id is narrowed, not merely checked, so omitting it
+            # lands on their stall instead of on the headquarters branch.
+            "branch_id": ctx.scope_branch(payload.branch_id),
             "note": payload.note,
             "occurred_at": payload.occurred_at,
             "lines": [line.model_dump() for line in payload.lines],
@@ -264,9 +269,9 @@ async def adjust_stock(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    return await catalogue.adjust_stock(
-        db, ctx.business.id, current_user, payload.model_dump()
-    )
+    body = payload.model_dump()
+    body["branch_id"] = ctx.scope_branch(body.get("branch_id"))
+    return await catalogue.adjust_stock(db, ctx.business.id, current_user, body)
 
 
 @router.get("/stock/movements", response_model=list[MovementOut])
@@ -279,7 +284,7 @@ async def list_movements(
     db: AsyncSession = Depends(get_db),
 ) -> list[MovementOut]:
     rows = await catalogue.list_movements(
-        db, ctx.business.id, product_id=product_id, branch_id=branch_id,
+        db, ctx.business.id, product_id=product_id, branch_id=ctx.scope_branch(branch_id),
         kind=kind.value if kind else None, limit=limit,
     )
     return [MovementOut.model_validate(row) for row in rows]
@@ -296,6 +301,9 @@ async def create_sale(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     body = payload.model_dump()
+    # Scope before the ledger stamps the row: `resolve_branch` only proves the branch
+    # belongs to the *business*, never that it belongs to the caller.
+    body["branch_id"] = ctx.scope_branch(body.get("branch_id"))
     return await sales.create_sale(
         db,
         ctx.business.id,
@@ -330,7 +338,8 @@ async def list_sales(
     return await sales.list_sales(
         db, ctx.business.id, status_filter=sale_status.value if sale_status else None,
         customer_id=customer_id,
-        branch_id=branch_id, date_from=start, date_to=end, limit=limit, offset=offset,
+        branch_id=ctx.scope_branch(branch_id),
+        date_from=start, date_to=end, limit=limit, offset=offset,
     )
 
 
@@ -340,7 +349,7 @@ async def get_sale(
     ctx: BusinessContext = Depends(require_business_access("sales:read")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    return await sales.get_sale(db, ctx.business.id, sale_id)
+    return await sales.get_sale(db, ctx.business.id, sale_id, branch_pin=ctx.branch_pin)
 
 
 @router.post("/sales/{sale_id}/payments", status_code=status.HTTP_201_CREATED)
@@ -352,7 +361,8 @@ async def record_sale_payment(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await sales.record_sale_payment(
-        db, ctx.business.id, sale_id, current_user, payload.model_dump()
+        db, ctx.business.id, sale_id, current_user, payload.model_dump(),
+        branch_pin=ctx.branch_pin,
     )
 
 
@@ -366,7 +376,8 @@ async def refund_sale_payment(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await sales.refund_sale_payment(
-        db, ctx.business.id, sale_id, payment_id, current_user, payload.model_dump()
+        db, ctx.business.id, sale_id, payment_id, current_user, payload.model_dump(),
+        branch_pin=ctx.branch_pin,
     )
 
 
@@ -380,7 +391,7 @@ async def void_sale(
 ) -> dict[str, Any]:
     return await sales.void_sale(
         db, ctx.business.id, ctx.business.seller_code, sale_id, current_user,
-        payload.model_dump(),
+        payload.model_dump(), branch_pin=ctx.branch_pin,
     )
 
 
@@ -394,8 +405,10 @@ async def create_expense(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    body = payload.model_dump()
+    body["branch_id"] = ctx.scope_branch(body.get("branch_id"))
     return await ledger.create_expense(
-        db, ctx.business.id, ctx.business.currency, current_user, payload.model_dump()
+        db, ctx.business.id, ctx.business.currency, current_user, body
     )
 
 
@@ -412,7 +425,8 @@ async def list_expenses(
     if date_from or date_to:
         start, end, _labels = window_bounds(date_from or date_to, date_to or date_from)
     return await ledger.list_expenses(
-        db, ctx.business.id, category=category, date_from=start, date_to=end, limit=limit
+        db, ctx.business.id, category=category, date_from=start, date_to=end, limit=limit,
+        branch_id=ctx.branch_pin,
     )
 
 
@@ -425,7 +439,8 @@ async def pay_expense(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await ledger.mark_expense_paid(
-        db, ctx.business.id, expense_id, current_user, payload.model_dump(exclude_unset=True)
+        db, ctx.business.id, expense_id, current_user, payload.model_dump(exclude_unset=True),
+        branch_pin=ctx.branch_pin,
     )
 
 
@@ -438,7 +453,8 @@ async def void_expense(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await ledger.void_expense(
-        db, ctx.business.id, expense_id, current_user, payload.model_dump()
+        db, ctx.business.id, expense_id, current_user, payload.model_dump(),
+        branch_pin=ctx.branch_pin,
     )
 
 
@@ -502,11 +518,15 @@ async def void_bill(
 async def get_dashboard(
     date_from: date | None = Query(default=None),
     date_to: date | None = Query(default=None),
+    branch_id: str | None = Query(default=None, max_length=36),
     ctx: BusinessContext = Depends(require_business_access("financials:read")),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    # Without this a branch manager with financials:read got the whole company's P&L
+    # while every list endpoint above was confined to their stall.
     return await dashboard.summarize(
-        db, ctx.business, date_from=date_from, date_to=date_to
+        db, ctx.business, date_from=date_from, date_to=date_to,
+        branch_id=ctx.scope_branch(branch_id),
     )
 
 

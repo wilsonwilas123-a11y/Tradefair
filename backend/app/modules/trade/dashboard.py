@@ -89,20 +89,29 @@ async def summarize(
     *,
     date_from: date | None = None,
     date_to: date | None = None,
+    branch_id: str | None = None,
 ) -> dict[str, Any]:
+    """P&L and balances for a window, optionally confined to one branch.
+
+    `branch_id=None` means the whole business, which is what an owner or a member with
+    no branch assignment gets. When it is set, every figure that can be attributed to a
+    stall is: sales, the cash they took, expenses, and the open balances built from
+    them. Supplier bills are deliberately *not* filtered — `supplier_bills` has no branch
+    column, so there is nothing honest to scope on and inventing one would make the
+    number look attributable when it is not.
+    """
     start, end, labels = window_bounds(date_from, date_to)
     business_id = business.id
 
-    sales = list(
-        await db.scalars(
-            select(Sale).where(
-                Sale.business_id == business_id,
-                Sale.status != SaleStatus.VOIDED.value,
-                Sale.occurred_at >= start,
-                Sale.occurred_at < end,
-            )
-        )
-    )
+    sale_conditions = [
+        Sale.business_id == business_id,
+        Sale.status != SaleStatus.VOIDED.value,
+        Sale.occurred_at >= start,
+        Sale.occurred_at < end,
+    ]
+    if branch_id:
+        sale_conditions.append(Sale.branch_id == branch_id)
+    sales = list(await db.scalars(select(Sale).where(*sale_conditions)))
     revenue = sum(sale.total_minor for sale in sales)
     invoiced_gross = sum(sale.subtotal_minor for sale in sales)
     discounts = sum(sale.discount_minor for sale in sales)
@@ -133,31 +142,48 @@ async def summarize(
     else:
         rows = []
 
-    cash_received = await db.scalar(
-        select(func.coalesce(func.sum(SalePayment.amount_minor), 0)).where(
-            SalePayment.business_id == business_id,
-            SalePayment.paid_at >= start,
-            SalePayment.paid_at < end,
+    if branch_id:
+        # SalePayment carries no branch of its own, so it is scoped through the invoice
+        # it belongs to. Left unscoped this would show a stall cash it never took.
+        branch_sale_ids = select(Sale.id).where(
+            Sale.business_id == business_id, Sale.branch_id == branch_id
         )
-    )
-    expenses_rows = list(
-        await db.scalars(
-            select(Expense).where(
-                Expense.business_id == business_id,
-                Expense.status != RecordStatus.VOIDED.value,
-                Expense.incurred_at >= start,
-                Expense.incurred_at < end,
+        cash_received = await db.scalar(
+            select(func.coalesce(func.sum(SalePayment.amount_minor), 0)).where(
+                SalePayment.business_id == business_id,
+                SalePayment.sale_id.in_(branch_sale_ids),
+                SalePayment.paid_at >= start,
+                SalePayment.paid_at < end,
             )
         )
-    )
-    expenses = sum(expense.amount_minor for expense in expenses_rows)
-    expenses_paid_in_window = await db.scalar(
-        select(func.coalesce(func.sum(Expense.amount_minor), 0)).where(
-            Expense.business_id == business_id,
-            Expense.status != RecordStatus.VOIDED.value,
-            Expense.paid_at >= start,
-            Expense.paid_at < end,
+    else:
+        cash_received = await db.scalar(
+            select(func.coalesce(func.sum(SalePayment.amount_minor), 0)).where(
+                SalePayment.business_id == business_id,
+                SalePayment.paid_at >= start,
+                SalePayment.paid_at < end,
+            )
         )
+    expense_conditions = [
+        Expense.business_id == business_id,
+        Expense.status != RecordStatus.VOIDED.value,
+        Expense.incurred_at >= start,
+        Expense.incurred_at < end,
+    ]
+    if branch_id:
+        expense_conditions.append(Expense.branch_id == branch_id)
+    expenses_rows = list(await db.scalars(select(Expense).where(*expense_conditions)))
+    expenses = sum(expense.amount_minor for expense in expenses_rows)
+    paid_conditions = [
+        Expense.business_id == business_id,
+        Expense.status != RecordStatus.VOIDED.value,
+        Expense.paid_at >= start,
+        Expense.paid_at < end,
+    ]
+    if branch_id:
+        paid_conditions.append(Expense.branch_id == branch_id)
+    expenses_paid_in_window = await db.scalar(
+        select(func.coalesce(func.sum(Expense.amount_minor), 0)).where(*paid_conditions)
     )
     bill_payments = await db.scalar(
         select(func.coalesce(func.sum(BillPayment.amount_minor), 0)).where(
@@ -168,18 +194,20 @@ async def summarize(
     )
 
     # --- balances that are deliberately *not* window-bound -------------------
-    all_open_sales = list(
-        await db.scalars(
-            select(Sale).where(
-                Sale.business_id == business_id, Sale.status != SaleStatus.VOIDED.value
+    open_conditions = [Sale.business_id == business_id, Sale.status != SaleStatus.VOIDED.value]
+    if branch_id:
+        open_conditions.append(Sale.branch_id == branch_id)
+    all_open_sales = list(await db.scalars(select(Sale).where(*open_conditions)))
+    total_invoiced = sum(sale.total_minor for sale in all_open_sales)
+    collected_conditions = [SalePayment.business_id == business_id]
+    if branch_id:
+        collected_conditions.append(
+            SalePayment.sale_id.in_(
+                select(Sale.id).where(Sale.business_id == business_id, Sale.branch_id == branch_id)
             )
         )
-    )
-    total_invoiced = sum(sale.total_minor for sale in all_open_sales)
     total_collected = await db.scalar(
-        select(func.coalesce(func.sum(SalePayment.amount_minor), 0)).where(
-            SalePayment.business_id == business_id
-        )
+        select(func.coalesce(func.sum(SalePayment.amount_minor), 0)).where(*collected_conditions)
     )
     open_bill_rows = list(
         await db.scalars(

@@ -2,6 +2,7 @@
 Security middleware and utilities for multi-layer protection.
 """
 from datetime import timedelta
+from functools import lru_cache
 from typing import Callable, Optional
 from urllib.parse import unquote
 import json
@@ -13,12 +14,18 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from app.core.config import Settings, get_settings
+from app.core.rate_limit import RedisGlobalWindow
 from app.core.security import decode_token
 from app.core.time import utc_now
 
 
 class RateLimiter:
-    """In-memory rate limiter with sliding window."""
+    """In-memory rate limiter with sliding window.
+
+    Process-local by construction: `REDIS_URL` switches the middleware to
+    `RedisGlobalWindow` (see `app/core/rate_limit.py`) so the budget is shared
+    across workers instead of multiplied by them.
+    """
 
     def __init__(self):
         self._requests: dict[str, list[float]] = {}
@@ -36,13 +43,18 @@ class RateLimiter:
             }
             self._last_cleanup = now
 
-    def is_allowed(
+    async def is_allowed(
         self,
         key: str,
         max_requests: int,
         window_seconds: int,
     ) -> tuple[bool, dict[str, int]]:
-        """Check if request is allowed under rate limit."""
+        """Check if request is allowed under rate limit.
+
+        Awaited even though this implementation is CPU-trivial: the shared Redis
+        variant behind it does I/O, and the middleware must not care which one it
+        is holding.
+        """
         self._cleanup()
         now = time.time()
         window_start = now - window_seconds
@@ -70,6 +82,27 @@ class RateLimiter:
 
 # Global rate limiter instance
 rate_limiter = RateLimiter()
+
+
+@lru_cache(maxsize=4)
+def _shared_window(redis_url: str) -> RedisGlobalWindow:
+    from redis.asyncio import Redis as AsyncRedis
+
+    return RedisGlobalWindow(AsyncRedis.from_url(redis_url, decode_responses=True))
+
+
+def get_window_limiter() -> RateLimiter | RedisGlobalWindow:
+    """The counter the global limiter charges requests to.
+
+    Redis when `REDIS_URL` is configured — that is the only way the published
+    100 req/60 s means 100 req/60 s for the deployment rather than per worker —
+    and the in-process instance otherwise, which keeps a single-worker dev box
+    running with no extra service.
+    """
+    url = get_settings().REDIS_URL
+    if url:
+        return _shared_window(url)
+    return rate_limiter
 
 
 # Health probes live at the root, outside /api/v1, and must stay reachable to an
@@ -272,11 +305,13 @@ async def rate_limit_middleware(
     else:
         buckets.append((get_client_identifier(request, app_settings), limit))
 
-    # Check rate limit
+    # Check rate limit. The store is shared across workers when REDIS_URL is set;
+    # see get_window_limiter().
+    limiter = get_window_limiter()
     allowed = True
     headers: dict[str, int] = {"limit": limit, "remaining": limit, "reset": 0}
     for key, bucket_limit in buckets:
-        allowed, headers = rate_limiter.is_allowed(key, bucket_limit, window)
+        allowed, headers = await limiter.is_allowed(key, bucket_limit, window)
         if not allowed:
             break
     if not allowed:

@@ -177,7 +177,8 @@ async def _employee_view(
 
 
 async def list_employees(
-    db: AsyncSession, business_id: str, *, include_inactive: bool = True
+    db: AsyncSession, business_id: str, *, include_inactive: bool = True,
+    branch_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """The staff list, with each person's effective permissions inline.
 
@@ -201,6 +202,11 @@ async def list_employees(
     )
     if not include_inactive:
         stmt = stmt.where(BusinessMembership.is_active.is_(True))
+    # A branch manager's staff list is their stall's, not the company's. Note the owner
+    # has branch_id NULL and is therefore not returned here: a pinned actor is being told
+    # who works beside them, not who owns the business.
+    if branch_id is not None:
+        stmt = stmt.where(BusinessMembership.branch_id == branch_id)
     rows = (await db.execute(stmt)).all()
     return [
         await _employee_view(
@@ -228,7 +234,11 @@ async def add_employee(
     )
     if role is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Role not found.")
-    branch = await _resolve_branch(db, business.id, _clean(payload.get("branch_id")))
+    # The caller's own assignment wins over whatever branch the request names:
+    # hiring "into stall 2" from stall 1 is the same overreach as selling there.
+    branch = await _resolve_branch(
+        db, business.id, ctx.scope_branch(_clean(payload.get("branch_id")))
+    )
 
     phone = _clean(payload.get("phone"))
     email = _clean(payload.get("email"))
@@ -401,7 +411,9 @@ async def update_employee(
             membership.role_id = role.id
 
     if "branch_id" in payload:
-        branch = await _resolve_branch(db, business_id, _clean(payload.get("branch_id")))
+        branch = await _resolve_branch(
+            db, business_id, ctx.scope_branch(_clean(payload.get("branch_id")))
+        )
         new_branch = branch.id if branch else None
         if new_branch != membership.branch_id:
             changed["branch_id"] = {"from": membership.branch_id, "to": new_branch}
