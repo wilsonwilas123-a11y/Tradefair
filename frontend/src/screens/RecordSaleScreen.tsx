@@ -14,6 +14,7 @@ import {
   SafeAreaView,
   Alert,
   Platform,
+  useWindowDimensions,
 } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
 import { Button, Input, Chip } from '@components/common';
@@ -38,6 +39,10 @@ interface SaleItem {
 const paymentMethods = ['Cash', 'Bank Transfer', 'POS', 'Credit'];
 
 export const RecordSaleScreen: React.FC<RecordSaleScreenProps> = ({ navigation }) => {
+  const { width: windowWidth } = useWindowDimensions();
+  const horizontalInset = windowWidth < 360 ? 16 : windowWidth >= 700 ? 32 : spacing.pageMargin;
+  const contentMaxWidth = windowWidth >= 700 ? 640 : 560;
+  const stackInputs = windowWidth < 380;
   const [productName, setProductName] = useState('');
   const [quantity, setQuantity] = useState('1');
   const [unitPrice, setUnitPrice] = useState('');
@@ -111,7 +116,7 @@ export const RecordSaleScreen: React.FC<RecordSaleScreenProps> = ({ navigation }
   return (
     <SafeAreaView style={styles.safeArea}>
       {/* Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingHorizontal: horizontalInset }]}>
         <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backButton}>
           <Icon name="arrow-back" size={24} color={colors.onSurface} />
         </TouchableOpacity>
@@ -121,7 +126,7 @@ export const RecordSaleScreen: React.FC<RecordSaleScreenProps> = ({ navigation }
 
       <KeyboardAwareScrollView
         style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[styles.scrollContent, { paddingHorizontal: horizontalInset, width: '100%', maxWidth: contentMaxWidth + horizontalInset * 2, alignSelf: 'center' }]}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
       >
@@ -137,7 +142,7 @@ export const RecordSaleScreen: React.FC<RecordSaleScreenProps> = ({ navigation }
             containerStyle={styles.input}
           />
 
-          <View style={styles.row}>
+          <View style={[styles.row, stackInputs && styles.rowStacked]}>
             <Input
               label="Quantity"
               value={quantity}
@@ -209,7 +214,7 @@ export const RecordSaleScreen: React.FC<RecordSaleScreenProps> = ({ navigation }
 
       {/* Footer with Total */}
       {items.length > 0 && (
-        <View style={styles.footer}>
+        <View style={[styles.footer, { paddingHorizontal: horizontalInset }]}>
           <View style={styles.totalRow}>
             <Text style={styles.totalLabel}>Total</Text>
             <Text style={styles.totalAmount}>{formatNaira(calculateTotal())}</Text>
@@ -272,6 +277,9 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     gap: spacing.gutterMd,
+  },
+  rowStacked: {
+    flexDirection: 'column',
   },
   halfInput: {
     flex: 1,

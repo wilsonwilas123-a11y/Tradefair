@@ -14,6 +14,7 @@ import {
   SafeAreaView,
   RefreshControl,
   Platform,
+  useWindowDimensions,
 } from 'react-native';
 import { Button } from '@components/common';
 import { colors, typography, spacing, borderRadius } from '@theme';
@@ -43,6 +44,9 @@ export const HomeWorkspaceScreen: React.FC<HomeWorkspaceScreenProps> = ({
   businessName,
   businessId,
 }) => {
+  const { width: windowWidth } = useWindowDimensions();
+  const horizontalInset = windowWidth < 360 ? 16 : windowWidth >= 700 ? 32 : spacing.pageMargin;
+  const contentMaxWidth = windowWidth >= 700 ? 760 : 560;
   const [refreshing, setRefreshing] = useState(false);
   const [stats, setStats] = useState<DashboardStats>({
     todaySales: 148500,
@@ -97,7 +101,7 @@ export const HomeWorkspaceScreen: React.FC<HomeWorkspaceScreenProps> = ({
   return (
     <SafeAreaView style={styles.safeArea}>
       {/* Header */}
-      <View style={styles.header}>
+      <View style={[styles.header, { paddingHorizontal: horizontalInset }]}>
         <View>
           <Text style={styles.greeting}>Welcome back</Text>
           <Text style={styles.businessName}>{businessName}</Text>
@@ -109,7 +113,7 @@ export const HomeWorkspaceScreen: React.FC<HomeWorkspaceScreenProps> = ({
 
       <ScrollView
         style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[styles.scrollContent, { paddingHorizontal: horizontalInset, width: '100%', maxWidth: contentMaxWidth + horizontalInset * 2, alignSelf: 'center' }]}
         showsVerticalScrollIndicator={false}
         refreshControl={
           <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />

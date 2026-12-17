@@ -21,7 +21,7 @@ import { LoginScreen } from './src/screens/auth';
 import { SignupScreen } from './src/screens/auth';
 import { ForgotPasswordScreen } from './src/screens/auth';
 import { VerificationScreen } from './src/screens/auth';
-import { OnboardingScreen } from './src/screens/OnboardingScreen';
+import { AppLaunchIntroScreen } from './src/screens/AppLaunchIntroScreen';
 import { HomeWorkspaceScreen } from './src/screens/HomeWorkspaceScreen';
 import { RecordSaleScreen } from './src/screens/RecordSaleScreen';
 import { apiService } from './src/services/api';
@@ -33,9 +33,13 @@ const Stack = createNativeStackNavigator();
 function App(): React.JSX.Element {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isRestoringSession, setIsRestoringSession] = useState(true);
-  const [hasSeenOnboarding, setHasSeenOnboarding] = useState<boolean | null>(null);
+  const [hasCompletedLaunchIntro, setHasCompletedLaunchIntro] = useState(false);
   const [needsPhoneLink, setNeedsPhoneLink] = useState(false);
   const [currentBusiness, setCurrentBusiness] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
+  const [pendingBusiness, setPendingBusiness] = useState<{
     id: string;
     name: string;
   } | null>(null);
@@ -48,16 +52,12 @@ function App(): React.JSX.Element {
 
   useEffect(() => {
     let mounted = true;
-    Promise.all([
-      apiService.restoreSession().catch(() => null),
-      SecureStore.getItemAsync('tradefair_onboarding_seen').catch(() => null),
-    ]).then(([restoredUser, seenFlag]) => {
+    apiService.restoreSession().catch(() => null).then((restoredUser) => {
       if (!mounted) {
         return;
       }
       setIsAuthenticated(restoredUser !== null);
       setNeedsPhoneLink(restoredUser !== null && restoredUser.phone === null);
-      setHasSeenOnboarding(seenFlag === '1');
       setIsRestoringSession(false);
     });
     return () => {
@@ -117,13 +117,19 @@ function App(): React.JSX.Element {
   const handleBusinessSetupContinue = async (data: BusinessSetupFormData) => {
     const response = await apiService.createBusinessProfile(data);
     if (response.success && response.data) {
-      setCurrentBusiness({
+      setPendingBusiness({
         id: response.data.id,
         name: response.data.name,
       });
-      Alert.alert('Success', 'Business profile created successfully!');
     } else {
-      Alert.alert('Error', response.error || 'Failed to create business profile');
+      throw new Error(response.error || 'Failed to create business profile');
+    }
+  };
+
+  const handleBusinessSetupComplete = () => {
+    if (pendingBusiness) {
+      setCurrentBusiness(pendingBusiness);
+      setPendingBusiness(null);
     }
   };
 
@@ -152,14 +158,9 @@ function App(): React.JSX.Element {
     setNeedsPhoneLink(false);
   };
 
-  const handleOnboardingDone = () => {
-    setHasSeenOnboarding(true);
-    void SecureStore.setItemAsync('tradefair_onboarding_seen', '1');
-  };
-
   // Block only while fonts are still loading (fall back to system font on error)
   const isLoading =
-    isRestoringSession || hasSeenOnboarding === null || (!fontsLoaded && !fontError);
+    isRestoringSession || (!fontsLoaded && !fontError);
 
   if (isLoading) {
     return (
@@ -169,8 +170,12 @@ function App(): React.JSX.Element {
     );
   }
 
-  if (!hasSeenOnboarding) {
-    return <OnboardingScreen onDone={handleOnboardingDone} />;
+  if (!hasCompletedLaunchIntro) {
+    return (
+      <SafeAreaProvider>
+        <AppLaunchIntroScreen onDone={() => setHasCompletedLaunchIntro(true)} />
+      </SafeAreaProvider>
+    );
   }
 
   if (needsPhoneLink) {
@@ -261,6 +266,7 @@ function App(): React.JSX.Element {
                     <BusinessSetupScreen
                       {...props}
                       onContinue={handleBusinessSetupContinue}
+                      onComplete={handleBusinessSetupComplete}
                       onSkip={handleBusinessSetupSkip}
                     />
                   )}

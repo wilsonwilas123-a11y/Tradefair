@@ -445,6 +445,15 @@ class APIService {
         operating_type: data.businessType,
         country_code: data.country,
         state: data.state,
+        ...(data.description ? { description: data.description } : {}),
+        ...(data.city ? { city: data.city } : {}),
+        ...(data.address ? { address: data.address } : {}),
+        ...(data.phone ? { phone: data.phone } : {}),
+        ...(data.email ? { email: data.email } : {}),
+        ...(data.currency ? { currency: data.currency } : {}),
+        ...(data.timezone ? { timezone: data.timezone } : {}),
+        ...(data.hasEmployees !== undefined ? { has_employees: data.hasEmployees } : {}),
+        ...(data.hasMultipleBranches !== undefined ? { has_multiple_branches: data.hasMultipleBranches } : {}),
       });
 
       return {

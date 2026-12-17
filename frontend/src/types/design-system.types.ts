@@ -83,4 +83,13 @@ export interface BusinessSetupFormData {
   businessType: 'retailer' | 'wholesaler' | 'both' | '';
   country: string;
   state: string;
+  description?: string;
+  city?: string;
+  address?: string;
+  phone?: string;
+  email?: string;
+  currency?: string;
+  timezone?: string;
+  hasEmployees?: boolean;
+  hasMultipleBranches?: boolean;
 }
