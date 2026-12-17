@@ -68,7 +68,19 @@ python scripts/jwt_keys.py jwks     # the exact public document peers fetch
 
 ## 4. The HS256 → RS256 cutover
 
-`JWT_ALLOW_HS256_LEGACY` is the migration lever.
+`JWT_ALLOW_HS256_LEGACY` is the migration lever, and it now **defaults to false**.
+
+Nothing was deployed to real users while HS256 was the only signer, so there is no
+population of pre-cutover sessions to protect and the lever has nothing to do. Leaving it
+open was an active cost: the HS256 branch verifies against `SECRET_KEY` and never consults
+the keyset, so anyone holding that secret can mint tokens that survive a rotation. Two
+guards are in force:
+
+- `create_app()` raises if `APP_ENV=production` and the window is open.
+- `decode_token()` raises `InvalidKeyError` on an HS256 token in any non-local environment
+  while `SECRET_KEY` is still the value committed to this repository.
+
+If a real cutover is ever needed (it is not, today), the steps below are the procedure.
 
 1. Deploy with it **true**. New tokens are RS256; tokens minted before the cutover
    (HS256, no `iss`/`aud`) still verify. Nothing is logged out.
@@ -121,5 +133,5 @@ absence for an oversight:
 | Private key leaked | `revoke --kid`, `rotate`, inform affected users, watch for replay until expiry |
 | Keyset directory lost (prod) | Restore from the secret manager version; if unrecoverable, generate a new keyset and accept that pre-loss tokens stop verifying — users re-login. This is why the directory must be backed up like any other secret. |
 | JWKS peers stale after rotation | Peers refetch on unknown `kid` and on the timer; worst case `JWT_JWKS_REFRESH_SECONDS`. Verify with `curl /.well-known/jwks.json`. |
-| Users logged out after cutover | `JWT_ALLOW_HS256_LEGACY=true` temporarily, and raise `JWT_ROTATED_KEY_RETENTION_DAYS` |
+| Users logged out after cutover | raise `JWT_ROTATED_KEY_RETENTION_DAYS` first. Opening `JWT_ALLOW_HS256_LEGACY` is **not** available as a fix in production — `create_app()` refuses to boot with the window open; users re-login instead |
 | `scripts/jwt_keys.py rotate` run against prod by mistake | The CLI refuses when `APP_ENV` is production |

@@ -206,6 +206,10 @@ Full detail with control status lives in `docs/SECURITY.md` §3 and
 4. **HS256 legacy window is a live second trust path.** While
    `JWT_ALLOW_HS256_LEGACY=true`, the shared secret still authenticates requests. It must
    be turned off deliberately (documented in `docs/KEY_MANAGEMENT.md` §4).
+   *Closed in `b701aee`: the flag now defaults to false, production refuses to boot with it
+   open, and outside local environments HS256 is refused while `SECRET_KEY` is still the value
+   committed to this repository. This audit finding came from reading the code; the window was
+   only confirmed exploitable by minting an HS256 token against the running server.*
 5. **SQLite is the only routinely-tested engine in CI today.** Postgres-specific behaviour
    (schemas, `search_path`, role grants, `NUMERIC`, upsert semantics) has local proof but
    no automated pipeline. Priority 7 in the brief.

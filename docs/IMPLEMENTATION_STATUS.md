@@ -1,10 +1,11 @@
 # TradeFair — Implementation Status
 
-**As of:** 2026-12-15 · **Branch:** `main` · **Stage 5 code:** `343b09c`, repaired by the
-defect pass `99e7ddb`, completed by the staff/role endpoints `00f5b60`. **Stage reached:**
+**As of:** 2026-12-17 · **Branch:** `main` · **Stage 5 code:** `343b09c`, repaired by the
+defect pass `99e7ddb`, completed by the staff/role endpoints `00f5b60`, then attacked live and
+repaired in `b701aee` (stage 5c below). **Stage reached:**
 Stage 5 of the execution sequence (business management APIs) — **complete except branch-scoped
 access control**, which is not enforced anywhere (see "Named gaps"). Both engines green:
-200 passed + 2 skipped on SQLite, 202 passed on Postgres 18.6.
+212 passed + 2 skipped on SQLite, 214 passed on Postgres 18.6.
 Supersedes `TRADEFAIR_PROGRESS.md` (2026-12-09) and the "What Works Right Now"
 section of `BUILD_COMPLETE.md`, both of which are stale; both now carry a banner pointing here
 instead of being deleted.
@@ -26,6 +27,7 @@ no deployments, no paid infrastructure, no cloud accounts were created.
 | 3d | International eligibility: entitlement engine, plans/subscriptions/overrides, verified payment callbacks, audit trail | ✅ **done this session** → `docs/ENTITLEMENTS.md` |
 | 4 | Five-service preparation (registry, channel, health, schemas, roles, guide) | ✅ **done and verified this session** |
 | 5 | Business management APIs (products, sales, expenses, customers, debts, employees, branches) | ✅ **done this session** — catalogue, stock, sales/payments, expenses, bills, dashboard, debts, audit (27 routes) landed as `343b09c`, read back and repaired in a defect pass (`99e7ddb`, 17 bugs), then completed by employee and role management (`00f5b60`, 10 operations). **Caveat that keeps this off the "fully done" list:** `membership.branch_id` is recorded but never enforced, so multi-branch access control does not exist yet |
+| 5c | Live infiltration of the running server | ✅ **done this session** — the real uvicorn process attacked over a socket (78 operations, 63 paths): 2 exploitable findings fixed in `b701aee` (attacker-chosen rate-limit key, HS256 window open by default), 2 recorded as open (F3 branch scoping, F4 client-erasable derived signals), and the isolation/RBAC/money/input results are tabulated under Stage 5c below |
 | 6 | Offline synchronization | ❌ not started |
 | 7 | Marketplace & communication | ❌ not started |
 | 8 | Analytics & AI | ❌ not started |
@@ -68,6 +70,7 @@ deviations recorded in its "Execution notes" section).
 | `343b09c` | feat(trade): business management APIs — catalogue, sales, expenses, bills, reporting |
 | `99e7ddb` | fix(trade): seventeen defects found by reading the stage 5 code back |
 | `00f5b60` | feat(staff): employee and role endpoints, plus the permission tests they unblocked |
+| `b701aee` | fix(security): rate-limit buckets keyed on what the caller cannot choose; HS256 window closed by default — both found by attacking the running server, each mutation-verified |
 
 ## Stage 5 defect pass
 
@@ -145,6 +148,59 @@ same thing in five years — and `test_owner_backfill_matches_the_live_registry`
 lists drift apart. It leaves hand-edited rows, the Cashier role, and non-system roles that
 happen to be called "Owner" untouched, which the roundtrip test seeds and asserts.
 
+## Stage 5c — attacking the running server (`b701aee`)
+
+Until this pass, every security claim in these docs came from in-process tests using the ASGI
+transport. This pass ran the real thing — `uvicorn app.main:app` on `0.0.0.0:8000`, SQLite at
+`tf_live.db`, the dev RS256 keyset, and a throwaway SMS webhook on `:8099` so the harness can
+read an OTP the way a phone would — and drove it over a real socket. The surface was taken from
+the running app's own `/openapi.json`: **78 operations across 63 paths**.
+
+Two findings were real enough to fix, and both were fixed in `b701aee`.
+
+| Finding | Evidence on the live server | Status |
+| --- | --- | --- |
+| **F1 — the rate limiter's bucket key was chosen by the attacker.** `get_client_identifier()` mixed `sha256(User-Agent)` into the key, so the 100 req/60 s budget was per header value, not per client. | 130 requests, fixed UA → **30 throttled**; 130 requests, fresh UA each → **0 throttled**. Consequence: credential stuffing, OTP flood and registration abuse were effectively unlimited. | fixed: key is now the verified token subject, or the observed origin; `X-Forwarded-For` only under `TRUST_PROXY_HEADERS` (off). After: rotating-UA → **30/130 throttled**, and 12 rotating-UA login guesses throttled from the 6th. |
+| **F2 — the HS256 migration window shipped open.** `JWT_ALLOW_HS256_LEGACY` defaulted to `true` and that branch verifies against `SECRET_KEY`, whose value is committed to this repo. | Re-signing claims with the repo secret returned **200**. It is *not* blanket impersonation: a forged `sub` with an invented or foreign `sid` is refused (`401 Session has been revoked or does not exist.`), because `sid` is bound to its user. What it does buy is a second signing key that survives RS256 rotation, usable forever against any session row an attacker obtains. | fixed: default `false`; production refuses to boot with it on; outside local environments HS256 is refused while `SECRET_KEY` is the repo default. After: HS256 with the repo secret → **401**. |
+
+IP-only keying would have been the obvious fix for F1 and the wrong one: traders reach us
+through carrier-grade NAT, so one exit address can be a whole market. Signed-in traffic is
+therefore bounded per account at the normal budget, with the shared-origin bucket widened by
+`RATE_LIMIT_SHARED_ORIGIN_FACTOR` (5) — verified on the wire: with the origin budget exhausted,
+a signed-in request still returned **200**.
+
+What held, measured rather than assumed:
+
+| Control | Probe | Result |
+| --- | --- | --- |
+| Tenant isolation | 31 authenticated probes of tenant A's business with tenant B's session — read, PATCH, void A's sale, pay into A's bill, hire B into A, rewrite/delete A's Cashier, add branch to A | **0 / 31 leaked**; every answer `404`; afterwards A's name unchanged, `planted_products=[]`, `sale_voided=None` |
+| Foreign ids *inside* payloads | product/supplier/role/branch ids belonging to another tenant | refused |
+| Auth | `alg=none`, tampered payload, refresh-as-access, access-as-refresh, replay after `logout-all`, unknown vs malicious `kid` | all refused; no 500 anywhere in the 78-operation sweep |
+| Enumeration | unknown account vs wrong password; `+234803…` vs `0803…`; email case | identical answers; phone normalised to one account (`409`); email folded |
+| Mass assignment | `PATCH /businesses/{id}` with `is_active`, `verification_status`, `owner_id`, `seller_code`, `id`, `created_at`, `currency`, `timezone`, compared stored-before vs stored-after | the first six **held**; `currency` and `timezone` do change — both are in `BusinessUpdate` deliberately, though a timezone edit silently moves every report boundary |
+| RBAC / entitlements | clerk listing roles, widening its own role, `financials:read` via `roles:manage`, built-in role rewrite, owner deactivation without reason, admin-only billing, plan override | `403` / refused; built-in roles immutable; subset rule holds |
+| Webhooks | forged, mis-signed, unsigned | refused (`503` when no provider is configured) |
+| Money invariants | negative qty, absurd amount, oversell, `client_reference` replay, 12 concurrent sales against 5 units | `422`/`409`; `409` on replay; 5 created, on-hand never negative |
+| Input abuse | `%`/`_%` wildcards, SQL-shaped search, null name, 100k-char name, reversed date range, `limit=-1`, `limit=1e9` | all refused; every protected operation answers `401`/`404` **before** validating input |
+
+**How this pass was wrong first, recorded because it matters.** The initial run reported 18
+"breaches"; 14 were the harness's fault, and trusting them would have produced a fix for
+nothing: (1) a helper used raw `httpx` without the `Authorization` header, so an authenticated
+sweep was measuring anonymous 401s; (2) the cross-tenant target list pointed tenant B at **B's
+own** business, so B read its own data and the script still called it a breach; (3) a
+mass-assignment check that printed only the HTTP status, where `404; stored is_active=1` means
+*held*, not breached — the correct check compares stored-before with stored-after; (4) every
+login was `422` because the field is `phone_or_email`, not `identifier`, which silently
+invalidated the throttle and enumeration results. The pass was rewritten and re-run until the
+numbers came from probes that could actually fail.
+
+**Still open from this pass.** F3 (branch scoping) and F4 (client-erasable derived onboarding
+signals) are recorded under "Named gaps"; neither was fixed here. The attack scripts live
+outside the repository — `/home/user/infil*.py`, `verify_fixes.py` and their reports — so
+nothing unreviewed was committed, which also means none of this runs in CI yet.
+
+---
+
 ## Named gaps this stage did not close
 
 - **Branch scoping does not exist.** `business_memberships.branch_id` is stored and returned,
@@ -154,6 +210,11 @@ happen to be called "Owner" untouched, which the roundtrip test seeds and assert
   another in the same business, and `GET /sales?branch_id=` returns any branch's records. The
   field is therefore honest only as assignment metadata, and the staff endpoints should not be
   read as having implemented per-branch permissions.
+  **Measured live (`b701aee` era, `infil3.py`):** a Cashier pinned to Main Branch sold against a
+  second stall → `201` with `branch_id` of the *other* branch; `GET /sales?branch_id=<other>` →
+  `200`, 1 row; `GET /stock/movements?branch_id=<other>` → `200`, 2 rows. The one thing that did
+  hold is stock receiving into another branch (`403`). So this is a cross-branch **write of money
+  records**, not merely a read problem, and it is the worst remaining gap in the backend.
 - **No invitations.** `POST /employees` needs an existing account and says so in the 404
   ("Ask them to register first — invitations are not supported yet").
 - **No ownership transfer, and no way to remove an owner.** Deliberate: `roles.role_id` is
@@ -161,8 +222,20 @@ happen to be called "Owner" untouched, which the roundtrip test seeds and assert
 - `employees_have_phones` is now set to `true` by inference when the first hired person has a
   phone number, which overwrites a "no" the owner gave in the survey with a fact about the
   staff they then hired. Defensible, but it is a silent change of meaning for that column.
+- **F4 — a client can erase what the server observed.** `has_employees`, `employees_have_phones`
+  and `has_multiple_branches` are derived from real events (`staff.py:305-308`,
+  `service.py:162-163`) but `BusinessUpdate` also accepts all three, so they can be overwritten
+  from either direction. Proven live: hire a cashier → `(1,1,0)`, add a branch → `(1,1,1)`, then
+  `PATCH` all three `false` → `(0,0,0)` while the cashier membership and the second branch are
+  still in the database. The signal does not self-heal: adding a *third* branch set
+  `has_multiple_branches` back to 1 but `has_employees` stayed 0 with a Cashier employed.
+  Nothing authorises on these columns today (grep finds no consumer outside the businesses
+  module), so this is a data-integrity and future-footgun defect, not a privilege escalation —
+  and the frontend pull `3da954b` started sending them again from the onboarding form, which is
+  how it surfaced. Fix direction: make them server-derived-only in the update path (accept them
+  on create as declared intent, refuse on patch, and re-derive on read).
 
-## Test inventory — 202 collected
+## Test inventory — 214 collected
 
 | File | Tests | Nature |
 | --- | --- | --- |
@@ -176,8 +249,8 @@ happen to be called "Owner" untouched, which the roundtrip test seeds and assert
 | `test_service_schemas_migration.py` | 6 | new (task 5), 2 added by `00f5b60` (the Owner-role backfill: registry-match guard + a seeded-database roundtrip); 2 need a live Postgres |
 | `test_staff.py` | 19 | new (`00f5b60`): built-in roles immutable, owner role = registry, hire/validate/reinstate, real cashier gating, immediate role effect, deactivate keeps history, owner cannot be demoted, escalation refused, unknown keys refused, deletion guards, outsider 404s, migration roundtrip |
 | `test_staff_postgres.py` | 1 | new (`00f5b60`): the staff queries against a migrated Postgres 18.6 schema — skipped without `TF_TEST_PG_ADMIN_URL` |
-| `test_security_middleware.py` | 29 | new (security pass): blocked vs. allowed corpus, throttled-response headers, regression guard vs. the old pattern list |
-| `test_auth_keys.py` | 18 | new (auth stage): RS256 + kid, JWKS has no private material, algorithm-confusion forgery, `alg:none`, unknown kid, rotation, revocation, HS256 window on/off, prod refuses to boot, tampered payload |
+| `test_security_middleware.py` | 35 | new (security pass): blocked vs. allowed corpus, throttled-response headers, regression guard vs. the old pattern list; **+6 in `b701aee`** for the limiter key — header rotation buys nothing, `X-Forwarded-For` untrusted by default and honoured when opted in, principal taken only from a verified token, per-account isolation, anonymous origin budget |
+| `test_auth_keys.py` | 24 | new (auth stage): RS256 + kid, JWKS has no private material, algorithm-confusion forgery, `alg:none`, unknown kid, rotation, revocation, HS256 window on/off, prod refuses to boot, tampered payload; **+6 in `b701aee`** — window closed by default, repo `SECRET_KEY` cannot authorise HS256 outside local, local still works, a rotated secret still opens the hatch, production refuses to boot with the window open, and the `.env` examples are pinned to `false` |
 | `test_password_reset.py` | 9 | new (auth stage): full reset flow, single use, attempt burn, sessions revoked, hashed at rest, token unusable for API access |
 | `test_trade_catalogue.py` | 9 | new (stage 5): derived on-hand, weighted-average cost, count-based adjustment, negative-stock refusal, untracked products, duplicate SKU, cross-tenant id, permission gate |
 | `test_trade_sales.py` | 15 | new (stage 5): price/cost snapshotting, partial → settled, overpayment refusal with nothing half-written, refund caps, void restores stock exactly, idempotent retry, no-edit route probe, audit trail, unverified tier |
@@ -187,8 +260,8 @@ happen to be called "Owner" untouched, which the roundtrip test seeds and assert
 | `test_entitlements.py` | 20 | new (eligibility stage): the brief's ten mandatory cases plus override/deny-all precedence, admin-only surfaces, self-grant refusal, unsigned, mis-signed, replayed and cross-account payment callbacks, plan-carried full access, expiry and cancellation, inactive account, phone-change recalculation + audit + rate cap, provider-absent 503, empty free-feature set |
 
 **79 stage-5 tests** are new (9 + 15 + 16 + 19 + 19 + 1), counting `00f5b60`; no pre-existing
-test was deleted to make room for them. The suite grew 100 → 120 → 180 → 202 across the
-session, and the two skips are the opt-in Postgres tier.
+test was deleted to make room for them. The suite grew 100 → 120 → 180 → 202 → **214** across the
+session (12 of those in `b701aee`), and the two skips are the opt-in Postgres tier.
 One **vacuous** test written earlier in this stage (`test_dashboard_period_is_lagos_days`,
 whose body was `x = (...) if False else None`) was removed and replaced by a real
 `test_dashboard_days_are_lagos_days` that asserts a 00:30 Lagos sale lands on the 14th and
@@ -225,8 +298,8 @@ $ TF_TEST_PG_ADMIN_URL=postgresql+psycopg://tf@127.0.0.1:55432/postgres python -
 
 | Engine | Command | Result |
 | --- | --- | --- |
-| SQLite (dev/CI default) | `python -m pytest -q` | **200 passed, 2 skipped** (120s) — as of `00f5b60`. Stage 5's defect pass recorded 179 passed + 1 skipped (97s) |
-| PostgreSQL 18.6 (local, throwaway) | `TF_TEST_PG_ADMIN_URL=postgresql+psycopg://tf@127.0.0.1:55432/postgres python -m pytest -q` | **202 passed, 0 skipped** (123s) — as of `00f5b60`. Stage 5's defect pass recorded 180 passed (96s) |
+| SQLite (dev/CI default) | `python -m pytest -q` | **212 passed, 2 skipped** (111.53s) — as of `b701aee`. Before it: 200 passed + 2 skipped (120s) at `00f5b60`, and 179 passed + 1 skipped in stage 5's defect pass |
+| PostgreSQL 18.6 (local, throwaway) | `DATABASE_URL=postgresql+psycopg://tf@127.0.0.1:55432/tf_infil TF_TEST_PG_ADMIN_URL=postgresql+psycopg://tf@127.0.0.1:55432/tf_infil python -m pytest -q` on a freshly created `tf_infil` | **214 passed, 0 skipped** (111.96s) — as of `b701aee`. Before it: 202 passed, 0 skipped (123s) at `00f5b60`, 180 passed in the defect pass |
 | Migrations on Postgres (as of the eligibility stage) | `alembic upgrade head` on a fresh `tf_ent` DB | 4 revisions applied; `schemas=5 public_tables=13 fks=15 head=20261215_04`; the six entitlement tables present (`plans` 11 cols … `eligibility_audit_logs` 7). Superseded for the current head by the trade-migration row below |
 | Migration rollback on Postgres | `alembic downgrade 20261215_03` → `upgrade head` **with a pre-existing user row** | tables and `users.is_admin` dropped then recreated; the seed row survived and came back with `is_admin = false` (server default) |
 | Staff migration on Postgres (`00f5b60`) | fresh `tf_staff` DB, `alembic upgrade head` | 6 revisions; `head = 20261215_06`; data-only revision applies cleanly and `GET /roles` reports 18 permissions for Owner |
@@ -277,6 +350,10 @@ Every row below was executed; the result column is the literal outcome.
 | Health monitoring works | live local HTTP server for one service, dead port for another | `marketplace → remote`, `analytics → unreachable`, others `colocated` |
 | `/health/*` exempt, nothing else | 150 probes with a SQLi-shaped query; 130 calls to `/healthz` | health: all `200`, limiter never engaged; `/healthz`: `429` appears (not exempted) |
 | Security controls still active elsewhere | 130 rapid API calls; SQLi-shaped query on an API path | `429` rate limit; `400 Suspicious request detected` |
+| Throttling cannot be opted out of | 130 requests to a protected path, each with a fresh `User-Agent`, on the live server | **30 throttled** after `b701aee` (was **0/130** before it — the key mixed in a hash of that header) |
+| Legacy HS256 refused on the wire | HS256 access token minted with the `SECRET_KEY` committed to this repo, sent to a live server | `401 Invalid or expired access token.` (was `200`) |
+| NAT neighbours not starved | burn the shared origin budget, then send one authenticated request from the same address | `200` — the per-account bucket binds, the origin bucket is 5× |
+| Cross-tenant isolation, real sockets | 31 probes of tenant A's resources with tenant B's session, including void/pay/hire/role-rewrite | 0 leaked, every answer `404`, no side effects found when A's rows were read back |
 | Middleware nesting is what we think it is | read `app.user_middleware` | outermost → innermost: `GZip, CORS, timing, rate_limit, Security` — so a 429 short-circuits before security headers (verified: 429 has `Retry-After`, no `X-Content-Type-Options`) |
 | XSS filter fires after decoding | `<script>alert(1)</script>`, `<iframe src=x>`, `javascript:alert(1)`, `onerror=alert(1)` as percent-encoded query values | all → `400 Suspicious request detected` (they were silently passing before the fix) |
 | Legitimate filters not blocked | `?on_sale=true`, `?online=1`, `?search=ACME--co`, `?search=rice;beans`, `?search=frozen+chicken+5kg` | all reach the route (`401 Authentication required`) instead of `400` — previously `on_sale`, `online`, `ACME--co`, `rice;beans` were rejected |
@@ -284,7 +361,7 @@ Every row below was executed; the result column is the literal outcome.
 | Throttled responses hardened | 110 rapid calls → `429` | now carries `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Retry-After: 60` (previously none) |
 | RS256 tokens issued and verified | live `register` → decode header → `decode_token` | `alg=RS256`, `kid` matches keyset, claims round-trip |
 | JWKS safe to publish | `GET /.well-known/jwks.json` | keys carry only `kty/use/alg/kid/n/e`; no `d/p/q/dp/dq/qi`; private PEMs stay on disk at mode `0600` |
-| Sessions survive cutover | HS256 token minted "before" migration, then rotate | still verifies while `JWT_ALLOW_HS256_LEGACY=true`; rejected when set false |
+| Sessions survive a cutover **if one is ever staged** | HS256 token minted "before" migration with a rotated secret and `JWT_ALLOW_HS256_LEGACY=true` | still verifies; rejected the moment the flag goes false, rejected outright in production (`create_app()` refuses to boot), and rejected outside local environments while `SECRET_KEY` is the repo default |
 | Key rotation is safe | `scripts/jwt_keys.py rotate` then verify an old token | old kid still trusted, new kid signs; both listed in JWKS |
 | Revocation is immediate | `revoke --kid` then verify | `InvalidKeyError` |
 | Production cannot self-mint keys | `APP_ENV=production` + empty keyset dir → `create_app()` | `RuntimeError` with instructions |
@@ -339,11 +416,20 @@ closes G10; `client_reference` uniqueness is the guard G4/P10 will build on).
 
 Recommended order from here:
 
-1. **Branch-scoped access control** (the remaining half of Priority 9's "employees").
+0. **F1 and F2 are done** (`b701aee`): the limiter key no longer contains anything the caller
+   chooses, and the HS256 window ships closed. Rotating the deployment `SECRET_KEY` is still an
+   operator action, not a code change — see `docs/KEY_MANAGEMENT.md`.
+1. **Branch-scoped access control** (the remaining half of Priority 9's "employees", and F3
+   above — measured live as a cross-branch write of money records).
    `require_business_access` should return the caller's branch, and every business-scoped
    query should filter by it unless the actor holds a business-wide permission. This is a
    change to code that is already tested, so it needs new tests at the same time — including
-   on Postgres.
+   on Postgres. **F4** (client-erasable derived signals) belongs in the same pass, since it is
+   the same `BusinessUpdate` surface.
+1b. **Put the infiltration pass in CI.** The stage 5c probes found what 214 in-process tests did
+   not, because they talk to a real socket with a real keyset and a real SMS outbox. They are
+   scripts in `/home/user/infil*.py` today; they should become a `tests/security_probe/` tier
+   that runs against a booted server.
 2. **Offline synchronization (stage 6)** — the client is built for it and the server is not.
    `client_reference` uniqueness on sales/expenses/bills is the idempotency handle it needs
    (`409` carrying the existing id on retry), and `audit_events.created_at` plus

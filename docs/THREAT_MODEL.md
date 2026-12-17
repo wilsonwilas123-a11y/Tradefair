@@ -99,7 +99,7 @@ control column names the test that pins it.
 
 | Threat | Status | Control |
 | --- | --- | --- |
-| API flooding | **partial** | in-process limiter (100/60 s); Redis-backed limiter exists (`core/rate_limit.py`) but `REDIS_URL` is blank; a multi-instance deployment needs Redis or the limit is per-instance |
+| API flooding | **partial** | the limiter's bucket key is now derived only from the verified token subject and the observed origin address — rotating `User-Agent` used to buy a fresh budget, which made the limit opt-out (measured: 0 throttled in 130 requests) — but storage is still in-process at 100/60 s; the Redis-backed limiter exists (`core/rate_limit.py`) and is unused by this middleware, so with `REDIS_URL` blank, or more than one worker, the effective limit multiplies per process |
 | Signup farming | **mitigated** | `SIGNUP_MAX_PER_IP` window |
 | SMS pumping (OTP costs money) | **mitigated** | per-window OTP request cap + resend cooldown — this is also a *cost* control, relevant to a zero budget |
 | Probe endpoints blocked by own security | **mitigated** | health subtree and `/.well-known/*` exempt from throttling and pattern scanning; `/healthz` still limited |

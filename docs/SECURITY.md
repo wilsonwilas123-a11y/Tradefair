@@ -11,7 +11,7 @@ lifecycle.
 | --- | --- | --- |
 | Password hashing | Argon2id (`argon2-cffi`), never bcrypt/MD5 | stored hash begins `$argon2`; test asserts it |
 | PIN hashing | same hasher, separate field | `tests/test_auth.py` PIN flow |
-| Token signing | **RS256** with a `kid`; private key never leaves the auth keyset | `tests/test_auth_keys.py` (18 tests) |
+| Token signing | **RS256** with a `kid`; private key never leaves the auth keyset. The HS256 migration window ships **closed** (`JWT_ALLOW_HS256_LEGACY=false`) | `tests/test_auth_keys.py` (24 tests) |
 | Algorithm-confusion defence | verification split per algorithm, single-element `algorithms` list each | forged HMAC token built by hand with the *published* public key as secret → rejected |
 | `alg: none`, tampered payload | rejected (signature check + explicit algorithm allow-list) | unit tests |
 | Audience/issuer pinning | `iss`/`aud` required on RS256 tokens | unit tests; tokens from another audience fail |
@@ -20,14 +20,15 @@ lifecycle.
 | Password reset | single-use RS256 token, Argon2-hashed at rest, 30-min TTL, 5-attempt cap, sessions revoked | `tests/test_password_reset.py` (9 tests) |
 | Enumeration resistance | identical message/shape for known and unknown identifiers; dummy Argon2 verify to equalize timing | reset + business-name login tests |
 | Tenant isolation | `require_business_access` + membership check; cross-tenant read returns **404**, not 403 | `test_businesses_isolation.py`; live probe → `404 Business not found.` |
-| Rate limiting | 100 req/60 s per client fingerprint, `X-RateLimit-*` + `Retry-After` | 130 calls → `429` |
+| Rate limiting | 100 req/60 s charged to the **verified account subject** when signed in, otherwise to the **observed origin address**. Nothing in the key is caller-chosen; for signed-in traffic the origin bucket is widened by `RATE_LIMIT_SHARED_ORIGIN_FACTOR` (5) because carrier-grade NAT puts a whole market behind one address. `X-RateLimit-*` + `Retry-After` | live server: 130 calls with a **rotating User-Agent** → 30 throttled (was 0/130 while the key mixed in a UA hash); `test_security_middleware.py` |
 | Throttled responses hardened | 429 now carries `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy` (+HSTS/CSP in prod) | test asserts headers on the 429 |
-| Injection pattern filter (path + query) | matched against **decoded** input; SQLi and HTML/script patterns | `tests/test_security_middleware.py` (29 tests) |
+| HS256 legacy token | refused unless the window is deliberately opened; and even open, refused outside local environments while `SECRET_KEY` is still the value committed to this repo | unit tests; live probe → HS256 minted with the repo secret returns `401 Invalid or expired access token.` |
+| Injection pattern filter (path + query) | matched against **decoded** input; SQLi and HTML/script patterns | `tests/test_security_middleware.py` (35 tests) |
 | False-positive guard | ordinary filters (`?on_sale=true`, `?search=ACME--co`, `?search=rice;beans`) reach auth instead of being blocked | same file, plus a regression test diffing against the old pattern list |
 | Input validation | Pydantic v2 on every body; phone normalization; email regex; password strength + common-password list | existing auth tests |
 | Security headers | nosniff, DENY, XSS-Protection, Referrer-Policy, Permissions-Policy, HSTS + CSP in production | response header assertions |
 | Secrets hygiene | only `.env*.example` tracked; `.gitignore` covers `.env`, `keys/`, `*.pem`, `*.key` | `git ls-files` + `git check-ignore` |
-| Prod boot guards | refuses the checked-in dev `SECRET_KEY`; refuses to start without a mounted RS256 keyset; warns while the HS256 window is open | executed with `APP_ENV=production` |
+| Prod boot guards | refuses the checked-in dev `SECRET_KEY`; refuses to start without a mounted RS256 keyset; refuses to start at all with `JWT_ALLOW_HS256_LEGACY=true` | executed with `APP_ENV=production` |
 | Health/probe exemptions | `/health` + `/health/<sub>` and `/.well-known/*` bypass throttling and pattern scanning; `/healthz` does not | parametrized tests |
 
 ## 2. The primary controls, in the right order

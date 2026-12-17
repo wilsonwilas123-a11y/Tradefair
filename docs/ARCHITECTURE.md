@@ -111,15 +111,17 @@ with a `kid`, verified by peers from a JWKS — no shared secret leaves that ser
 server-side session rows (so sessions can be revoked per device); Nigerian phone
 normalisation; generic "Invalid credentials" on every auth failure; 404 (not 403) for
 another tenant's ids.
-In-flight: rate limiting per client fingerprint, injection-pattern filtering on query
+In-flight: rate limiting keyed on the verified account subject (origin address when anonymous, never on a caller-chosen header), injection-pattern filtering on query
 strings, security headers, HSTS/CSP in production.
 
 **Known gaps, stated plainly (each verified, not assumed):**
 
 - Signing is RS256 with rotation/revocation and a published JWKS
-  (`docs/KEY_MANAGEMENT.md`); the pre-cutover HS256 window is still open
-  (`JWT_ALLOW_HS256_LEGACY=true`) so existing sessions survived the migration, and it
-  closes once `REFRESH_TOKEN_EXPIRE_DAYS` has elapsed.
+  (`docs/KEY_MANAGEMENT.md`). The pre-cutover HS256 window **starts closed**: nothing was
+  ever deployed while HS256 was the only signer, so no live session carries an HS256 token,
+  and an open window only turns `SECRET_KEY` into a second signing key that survives rotation.
+  `create_app()` refuses to boot with it on in production, and `decode_token()` refuses HS256
+  outside local environments while `SECRET_KEY` is still the repository default.
 - Path and query strings are pattern-scanned **after percent-decoding**, and both
   directions are pinned by tests: `<script>`/`<iframe>`/`javascript:`/`onerror=alert(...)`
   and the SQLi set return `400 Suspicious request detected`, while ordinary filters
