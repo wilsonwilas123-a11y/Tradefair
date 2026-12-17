@@ -1,8 +1,14 @@
 /**
  * First screen for an employee after sign-in: enter the owner's code, review
  * what it grants, then accept or decline. Nothing is created until accept.
+ *
+ * A code is not the only door. An owner can also invite a phone number or an email address, and
+ * `GET /me/invitations` returns those the moment the account's verified contact matches — so this
+ * screen asks for them on arrival and lists them above the code box. Without that, a person who was
+ * invited the ordinary way sees a field they have nothing to type in, and the route that already
+ * worked for them is invisible.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   ScrollView,
@@ -15,7 +21,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors } from '@theme';
 import { apiService } from '../services/api';
-import type { InvitationCodePreview } from '../services/api';
+import type { InviteeInvitation, InvitationCodePreview } from '../services/api';
 
 interface Props {
   onJoined: (business: { id: string; name: string }) => void;
@@ -27,6 +33,35 @@ export default function InvitationCodeScreen({ onJoined, onLogout }: Props) {
   const [offer, setOffer] = useState<InvitationCodePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [matched, setMatched] = useState<InviteeInvitation[]>([]);
+
+  useEffect(() => {
+    let live = true;
+    apiService.getMyInvitations().then((res) => {
+      if (live && res.success && res.data) {
+        // The backend already filtered to pending invitations whose contact is verified here;
+        // nothing on the client decides who an invitation belongs to.
+        setMatched(res.data.filter((item) => item.status === 'pending'));
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const joinMatched = (invitation: InviteeInvitation) =>
+    run(async () => {
+      const res = await apiService.acceptInvitation(invitation.id);
+      if (res.success && res.data) {
+        // already_member is a success, not an error: accept is retry-safe.
+        onJoined({ id: res.data.business_id, name: res.data.business_name });
+      } else if (res.status === 409) {
+        setError(res.error ?? 'That invitation is no longer active.');
+        setMatched((prev) => prev.filter((item) => item.id !== invitation.id));
+      } else {
+        setError(res.error ?? 'Could not accept that invitation.');
+      }
+    });
 
   const run = async (work: () => Promise<void>) => {
     setBusy(true);
@@ -112,8 +147,36 @@ export default function InvitationCodeScreen({ onJoined, onLogout }: Props) {
           </>
         ) : (
           <>
-            <Text style={styles.title}>Enter your invitation code</Text>
-            <Text style={styles.text}>Ask the business owner for your code.</Text>
+            {matched.length > 0 ? (
+              <>
+                <Text style={styles.title}>
+                  {matched.length === 1
+                    ? `${matched[0].business.name} invited you`
+                    : `${matched.length} businesses invited you`}
+                </Text>
+                {matched.map((invitation) => (
+                  <View key={invitation.id}>
+                    <Text style={styles.text}>
+                      {invitation.inviter_name} · {invitation.role_name ?? 'team member'}
+                      {invitation.branch_name ? ` · ${invitation.branch_name}` : ''} ·{' '}
+                      {invitation.channel}
+                    </Text>
+                    {button(
+                      `Join ${invitation.business.name}`,
+                      () => joinMatched(invitation)
+                    )}
+                  </View>
+                ))}
+                <Text style={styles.label}>
+                  Or enter a code below if your owner sent you one instead.
+                </Text>
+              </>
+            ) : (
+              <>
+                <Text style={styles.title}>Enter your invitation code</Text>
+                <Text style={styles.text}>Ask the business owner for your code.</Text>
+              </>
+            )}
             <TextInput
               style={[styles.input, error ? styles.inputError : null]}
               value={code}
