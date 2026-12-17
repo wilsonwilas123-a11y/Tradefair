@@ -1,0 +1,356 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Preferences &amp; Modules — TradeFair Onboarding</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#0F7A4A',
+        'on-success': '#FFFFFF',
+        'success-container': '#E4F5EB',
+        'on-success-container': '#00391F',
+        'warning': '#B45309',
+        'on-warning': '#FFFFFF',
+        'warning-container': '#FEF3C7',
+        'on-warning-container': '#78350F',
+        'info': '#0369A1',
+        'on-info': '#FFFFFF',
+        'info-container': '#E0F2FE',
+        'on-info-container': '#0C4A6E',
+        'light-primary': '#005F37',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#0F7A4A',
+        'light-on-primary-container': '#FFFFFF',
+        'light-secondary': '#44664F',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#E8F4E8',
+        'light-on-secondary-container': '#143521',
+        'light-tertiary': '#8B363D',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#FFE6E6',
+        'light-on-tertiary-container': '#5F131E',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-error-container': '#FFDAD6',
+        'light-on-error-container': '#93000A',
+        'light-background': '#FFFFFF',
+        'light-on-background': '#181D19',
+        'light-surface': '#FFFFFF',
+        'light-surface-dim': '#EDF2EB',
+        'light-surface-bright': '#FFFFFF',
+        'light-surface-container-lowest': '#FFFFFF',
+        'light-surface-container-low': '#F3F8F4',
+        'light-surface-container': '#EAEFE8',
+        'light-surface-container-high': '#E2E8E1',
+        'light-surface-container-highest': '#D8DFD7',
+        'light-on-surface': '#181D19',
+        'light-surface-variant': '#E8F4E8',
+        'light-on-surface-variant': '#4B544D',
+        'light-outline': '#6F7A70',
+        'light-outline-variant': '#D5DDD6',
+        'light-inverse-surface': '#181D19',
+        'light-inverse-on-surface': '#F3F8F4',
+        'light-inverse-primary': '#7CD9A0',
+        'light-shadow': '#000000',
+        'light-scrim': '#000000',
+        'dark-primary': '#7CD9A0',
+        'dark-on-primary': '#00391F',
+        'dark-primary-container': '#0F7A4A',
+        'dark-on-primary-container': '#FFFFFF',
+        'dark-secondary': '#AACFB4',
+        'dark-on-secondary': '#153723',
+        'dark-secondary-container': '#2C4E39',
+        'dark-on-secondary-container': '#D4FADD',
+        'dark-tertiary': '#FFB3B5',
+        'dark-on-tertiary': '#5F131E',
+        'dark-tertiary-container': '#AA4D54',
+        'dark-on-tertiary-container': '#FFE6E6',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-error-container': '#93000A',
+        'dark-on-error-container': '#FFDAD6',
+        'dark-background': '#101511',
+        'dark-on-background': '#DFE4DD',
+        'dark-surface': '#101511',
+        'dark-surface-dim': '#0A0F0C',
+        'dark-surface-bright': '#262B27',
+        'dark-surface-container-lowest': '#0A0F0C',
+        'dark-surface-container-low': '#181D19',
+        'dark-surface-container': '#1C211D',
+        'dark-surface-container-high': '#262B27',
+        'dark-surface-container-highest': '#313632',
+        'dark-on-surface': '#DFE4DD',
+        'dark-surface-variant': '#2C352E',
+        'dark-on-surface-variant': '#BECABE',
+        'dark-outline': '#88948A',
+        'dark-outline-variant': '#3F4941',
+        'dark-inverse-surface': '#DFE4DD',
+        'dark-inverse-on-surface': '#181D19',
+        'dark-inverse-primary': '#005F37',
+        'dark-shadow': '#000000',
+        'dark-scrim': '#000000',
+      },
+      borderRadius: {
+        'sm': '4px',
+        'DEFAULT': '8px',
+        'md': '12px',
+        'lg': '16px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '24px',
+      },
+      fontFamily: {
+        'display': ['"Wix Madefor Display"', 'sans-serif'],
+        'headline': ['"Wix Madefor Display"', 'sans-serif'],
+        'title': ['"Instrument Sans"', 'sans-serif'],
+        'body': ['"Instrument Sans"', 'sans-serif'],
+        'label': ['"Instrument Sans"', 'sans-serif'],
+        'mono': ['"Source Code Pro"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['40px', { lineHeight: '48px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '-0.15px', fontWeight: '600' }],
+        'headline-sm': ['18px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['14px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-md': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'label-sm': ['11px', { lineHeight: '14px', letterSpacing: '0.25px', fontWeight: '500' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '120ms',
+        'surface-enter': '220ms',
+        'surface-exit': '150ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Wix+Madefor+Display:wght@600;700&amp;family=Instrument+Sans:wght@400;500;600;700&amp;family=Source+Code+Pro:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-light-surface text-light-on-surface font-body min-h-[884px] flex flex-col" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+  <div class="flex-1 flex flex-col w-full md:max-w-2xl md:mx-auto md:border-x md:border-light-outline-variant">
+
+    <!-- Shared Onboarding Step Header -->
+    <header class="sticky top-0 z-30 bg-light-surface border-b border-light-outline-variant">
+      <div class="px-4 h-14 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <svg viewBox="0 0 36 36" class="w-7 h-7 rounded-sm bg-light-primary shrink-0" role="img" aria-label="TradeFair Logo">
+            <circle cx="18" cy="7.5" r="2.2" class="fill-light-inverse-primary"></circle>
+            <polygon points="18,11 7.5,17.5 28.5,17.5" class="fill-light-on-primary"></polygon>
+            <rect x="8.5" y="19.5" width="19" height="2.4" rx="1" class="fill-light-on-primary"></rect>
+            <rect x="11" y="22.5" width="2.8" height="6.5" rx="0.8" class="fill-light-on-primary"></rect>
+            <rect x="22.2" y="22.5" width="2.8" height="6.5" rx="0.8" class="fill-light-on-primary"></rect>
+          </svg>
+          <span class="font-label text-label-md text-light-on-surface truncate tabular-nums">Step 6 of 8 · Preferences</span>
+        </div>
+        <button type="button" class="font-label text-label-md text-light-on-surface-variant shrink-0">Save &amp; exit</button>
+      </div>
+      <!-- Progress Bar: 6/8 = 75% -->
+      <div class="h-1 w-full bg-light-surface-container">
+        <div class="h-full bg-light-primary" style="width: 75%;"></div>
+      </div>
+    </header>
+
+    <main class="flex-1 flex flex-col pb-8">
+
+      <!-- Step Title & Context -->
+      <section class="px-4 pt-5 pb-4 border-b border-light-outline-variant bg-light-surface">
+        <h1 class="font-headline text-headline-md text-light-on-surface">Preferences &amp; modules</h1>
+        <p class="text-body-sm text-light-on-surface-variant mt-1 text-pretty">
+          Set your accounting currency and regional format, then choose which tools appear on your home workspace.
+        </p>
+      </section>
+
+      <!-- Regional & Currency Settings -->
+      <section class="px-4 py-5 border-b border-light-outline-variant flex flex-col gap-4">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="font-headline text-title-md text-light-on-surface">Currency &amp; regional format</h2>
+          <span class="rounded-sm bg-warning-container text-on-warning-container px-2 py-0.5 font-label text-label-sm">Required</span>
+        </div>
+
+        <label class="flex flex-col gap-1.5">
+          <span class="font-label text-label-md text-light-on-surface">Primary business currency</span>
+          <select class="w-full rounded-sm border border-light-outline-variant bg-light-surface px-3 py-2.5 text-body-md text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary focus:outline-none">
+            <option selected>NGN (₦) — Nigerian Naira</option>
+            <option>USD ($) — US Dollar</option>
+            <option>GBP (£) — British Pound</option>
+            <option>EUR (€) — Euro</option>
+            <option>KES (KSh) — Kenyan Shilling</option>
+          </select>
+          <span class="text-body-sm text-light-on-surface-variant">Independent of your phone number or country. Used for invoices, stock value, and reports.</span>
+        </label>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <label class="flex flex-col gap-1.5">
+            <span class="font-label text-label-md text-light-on-surface">Time zone</span>
+            <select class="w-full rounded-sm border border-light-outline-variant bg-light-surface px-3 py-2.5 text-body-md text-light-on-surface tabular-nums focus:border-light-primary focus:ring-1 focus:ring-light-primary focus:outline-none">
+              <option selected>Africa/Lagos (UTC+01:00)</option>
+              <option>Europe/London (UTC+00:00)</option>
+              <option>America/New_York (UTC-05:00)</option>
+              <option>Africa/Nairobi (UTC+03:00)</option>
+            </select>
+          </label>
+
+          <label class="flex flex-col gap-1.5">
+            <span class="font-label text-label-md text-light-on-surface">Date format</span>
+            <select class="w-full rounded-sm border border-light-outline-variant bg-light-surface px-3 py-2.5 text-body-md text-light-on-surface tabular-nums focus:border-light-primary focus:ring-1 focus:ring-light-primary focus:outline-none">
+              <option selected>DD/MM/YYYY (15/12/2026)</option>
+              <option>MM/DD/YYYY (12/15/2026)</option>
+              <option>YYYY-MM-DD (2026-12-15)</option>
+            </select>
+          </label>
+
+          <label class="flex flex-col gap-1.5">
+            <span class="font-label text-label-md text-light-on-surface">Workspace language</span>
+            <select class="w-full rounded-sm border border-light-outline-variant bg-light-surface px-3 py-2.5 text-body-md text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary focus:outline-none">
+              <option selected>English (International)</option>
+              <option>Danish (Dansk)</option>
+              <option>French (Français)</option>
+              <option>German (Deutsch)</option>
+            </select>
+          </label>
+
+          <label class="flex flex-col gap-1.5">
+            <span class="font-label text-label-md text-light-on-surface">Financial year starts</span>
+            <select class="w-full rounded-sm border border-light-outline-variant bg-light-surface px-3 py-2.5 text-body-md text-light-on-surface focus:border-light-primary focus:ring-1 focus:ring-light-primary focus:outline-none">
+              <option selected>January</option>
+              <option>April</option>
+              <option>July</option>
+              <option>October</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <!-- Workspace Modules (Charcoal Header) -->
+      <section class="flex flex-col">
+        <div class="px-4 py-4 border-b border-light-outline-variant flex items-center justify-between gap-2 bg-light-inverse-surface text-light-inverse-on-surface">
+          <div>
+            <h2 class="font-headline text-title-md text-light-inverse-on-surface">Active workspace modules</h2>
+            <p class="text-body-sm text-dark-on-surface-variant">Toggle tools on or off anytime in Settings.</p>
+          </div>
+          <span class="rounded-sm bg-dark-surface-container border border-dark-outline-variant px-2 py-0.5 font-label text-label-sm text-light-inverse-on-surface">Optional</span>
+        </div>
+
+        <div class="divide-y divide-light-outline-variant border-b border-light-outline-variant">
+
+          <label class="px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer">
+            <div class="flex items-start gap-3 min-w-0">
+              <span class="material-symbols-outlined text-title-md text-light-primary mt-0.5 shrink-0" aria-hidden="true">inventory_2</span>
+              <div class="min-w-0">
+                <span class="font-label text-label-lg text-light-on-surface block">Inventory &amp; stock tracking</span>
+                <span class="text-body-sm text-light-on-surface-variant block">SKUs, low-stock alerts, and warehouse counts.</span>
+              </div>
+            </div>
+            <input type="checkbox" checked class="w-5 h-5 rounded-sm border-light-outline text-light-primary focus:ring-light-primary shrink-0">
+          </label>
+
+          <label class="px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer">
+            <div class="flex items-start gap-3 min-w-0">
+              <span class="material-symbols-outlined text-title-md text-light-primary mt-0.5 shrink-0" aria-hidden="true">point_of_sale</span>
+              <div class="min-w-0">
+                <span class="font-label text-label-lg text-light-on-surface block">Sales &amp; POS invoicing</span>
+                <span class="text-body-sm text-light-on-surface-variant block">Create receipts, wholesale quotes, and Net-14 invoices.</span>
+              </div>
+            </div>
+            <input type="checkbox" checked class="w-5 h-5 rounded-sm border-light-outline text-light-primary focus:ring-light-primary shrink-0">
+          </label>
+
+          <label class="px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer">
+            <div class="flex items-start gap-3 min-w-0">
+              <span class="material-symbols-outlined text-title-md text-light-primary mt-0.5 shrink-0" aria-hidden="true">receipt_long</span>
+              <div class="min-w-0">
+                <span class="font-label text-label-lg text-light-on-surface block">Expenses &amp; supplier bills</span>
+                <span class="text-body-sm text-light-on-surface-variant block">Track operating costs, purchase orders, and profit.</span>
+              </div>
+            </div>
+            <input type="checkbox" checked class="w-5 h-5 rounded-sm border-light-outline text-light-primary focus:ring-light-primary shrink-0">
+          </label>
+
+          <label class="px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer">
+            <div class="flex items-start gap-3 min-w-0">
+              <span class="material-symbols-outlined text-title-md text-light-primary mt-0.5 shrink-0" aria-hidden="true">group</span>
+              <div class="min-w-0">
+                <span class="font-label text-label-lg text-light-on-surface block">Customer &amp; credit ledger</span>
+                <span class="text-body-sm text-light-on-surface-variant block">Manage buyer profiles, balances due, and payment reminders.</span>
+              </div>
+            </div>
+            <input type="checkbox" checked class="w-5 h-5 rounded-sm border-light-outline text-light-primary focus:ring-light-primary shrink-0">
+          </label>
+
+          <label class="px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer">
+            <div class="flex items-start gap-3 min-w-0">
+              <span class="material-symbols-outlined text-title-md text-light-primary mt-0.5 shrink-0" aria-hidden="true">badge</span>
+              <div class="min-w-0">
+                <span class="font-label text-label-lg text-light-on-surface block">Team &amp; branch permissions</span>
+                <span class="text-body-sm text-light-on-surface-variant block">Invite staff across branches with role-based access.</span>
+              </div>
+            </div>
+            <input type="checkbox" checked class="w-5 h-5 rounded-sm border-light-outline text-light-primary focus:ring-light-primary shrink-0">
+          </label>
+
+          <label class="px-4 py-3.5 flex items-center justify-between gap-3 cursor-pointer">
+            <div class="flex items-start gap-3 min-w-0">
+              <span class="material-symbols-outlined text-title-md text-light-primary mt-0.5 shrink-0" aria-hidden="true">storefront</span>
+              <div class="min-w-0">
+                <span class="font-label text-label-lg text-light-on-surface block">Public social storefront</span>
+                <span class="text-body-sm text-light-on-surface-variant block">Publish products and updates to TradeFair Marketplace.</span>
+              </div>
+            </div>
+            <input type="checkbox" checked class="w-5 h-5 rounded-sm border-light-outline text-light-primary focus:ring-light-primary shrink-0">
+          </label>
+
+        </div>
+      </section>
+
+    </main>
+
+    <!-- Sticky Bottom Navigation -->
+    <footer class="sticky bottom-0 z-30 bg-light-surface border-t border-light-outline-variant px-4 py-3 flex items-center gap-3">
+      <a href="../onboarding-operations/BusinessSizeOperations.html" class="rounded-sm border border-light-outline-variant bg-light-surface px-4 py-2.5 font-label text-label-lg text-light-on-surface shrink-0">Back</a>
+      <a href="../onboarding-storefront/StorefrontSetup.html" class="flex-1 inline-flex items-center justify-center gap-1.5 rounded-sm bg-light-primary text-light-on-primary py-2.5 font-label text-label-lg">
+        <span>Save &amp; continue</span>
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_forward</span>
+      </a>
+    </footer>
+
+  </div>
+
+
+
+</body></html>
