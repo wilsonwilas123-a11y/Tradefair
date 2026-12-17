@@ -118,6 +118,148 @@ export interface SignupData {
   countryCode?: string;
 }
 
+// ---- Team invitations and the storefront -------------------------------------
+// Field lists below were read from `/openapi.json` of the running app, not written from memory.
+// `InviteeInvitationOut.business` is InviteeBusinessOut; `status` is the enum
+// ['pending','accepted','declined','revoked']; `channel` is ['email','phone'].
+
+export interface BusinessRole {
+  id: string;
+  name: string;
+  permissions: string[];
+  is_system: boolean;
+}
+
+export interface Invitation {
+  id: string;
+  business_id: string;
+  channel: 'email' | 'phone';
+  /** Masked on every read path — "0803 400 12**" — because the list may be on screen in public. */
+  contact: string;
+  role_id: string | null;
+  role_name: string | null;
+  permissions: string[];
+  branch_id: string | null;
+  branch_name: string | null;
+  status: 'pending' | 'accepted' | 'declined' | 'revoked';
+  message: string | null;
+  expires_at: string;
+  is_expired: boolean;
+  created_at: string;
+  accepted_at: string | null;
+  declined_at: string | null;
+  revoked_at: string | null;
+}
+
+/** Only the create response carries these: the token is single-use and is never listed again. */
+export interface CreatedInvitation extends Invitation {
+  token: string;
+  invite_url: string;
+  delivered: boolean;
+  delivery_error: string | null;
+}
+
+export interface InvitationCreate {
+  role_id: string;
+  email?: string;
+  phone?: string;
+  branch_id?: string;
+  message?: string;
+}
+
+export interface InviteeBusiness {
+  id: string;
+  name: string;
+  logo_url: string | null;
+  city: string | null;
+  country_code: string | null;
+}
+
+export interface InviteeInvitation {
+  id: string;
+  business: InviteeBusiness;
+  inviter_name: string;
+  role_name: string | null;
+  permissions: string[];
+  branch_name: string | null;
+  message: string | null;
+  channel: 'email' | 'phone';
+  expires_at: string;
+  status: 'pending' | 'accepted' | 'declined' | 'revoked';
+}
+
+export interface AcceptResult {
+  business_id: string;
+  business_name: string;
+  membership_id: string;
+  role_name: string | null;
+  permissions: string[];
+  branch_id: string | null;
+  /** True when the seat already existed. Accept is retry-safe by design, so a double tap is not an error. */
+  already_member: boolean;
+  note: string | null;
+}
+
+/** The pre-auth view behind an invite link. The contact is a hint, never the whole number. */
+export interface PublicInvitation {
+  business: InviteeBusiness;
+  inviter_name: string;
+  role_name: string | null;
+  permissions: string[];
+  branch_name: string | null;
+  message: string | null;
+  expires_at: string;
+  status: string;
+  contact_hint: string;
+}
+
+export interface Storefront {
+  business_id: string;
+  name: string;
+  description: string | null;
+  logo_url: string | null;
+  cover_image_url: string | null;
+  tagline: string | null;
+  announcement: string | null;
+  is_discoverable: boolean;
+  social_links: Record<string, string>;
+  contact_phone: string | null;
+  contact_email: string | null;
+  contact_whatsapp: string | null;
+  country_code: string;
+  state: string | null;
+  city: string | null;
+  address: string | null;
+  operating_hours: Record<string, unknown> | null;
+  verification_status: string;
+  storefront_updated_at: string | null;
+  storefront_updated_by: string | null;
+}
+
+/** `null` clears a field. Unknown keys are rejected outright by the backend (extra="forbid"). */
+export type StorefrontUpdate = Partial<
+  Pick<
+    Storefront,
+    | 'name'
+    | 'description'
+    | 'logo_url'
+    | 'cover_image_url'
+    | 'tagline'
+    | 'announcement'
+    | 'is_discoverable'
+    | 'social_links'
+    | 'contact_phone'
+    | 'contact_email'
+    | 'contact_whatsapp'
+    | 'operating_hours'
+  >
+>;
+
+export interface ProfileUpdate {
+  full_name?: string;
+  avatar_url?: string | null;
+}
+
 export type LoginIdentifierType = 'phone' | 'email' | 'business_name';
 
 export interface LoginCredentials {
@@ -467,7 +609,9 @@ class APIService {
 
   async getBusinessProfile(businessId: string): Promise<APIResponse<BusinessProfile>> {
     try {
-      const response = await this.client.get(`/business/${businessId}`);
+      // Was `/business/${businessId}`, which the backend has never served — every caller got a 404
+      // and the screen fell back to whatever it had in memory.
+      const response = await this.client.get(`/businesses/${businessId}`);
       return {
         success: true,
         data: response.data,
@@ -477,23 +621,159 @@ class APIService {
     }
   }
 
+  /**
+   * Operating record only. Shop identity — name, description, contact numbers, logo, cover — no
+   * longer travels through here: the backend refuses those keys on this route and points at
+   * `updateStorefront`, so a manager holding `business:manage` cannot rename the shop.
+   */
   async updateBusinessProfile(
     businessId: string,
     data: Partial<BusinessSetupFormData>
   ): Promise<APIResponse<BusinessProfile>> {
     try {
-      const response = await this.client.put(`/business/${businessId}`, {
-        business_name: data.businessName,
+      const response = await this.client.patch(`/businesses/${businessId}`, {
         category: data.category,
-        business_type: data.businessType,
-        country: data.country,
+        operating_type: data.businessType,
+        country_code: data.country,
         state: data.state,
+        ...(data.city ? { city: data.city } : {}),
+        ...(data.address ? { address: data.address } : {}),
+        ...(data.currency ? { currency: data.currency } : {}),
+        ...(data.timezone ? { timezone: data.timezone } : {}),
       });
 
       return {
         success: true,
         data: response.data,
       };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /**
+   * Storefront — the shop's public face. Owner-only on the backend; a member can still read it.
+   */
+  async getStorefront(businessId: string): Promise<APIResponse<Storefront>> {
+    try {
+      const response = await this.client.get(`/businesses/${businessId}/storefront`);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async updateStorefront(
+    businessId: string,
+    patch: StorefrontUpdate
+  ): Promise<APIResponse<Storefront>> {
+    try {
+      // Drop undefined so an untouched field is not sent, and let null through: null is how a
+      // field is cleared (`announcement: null` removes the banner). A loop rather than
+      // Object.fromEntries because this project compiles against lib es2017.
+      const body: Record<string, unknown> = {};
+      for (const key of Object.keys(patch) as (keyof StorefrontUpdate)[]) {
+        const value = patch[key];
+        if (value !== undefined) body[key] = value;
+      }
+      const response = await this.client.patch(
+        `/businesses/${businessId}/storefront`,
+        body
+      );
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /**
+   * The signed-in person's own account details. Deliberately two fields wide: role, access tier
+   * and verification flags are not self-service, and the backend rejects anything else.
+   */
+  async updateProfile(patch: ProfileUpdate): Promise<APIResponse<User>> {
+    try {
+      const response = await this.client.patch('/auth/me', patch);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /**
+   * Team invitations
+   */
+  async createInvitation(
+    businessId: string,
+    data: InvitationCreate
+  ): Promise<APIResponse<Invitation & { token: string; invite_url: string; delivered: boolean; delivery_error: string | null }>> {
+    try {
+      const response = await this.client.post(`/businesses/${businessId}/invitations`, data);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async listInvitations(businessId: string): Promise<APIResponse<Invitation[]>> {
+    try {
+      const response = await this.client.get(`/businesses/${businessId}/invitations`);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async revokeInvitation(businessId: string, invitationId: string): Promise<APIResponse> {
+    try {
+      await this.client.delete(`/businesses/${businessId}/invitations/${invitationId}`);
+      return { success: true };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /** Roles exist so an invitation can point at one; the Owner role is not grantable. */
+  async listRoles(businessId: string): Promise<APIResponse<BusinessRole[]>> {
+    try {
+      const response = await this.client.get(`/businesses/${businessId}/roles`);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async getMyInvitations(): Promise<APIResponse<InviteeInvitation[]>> {
+    try {
+      const response = await this.client.get('/me/invitations');
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async acceptInvitation(invitationId: string): Promise<APIResponse<AcceptResult>> {
+    try {
+      const response = await this.client.post(`/me/invitations/${invitationId}/accept`);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async declineInvitation(invitationId: string): Promise<APIResponse> {
+    try {
+      await this.client.post(`/me/invitations/${invitationId}/decline`);
+      return { success: true };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /** Resolve an invite link. No authentication: this is what a signed-out tap on a text message shows. */
+  async resolveInviteToken(token: string): Promise<APIResponse<PublicInvitation>> {
+    try {
+      const response = await this.client.get(`/invitations/${encodeURIComponent(token)}`);
+      return { success: true, data: response.data };
     } catch (error) {
       return this.handleError(error);
     }

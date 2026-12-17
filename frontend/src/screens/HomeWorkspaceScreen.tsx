@@ -96,6 +96,29 @@ export const HomeWorkspaceScreen: React.FC<HomeWorkspaceScreenProps> = ({
       color: colors.primary,
       onPress: () => {},
     },
+    {
+      id: 'team',
+      title: 'Invite team',
+      icon: 'person-add',
+      color: colors.primary,
+      onPress: () => navigation.navigate('TeamInvite'),
+    },
+    {
+      id: 'invitations',
+      title: 'Invitations',
+      icon: 'mail-outline',
+      color: colors.warning,
+      onPress: () => navigation.navigate('Invitations'),
+    },
+    {
+      id: 'storefront',
+      title: 'Storefront',
+      icon: 'store',
+      color: colors.primary,
+      // Owner-only on the server. A manager who reaches this and saves gets a 403 with the reason;
+      // the button is not the security boundary, the route is.
+      onPress: () => navigation.navigate('Storefront'),
+    },
   ];
 
   return (

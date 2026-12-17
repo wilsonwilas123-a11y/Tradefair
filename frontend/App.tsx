@@ -2,8 +2,10 @@
  * TradeFair Mobile App Entry Point
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { NavigationContainer } from '@react-navigation/native';
+
+type RootNav = { navigate: (route: string) => void } | null;
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ActivityIndicator, Alert, StyleSheet, View } from 'react-native';
@@ -24,6 +26,9 @@ import { VerificationScreen } from './src/screens/auth';
 import { AppLaunchIntroScreen } from './src/screens/AppLaunchIntroScreen';
 import { HomeWorkspaceScreen } from './src/screens/HomeWorkspaceScreen';
 import { RecordSaleScreen } from './src/screens/RecordSaleScreen';
+import InvitationInboxScreen from './src/screens/InvitationInboxScreen';
+import StorefrontScreen from './src/screens/StorefrontScreen';
+import TeamInviteScreen from './src/screens/TeamInviteScreen';
 import { apiService } from './src/services/api';
 import type { BusinessSetupFormData } from './src/types/design-system.types';
 import type { LoginCredentials, SignupData } from './src/services/api';
@@ -147,11 +152,37 @@ function App(): React.JSX.Element {
     );
   };
 
+  /**
+   * True when the person chose "Work at a business" on the role screen. It decides where an
+   * authenticated user with no shop of their own lands: on their invitations, not on the form that
+   * assumes they are about to create a business.
+   */
+  const [joinIntent, setJoinIntent] = useState(false);
+  const navRef = useRef<RootNav>(null);
+  // Setting currentBusiness registers 'Home', but the navigator was mounted with a different
+  // initialRouteName and react-navigation does not re-read that prop after mount. So the accepted
+  // invitation has to be followed by an explicit navigate, once the route actually exists.
+  const [pendingRoute, setPendingRoute] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (pendingRoute && currentBusiness && navRef.current) {
+      navRef.current.navigate(pendingRoute);
+      setPendingRoute(null);
+    }
+  }, [pendingRoute, currentBusiness]);
+
+  const handleJoinedBusiness = (business: { id: string; name: string }) => {
+    setJoinIntent(false);
+    setCurrentBusiness(business);
+    setPendingRoute('Home');
+  };
+
   const handleLogout = async () => {
     await apiService.logout();
     setIsAuthenticated(false);
     setNeedsPhoneLink(false);
     setCurrentBusiness(null);
+    setJoinIntent(false);
   };
 
   const handlePhoneLinked = () => {
@@ -184,14 +215,16 @@ function App(): React.JSX.Element {
 
   return (
     <SafeAreaProvider>
-      <NavigationContainer>
+      <NavigationContainer ref={navRef as never}>
         <Stack.Navigator
           initialRouteName={
             !isAuthenticated
               ? 'RoleSelection'
               : currentBusiness
                 ? 'Home'
-                : 'BusinessSetup'
+                : joinIntent
+                  ? 'Invitations'
+                  : 'BusinessSetup'
           }
           screenOptions={{
             headerShown: false,
@@ -199,7 +232,14 @@ function App(): React.JSX.Element {
         >
           {!isAuthenticated ? (
             <>
-              <Stack.Screen name="RoleSelection" component={RoleSelectionScreen} />
+              <Stack.Screen name="RoleSelection">
+                {(props) => (
+                  <RoleSelectionScreen
+                    {...props}
+                    onRoleSelected={(role) => setJoinIntent(role === 'employee')}
+                  />
+                )}
+              </Stack.Screen>
               <Stack.Screen name="Login">
                 {(props) => (
                   <LoginScreen
@@ -260,6 +300,44 @@ function App(): React.JSX.Element {
             </>
           ) : (
             <>
+              <Stack.Screen name="Invitations">
+                {(props) => (
+                  <InvitationInboxScreen
+                    {...props}
+                    onAccepted={handleJoinedBusiness}
+                    onDismiss={
+                      currentBusiness
+                        ? undefined
+                        : () => {
+                            setJoinIntent(false);
+                            navRef.current?.navigate('BusinessSetup');
+                          }
+                    }
+                  />
+                )}
+              </Stack.Screen>
+              {currentBusiness ? (
+                <>
+                  <Stack.Screen name="Storefront">
+                    {(props) => (
+                      <StorefrontScreen
+                        {...props}
+                        businessId={currentBusiness.id}
+                        onBack={() => props.navigation.goBack()}
+                      />
+                    )}
+                  </Stack.Screen>
+                  <Stack.Screen name="TeamInvite">
+                    {(props) => (
+                      <TeamInviteScreen
+                        {...props}
+                        businessId={currentBusiness.id}
+                        onBack={() => props.navigation.goBack()}
+                      />
+                    )}
+                  </Stack.Screen>
+                </>
+              ) : null}
               {!currentBusiness ? (
                 <Stack.Screen name="BusinessSetup">
                   {(props) => (

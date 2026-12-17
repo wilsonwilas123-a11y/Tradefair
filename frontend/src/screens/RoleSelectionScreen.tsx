@@ -4,6 +4,8 @@
  * First screen after onboarding. Lets a user choose how they want to use
  * TradeFair:
  *   - Business -> existing auth flow (Signup / Login)
+ *   - Employee -> the same auth flow, remembered as a "join" intent so the app can land the
+ *                  person on their invitations instead of pushing them to create a shop
  *   - Buyer    -> buyer-focused auth flow (BuyerSignup / BuyerLogin)
  */
 import React, { useState } from 'react';
@@ -20,9 +22,20 @@ const WHITE = '#FFFFFF';
 
 interface RoleSelectionScreenProps {
   navigation: NativeStackNavigationProp<ParamListBase>;
+  /** Reported upward so App can choose the post-auth landing screen. */
+  onRoleSelected?: (role: Role) => void;
 }
 
-type Role = 'business' | 'buyer';
+type Role = 'business' | 'employee' | 'buyer';
+
+/**
+ * Verbatim from the product spec, on two surfaces: here, before the person commits to signing up,
+ * and on the inbox screen if they arrive with nothing pending. An employee cannot self-enrol, and
+ * saying so only *after* they have filled in the form is how you end up with a queue of accounts
+ * that think the app is broken.
+ */
+const JOIN_NOTE =
+  'An owner must invite you before you can access their business workspace. You can still browse the marketplace with your personal profile.';
 
 const ROLE_OPTIONS: {
   id: Role;
@@ -43,6 +56,15 @@ const ROLE_OPTIONS: {
     surface: '#E1EFE9',
   },
   {
+    id: 'employee',
+    title: 'Work at a business',
+    tagline: 'Join a team',
+    description: 'Sign in with your own profile and accept an owner\'s invitation to their workspace.',
+    icon: 'people-outline',
+    accent: '#1D4ED8',
+    surface: '#E4EAFB',
+  },
+  {
     id: 'buyer',
     title: 'Buyer',
     tagline: 'Shop & order',
@@ -53,7 +75,7 @@ const ROLE_OPTIONS: {
   },
 ];
 
-export default function RoleSelectionScreen({ navigation }: RoleSelectionScreenProps) {
+export default function RoleSelectionScreen({ navigation, onRoleSelected }: RoleSelectionScreenProps) {
   const { scaleFont } = useResponsive();
   const styles = useStyles();
   const [selectedRole, setSelectedRole] = useState<Role | null>(null);
@@ -62,9 +84,12 @@ export default function RoleSelectionScreen({ navigation }: RoleSelectionScreenP
     if (!selectedRole) {
       return;
     }
+    onRoleSelected?.(selectedRole);
     // navigate (not replace): the auth screen must keep this screen behind it,
     // otherwise the back button has nowhere to go ("GO_BACK was not handled").
-    navigation.navigate(selectedRole === 'business' ? 'Signup' : 'BuyerSignup');
+    // 'employee' uses the business auth flow on purpose: staff are ordinary accounts that happen
+    // to hold a membership, not a second kind of login.
+    navigation.navigate(selectedRole === 'buyer' ? 'BuyerSignup' : 'Signup');
   };
 
   return (
@@ -143,6 +168,15 @@ export default function RoleSelectionScreen({ navigation }: RoleSelectionScreenP
           })}
         </View>
 
+        {/* Shown only once 'Work at a business' is picked, so the expectation is set before the
+            form is filled in rather than after. */}
+        {selectedRole === 'employee' ? (
+          <View style={styles.joinNote}>
+            <Ionicons name="information-circle-outline" size={18} color="#1D4ED8" />
+            <Text style={styles.joinNoteText}>{JOIN_NOTE}</Text>
+          </View>
+        ) : null}
+
         {/* Continue */}
         <TouchableOpacity
           style={[styles.continueButton, !selectedRole && styles.continueButtonDisabled]}
@@ -174,6 +208,21 @@ export default function RoleSelectionScreen({ navigation }: RoleSelectionScreenP
 function useStyles() {
   const { scale, verticalScale, scaleFont } = useResponsive();
   return StyleSheet.create({
+    joinNote: {
+      flexDirection: 'row',
+      gap: 8,
+      marginHorizontal: 4,
+      marginTop: 14,
+      padding: 14,
+      borderRadius: 12,
+      backgroundColor: '#E4EAFB',
+    },
+    joinNoteText: {
+      flex: 1,
+      fontSize: 13,
+      lineHeight: 19,
+      color: '#1E3A8A',
+    },
     safeArea: {
       flex: 1,
       backgroundColor: WHITE,
