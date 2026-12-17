@@ -1,18 +1,24 @@
-# Frontend — invitation + storefront pass (VERIFICATION PENDING)
+# Frontend — invitation + storefront pass (TYPE-CHECKED, NOT RUN)
 
-Written this pass. **Not run, and only partly type-checked.** `tsc --noEmit` was attempted four
-times; one attempt completed against a usable module tree, and only that one says anything about the
-code:
+Written this pass. `npm run type-check` equivalent (`tsc --noEmit`) is **green — zero errors** after
+the install finished. The app has still never been executed, and jest could not be started here, so
+nothing in the UI is proven to behave as written.
+
+`tsc --noEmit` was attempted five times; the first four were wasted on a half-written `node_modules`,
+which is the story of this table:
 
 | attempt | outcome |
 |---|---|
 | `node_modules/typescript/bin/tsc --noEmit` | killed by a 300 s `timeout` wrapper — the `EXIT: 0` printed was `head`'s status, not tsc's |
 | background run, 1500 s budget (`/tmp/tsc_out.txt`) | `TSC_EXIT=124` — timeout, zero diagnostics emitted |
-| **background run, 1700 s budget (`/tmp/tsc2.txt`)** | **`TSC_EXIT=2`, completed with 5 errors. This is the one run where module resolution worked (it reports react-native's `autoComplete` union by name, and does not complain about `@expo/vector-icons`), so it is the only run that says anything about my code.** All 5: 1 mine, 4 not — see below. |
-| after `pkill -f "npm install"`, 1700 s budget (`/tmp/tsc3.txt`) | 295 lines of `Cannot find module 'react'` / `'@expo/vector-icons'` / `'@react-navigation/native'`. The kill left `node_modules` half-written, so this run is environmental noise and proves nothing either way. |
-| repair run (`npm install` then `tsc`, `/tmp/tsc4.txt`) | queued; the result of this file is only trustworthy once it lands |
+| background run, 1700 s budget (`/tmp/tsc2.txt`) | `TSC_EXIT=2`, completed with 5 errors — 1 mine, 4 from the partial tree. Listed below. |
+| after `pkill -f "npm install"`, 1700 s budget (`/tmp/tsc3.txt`) | 295 lines of `Cannot find module 'react'` / `'@expo/vector-icons'` / `'@react-navigation/native'`. The kill left `node_modules` half-written, so this run is noise: it proves nothing in either direction, and reading it as a regression would be wrong. |
+| **repair run: full `npm install` (`NPM_EXIT=0`, 506 packages added) then `tsc --noEmit` (`/tmp/tsc4.txt`)** | **`TSC_EXIT=0`, no output. The frontend type-checks clean.** This is the result that stands; the two rows above it were taken on a broken tree. |
 
-### The 5 errors from the one clean run
+### The 5 errors from the run on the partial tree
+
+All five are gone in the green run. Four of them were the incomplete `node_modules` talking, which
+the repair confirms rather than my judgement at the time:
 
 ```
 App.tsx(18,8)                            Cannot find module '@expo-google-fonts/plus-jakarta-sans'
@@ -22,36 +28,49 @@ src/screens/auth/SignupScreen.tsx(269,13) Type '"new-password"' is not assignabl
 src/services/api.ts(675,16)              Property 'fromEntries' does not exist on type 'ObjectConstructor'
 ```
 
-Four are not mine: `AppLaunchIntroScreen`, `LoginScreen` and `SignupScreen` are untouched by this
-pass (`git status --porcelain frontend` lists only App.tsx, HomeWorkspaceScreen, RoleSelectionScreen,
-screens/index.ts, services/api.ts and three new files), and `plus-jakarta-sans` is in
-`package.json` but was missing from the incomplete install.
+Four were environment: `AppLaunchIntroScreen`, `LoginScreen` and `SignupScreen` are untouched by this
+pass (`git status --porcelain frontend` listed only App.tsx, HomeWorkspaceScreen,
+RoleSelectionScreen, screens/index.ts, services/api.ts and three new files), `plus-jakarta-sans` is a
+declared dependency that the killed install had not written, and the `autoComplete` complaints were
+react-native's own `TextInput` props type resolving to a stale/partial copy. In the green run every
+one of them was gone without any change to those files — so this file was wrong to describe them as
+merely "not mine"; they were not defects at all.
 
-One is mine — `Object.fromEntries` under this project's `"lib": ["es2017"]` — and it is fixed:
-`updateStorefront` now filters with a `for` loop over `Object.keys(patch)`.
+One was real and is fixed: `Object.fromEntries` under this project's `"lib": ["es2017"]`.
+`updateStorefront` now filters with a `for` loop over `Object.keys(patch)`. That is the only
+frontend code change the type-check demanded, and it is why the green run is worth more than the
+three runs before it.
 
-Notably absent from that run: **any error in `InvitationInboxScreen.tsx`, `StorefrontScreen.tsx`,
-`TeamInviteScreen.tsx` or `RoleSelectionScreen.tsx`**, which `tsconfig.json` includes via
-`src/**/*`. Those four files type-checked against real `react-native` and `@expo/vector-icons`
-declarations. That is the strongest frontend evidence available right now, and it is still not the
-same as a green `npm run type-check` after a clean install.
+### What "type-checks clean" does not cover
 
-`node_modules` was populated by an install that had to be killed part-way
-(`react-native`, `expo`, `typescript`, `@types/react` were present; the tree was never confirmed
-complete), so a clean `npm ci` is advisable before trusting any result.
+- **No runtime execution.** No screen has been rendered, no button pressed, no API response parsed.
+  The `navRef` handoff in `App.tsx` (necessary because `initialRouteName` is read once at mount, so
+  setting `currentBusiness` does not switch routes) is the specific piece I would look at first in a
+  real device run: it is the kind of thing that type-checks and still lands you on the wrong screen.
+- **Jest never ran.** `npx jest --watchman=false` dies on `Cannot find module 'anymatch'`, a
+  transitive dependency `jest-haste-map` requires that this hoisted tree (`node-linker=hoisted` in
+  `.npmrc`) did not place. The only existing test file is `src/theme/__tests__/auth-tokens.test.ts`,
+  which covers design tokens rather than anything in this pass — so the missing run costs little for
+  this change, but it means the project's own `npm test` is unverified in this sandbox, and the
+  attempt to install `anymatch` was interrupted. Nothing in this file should be read as claiming
+  otherwise.
+- **The types were transcribed from `/openapi.json` of the running app**, so they match the backend
+  that this session shipped — but that is a reading of one moment in time, and nothing regenerates
+  them automatically.
 
-## What to run to close this out
+## What is still worth running
 
 ```bash
 cd /home/user/Tradefair/frontend
-npm ci                    # or: npm install --no-audit --no-fund
-npm run type-check        # tsc --noEmit
-npm test                  # jest
+npm ci                    # clean tree; this sandbox's node_modules was assembled in three pieces
+npm run type-check        # already green here (TSC_EXIT=0), re-confirm on a clean install
+npm test                  # blocked in this sandbox: jest cannot require 'anymatch'
 ```
 
 Then the manual checks no compiler can make: the role selector's "Work at a business" path lands on
-the inbox after auth, accepting a second time does not create a second seat, and a manager hitting
-the storefront form gets the 403 message rather than a spinner.
+the inbox after auth, accepting twice does not create a second seat, the token shown once after an
+invite really is gone on reload, and a manager hitting the storefront form gets the 403 message
+rather than a spinner.
 
 ## Files
 
