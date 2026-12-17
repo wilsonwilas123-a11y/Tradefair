@@ -193,7 +193,10 @@ async def test_hiring_by_local_phone_format_finds_the_registered_account(
         json={"phone": "08031234567", "role_id": cashier["id"]},
     )
     assert resp.status_code == 404, resp.text
-    assert "invitations are not supported" in resp.json()["detail"].lower()
+    # Reworded when invitations shipped: the point of the 404 is still that the owner is told
+    # what to do next, and "invitations are not supported yet" is no longer the truth.
+    detail = resp.json()["detail"].lower()
+    assert "register first" in detail and "invitations" in detail, detail
 
     hire = await client.post(
         f"/api/v1/businesses/{business_id}/employees",
@@ -1075,16 +1078,37 @@ async def test_derived_signals_cannot_be_erased_by_patch(
 
 
 async def test_a_normal_business_patch_still_works(client: AsyncClient) -> None:
-    """The guard must not have turned the whole endpoint into a refusal."""
+    """The guard must not have turned the whole endpoint into a refusal.
+
+    This test asserted `name` on the operational PATCH until the storefront split moved the
+    shop's identity behind an owner-only route. Rewritten, not deleted: the operational half
+    still has to work, and the identity half has to work *somewhere*, so both are asserted here
+    — `timezone`/`currency`/`city` through PATCH /businesses/{id}, `name` through
+    PATCH /businesses/{id}/storefront, and the read-back through the business detail to prove
+    the storefront write really landed on the same row rather than a shadow document.
+    """
     business_id, auth = await _owner(client, "08031119001", "plain@e.ng", "Plain Owner")
     res = await client.patch(
         f"/api/v1/businesses/{business_id}",
         headers=headers(auth["access_token"]),
-        json={"name": "Renamed shop", "timezone": "UTC", "currency": "NGN"},
+        json={"timezone": "UTC", "currency": "NGN", "city": "Ikeja"},
     )
     assert res.status_code == 200, res.text
-    assert res.json()["name"] == "Renamed shop"
     assert res.json()["timezone"] == "UTC"
+    assert res.json()["city"] == "Ikeja"
+
+    renamed = await client.patch(
+        f"/api/v1/businesses/{business_id}/storefront",
+        headers=headers(auth["access_token"]),
+        json={"name": "Renamed shop"},
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["name"] == "Renamed shop"
+
+    detail = await client.get(
+        f"/api/v1/businesses/{business_id}", headers=headers(auth["access_token"])
+    )
+    assert detail.json()["name"] == "Renamed shop"
 
 
 async def test_create_still_accepts_declared_onboarding_signals(client: AsyncClient) -> None:

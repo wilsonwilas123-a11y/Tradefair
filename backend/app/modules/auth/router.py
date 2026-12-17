@@ -22,6 +22,7 @@ from app.modules.auth.schemas import (
     PhoneOtpRequest,
     PhoneOtpRequestResponse,
     PhoneOtpVerifyRequest,
+    ProfileUpdate,
     PinSetRequest,
     PinVerifyRequest,
     PinVerifyResponse,
@@ -35,16 +36,17 @@ from app.core.entitlements import evaluate as evaluate_entitlements
 from app.modules.auth.service import (
     authenticate_oauth_user,
     authenticate_user,
+    confirm_password_reset,
     list_user_sessions,
     refresh_user_session,
     register_user,
-    confirm_password_reset,
     request_password_reset,
     request_phone_link_otp,
     revoke_all_sessions,
     revoke_session,
     set_user_pin,
     to_user_out,
+    update_profile,
     verify_phone_link_otp,
     verify_user_pin,
 )
@@ -249,6 +251,17 @@ async def get_me(
     """Evaluated on the spot, so an expired subscription or a revoked override
     shows up immediately instead of surviving until the next token refresh."""
     return to_user_out(current_user, await evaluate_entitlements(db, current_user))
+
+
+@router.patch("/me", response_model=UserOut)
+async def patch_me(
+    payload: ProfileUpdate,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> UserOut:
+    """Change the caller's own profile. Never the business storefront it appears in."""
+    updated = await update_profile(db, current_user, payload)
+    return to_user_out(updated, await evaluate_entitlements(db, updated))
 
 
 @router.get("/sessions", response_model=list[SessionOut])

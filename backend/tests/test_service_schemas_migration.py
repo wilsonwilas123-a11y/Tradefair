@@ -10,6 +10,7 @@ Two tiers:
   because CI has no Postgres.
 """
 
+import contextlib
 import importlib.util
 import os
 from pathlib import Path
@@ -55,6 +56,24 @@ ENTITLEMENT_TABLES = {
     "entitlement_overrides",
     "payment_events",
     "eligibility_audit_logs",
+}
+
+# Added by revision 20261215_07. Also that revision's nine new columns on `businesses`
+# (logo_url, cover_image_url, tagline, announcement, is_discoverable, social_links,
+# contact_whatsapp, storefront_updated_at, storefront_updated_by), asserted by name below
+# rather than counted, so a renamed column is caught and a reordering is not.
+INVITATION_TABLES = {"invitations"}
+
+BUSINESS_STOREFRONT_COLUMNS = {
+    "logo_url",
+    "cover_image_url",
+    "tagline",
+    "announcement",
+    "is_discoverable",
+    "social_links",
+    "contact_whatsapp",
+    "storefront_updated_at",
+    "storefront_updated_by",
 }
 
 EXPECTED_SCHEMAS = ("auth", "market", "biz", "comm", "analytics")
@@ -109,8 +128,7 @@ def test_upgrade_on_sqlite_is_a_noop_but_records_revision(tmp_path, monkeypatch)
     try:
         command.upgrade(_alembic_config(), "head")
 
-        conn = sqlite3.connect(db_file)
-        try:
+        with contextlib.closing(sqlite3.connect(db_file)) as conn:
             tables = {
                 row[0]
                 for row in conn.execute(
@@ -118,16 +136,35 @@ def test_upgrade_on_sqlite_is_a_noop_but_records_revision(tmp_path, monkeypatch)
                 )
             }
             version = {row[0] for row in conn.execute("select version_num from alembic_version")}
-        finally:
-            conn.close()
+            business_cols = {row[1] for row in conn.execute("pragma table_info(businesses)")}
+            invitation_cols = {row[1] for row in conn.execute("pragma table_info(invitations)")}
+            # The two partial unique indexes are what stop two live invites for one contact,
+            # and a plain (non-partial) index would also block re-inviting after an answer.
+            partials = {
+                row[0]
+                for row in conn.execute(
+                    "select name from sqlite_master where type = 'index'"
+                    " and tbl_name = 'invitations' and sql like '%WHERE%status%'"
+                )
+            }
 
         # The baseline schema came through, and the new revision was recorded...
         assert {"users", "businesses", "branches", "roles", "business_memberships"} <= tables
         # The schemas revision must have run (as a no-op) and head must be recorded.
-        assert version == {"20261215_06"}, f"unexpected alembic head: {version}"
-        # Both new revisions apply on SQLite too (no PG-only DDL in either).
+        assert version == {"20261215_07"}, f"unexpected alembic head: {version}"
+        # Every revision applies on SQLite too (no PG-only DDL in any of them). The 07 revision in
+        # particular reaches this engine through batch_alter_table: SQLite cannot ALTER a
+        # constraint, so a plain create_foreign_key would have raised NotImplementedError here.
         assert ENTITLEMENT_TABLES <= tables
         assert TRADE_TABLES <= tables
+        assert INVITATION_TABLES <= tables
+        missing = BUSINESS_STOREFRONT_COLUMNS - business_cols
+        assert not missing, f"storefront columns absent on SQLite: {sorted(missing)}"
+        assert {
+            "token_hash", "expires_at", "status", "role_id", "branch_id",
+            "invitee_email", "invitee_phone", "permissions", "accepted_user_id",
+        } <= invitation_cols, sorted(invitation_cols)
+        assert partials == {"uq_invitations_pending_email", "uq_invitations_pending_phone"}, partials
         # ...without SQLite ever seeing a CREATE SCHEMA it cannot parse.
         assert db_file.exists()
     finally:
@@ -165,7 +202,9 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
             # Baseline tables must all still be here (nothing moved), and the only
             # additions are this phase's entitlement tables.
             assert BASELINE_TABLES <= public_names, sorted(BASELINE_TABLES - public_names)
-            expected = BASELINE_TABLES | ENTITLEMENT_TABLES | TRADE_TABLES
+            expected = (
+                BASELINE_TABLES | ENTITLEMENT_TABLES | TRADE_TABLES | INVITATION_TABLES
+            )
             assert public_names == expected, sorted(public_names ^ expected)
             public_tables = len(public_names)
             assert "alembic_version" not in public_names
@@ -173,11 +212,12 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
             cur.execute("select count(*) from pg_constraint where contype = 'f'")
             fks = cur.fetchone()[0]
             cur.execute(
-                "select count(*) from pg_constraint where contype = 'f' "
-                "and conrelid::regclass::text = any(%s)",
+                "select conrelid::regclass::text, conname from pg_constraint "
+                "where contype = 'f' and conrelid::regclass::text = any(%s)",
                 (sorted(BASELINE_TABLES),),
             )
-            baseline_fks = cur.fetchone()[0]
+            baseline_fk_set = {(row[0], row[1]) for row in cur.fetchall()}
+            baseline_fks = len(baseline_fk_set)
 
             cur.execute(
                 "select count(*) from information_schema.tables "
@@ -187,14 +227,22 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
             tables_in_schemas = cur.fetchone()[0]
 
         assert schemas == sorted(EXPECTED_SCHEMAS)
-        # 6 baseline + 6 entitlement + 11 trade tables, all still in public.
-        assert public_tables == 23, "no table may move out of public in this phase"
+        # 6 baseline + 6 entitlement + 11 trade + 1 invitation table, all still in public.
+        assert public_tables == 24, "no table may move out of public in this phase"
         # The original relationships survive verbatim; the entitlement tables add
         # their own on top. A drop here would be a silent data-integrity loss.
-        assert baseline_fks == 8, "no existing foreign key may be dropped in this phase"
-        # 8 baseline + 7 from the entitlements revision + 37 from the trade spine,
-        # counted on a real Postgres 18.6 database.
-        assert fks == 52, f"unexpected foreign key count: {fks}"
+        # Eight baseline FKs, plus the one 20261215_07 adds (`businesses.storefront_updated_by`
+        # -> users). Pinned as a set rather than only a count so that "drop one, invent another"
+        # cannot keep the total at nine while losing a relationship.
+        assert baseline_fks == 9, f"unexpected foreign key set on the baseline tables: {sorted(baseline_fk_set)}"
+        assert ("businesses", "fk_businesses_storefront_updated_by") in baseline_fk_set, (
+            "the storefront author FK is missing or renamed: "
+            f"{sorted(name for tbl, name in baseline_fk_set if tbl == 'businesses')}"
+        )
+        # 8 baseline + 7 entitlements + 37 trade spine + 6 from 20261215_07 (five on
+        # invitations: business, inviter, role, branch, accepted_user — plus the FK from
+        # businesses.storefront_updated_by to users). Counted on a real Postgres 18.6 database.
+        assert fks == 58, f"unexpected foreign key count: {fks}"
         assert tables_in_schemas == 0, "the five schemas must still be empty"
     finally:
         get_settings.cache_clear()
@@ -327,7 +375,7 @@ def test_owner_role_backfill_roundtrips(tmp_path, monkeypatch) -> None:
         )
         assert got["r_custom"] == ["sales:read"]
         head = _version(db_file)
-        assert head == {"20261215_06"}, head
+        assert head == {"20261215_07"}, head
 
         command.downgrade(cfg, "20261215_05")
         back = _read_roles(db_file)

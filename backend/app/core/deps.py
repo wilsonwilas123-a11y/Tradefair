@@ -206,6 +206,8 @@ async def require_admin(
 
 def require_business_access(
     permission: str | None = None,
+    *,
+    owner_only: bool = False,
 ) -> Callable[..., BusinessContext]:
     async def _dependency(
         business_id: str = Path(...),
@@ -242,6 +244,15 @@ def require_business_access(
             )
 
         perms: set[str] = set(membership.role.permissions or [])
+        if owner_only and not membership.is_owner:
+            # Not `business:manage`: the owner surfaces (the shop's public identity, who gets
+            # invited) are about who the business *is*, and a permission a manager can be given
+            # is the wrong key for them. The refusal says so, because "missing permission: None"
+            # would be a lie and a dead end for whoever is reading the app's error.
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only the business owner can change this.",
+            )
         if permission is not None and not membership.is_owner and permission not in perms:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,

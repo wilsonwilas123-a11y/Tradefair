@@ -979,3 +979,18 @@ async def authenticate_oauth_user(
         await db.flush()
 
     return await _issue_session_tokens(db, user, payload.device_name, ip_address)
+
+
+async def update_profile(db: AsyncSession, user: User, payload: "ProfileUpdate") -> User:
+    """Write the personal record only. Touches no business row, by construction.
+
+    The storefront lives on `businesses`, membership state on `business_memberships`; neither
+    table is named in this function, which is the property the tests in
+    tests/test_storefront.py assert from the other side.
+    """
+    updates = payload.model_dump(exclude_unset=True)
+    for field, value in updates.items():
+        setattr(user, field, value)
+    await db.commit()
+    await db.refresh(user)
+    return user

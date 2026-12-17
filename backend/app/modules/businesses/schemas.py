@@ -1,7 +1,9 @@
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.modules.auth.schemas import _EMAIL_RE, normalize_phone
 
 from app.modules.businesses.models import OperatingType, VerificationStatus
 
@@ -38,19 +40,42 @@ class BusinessCreate(BaseModel):
 DERIVED_SIGNAL_FIELDS = ("has_employees", "employees_have_phones", "has_multiple_branches")
 
 
+# The columns that describe who the shop is to a buyer, as opposed to how the business is
+# run. They moved out of this model into StorefrontUpdate, which only the owner may write.
+STOREFRONT_FIELDS = (
+    "name",
+    "description",
+    "phone",
+    "email",
+    "logo_url",
+    "cover_image_url",
+    "tagline",
+    "announcement",
+    "social_links",
+    "is_discoverable",
+    "contact_whatsapp",
+)
+
+
 class BusinessUpdate(BaseModel):
-    name: str | None = Field(default=None, min_length=2, max_length=160)
+    """The operating record: how the business runs, not how it presents itself.
+
+    `name`, `description`, `phone` and `email` are deliberately absent. They used to be here,
+    which meant any member holding `business:manage` could rename the shop, change its public
+    phone number, or rewrite the description buyers read — a cashier who can close a till
+    should not be able to re-point the shop's contact details at their own number. Those four
+    now move only through `PATCH /businesses/{id}/storefront`, which refuses non-owners. A
+    client that still sends them gets a 422 naming the route to use, not a silent ignore.
+    """
+
     category: str | None = Field(default=None, min_length=2, max_length=80)
     operating_type: OperatingType | None = None
-    description: str | None = Field(default=None, max_length=1000)
     country_code: str | None = Field(default=None, min_length=2, max_length=2)
     currency: str | None = Field(default=None, min_length=3, max_length=3)
     timezone: str | None = Field(default=None, min_length=3, max_length=40)
     state: str | None = Field(default=None, max_length=60)
     city: str | None = Field(default=None, max_length=80)
     address: str | None = Field(default=None, max_length=255)
-    phone: str | None = Field(default=None, max_length=20)
-    email: str | None = Field(default=None, max_length=255)
     operating_hours: dict[str, Any] | None = None
     bank_names: list[str] | None = None
     has_employees: bool | None = None
@@ -66,6 +91,15 @@ class BusinessUpdate(BaseModel):
         # believing its write landed, which is how this class of drift goes unnoticed.
         # A 422 naming the columns and the events that set them is the cheaper surprise.
         if isinstance(data, dict):
+            moved = [field for field in STOREFRONT_FIELDS if field in data]
+            if moved:
+                # These are not forbidden values, they are forbidden *here*. Naming the route
+                # is the difference between a client that fixes itself and one that files a bug.
+                raise ValueError(
+                    "These describe the shop's public identity and belong on "
+                    "PATCH /businesses/{business_id}/storefront, which only the owner may "
+                    "write: " + ", ".join(moved) + "."
+                )
             present = [field for field in DERIVED_SIGNAL_FIELDS if field in data]
             if present:
                 raise ValueError(
@@ -215,3 +249,111 @@ class RoleCreate(BaseModel):
 class RoleUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=60)
     permissions: list[str] | None = Field(default=None, max_length=64)
+
+
+# --------------------------------------------------------- storefront ----
+#
+# The shop as a buyer sees it. Written only by the owner (deps.require_business_access with
+# owner_only=True), read by anyone with access to the business. Nothing in here is derived from
+# the signed-in user's profile: a cashier changing their own display name must not be able to
+# move the shop's name, and the two are separate rows with separate routes to keep it that way.
+
+
+def _clean_url(value: str | None, field: str) -> str | None:
+    if value is None:
+        return None
+    trimmed = value.strip()
+    if not trimmed:
+        return None
+    if not trimmed.lower().startswith(("https://", "http://")):
+        raise ValueError(f"{field} must be an http(s) URL.")
+    if len(trimmed) > 512:
+        raise ValueError(f"{field} must be 512 characters or fewer.")
+    return trimmed
+
+
+class StorefrontOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    business_id: str
+    name: str
+    description: str | None
+    logo_url: str | None
+    cover_image_url: str | None
+    tagline: str | None
+    announcement: str | None
+    is_discoverable: bool
+    social_links: dict[str, Any] | None
+    contact_phone: str | None
+    contact_email: str | None
+    contact_whatsapp: str | None
+    country_code: str
+    state: str | None
+    city: str | None
+    address: str | None
+    operating_hours: dict[str, Any] | None
+    verification_status: VerificationStatus
+    storefront_updated_at: datetime | None
+    storefront_updated_by: str | None
+
+
+class StorefrontUpdate(BaseModel):
+    """Every field is optional; a present null clears that field.
+
+    There is no `is_active`, `verification_status`, `currency` or `timezone` here: those are the
+    operating record and the platform's trust markers, not decoration the owner types into a
+    form.
+    """
+
+    # Unknown keys are refused rather than dropped: `verification_status` and `is_active` are the
+    # platform's trust markers, and a client that sends one needs to learn now that it cannot.
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=2, max_length=160)
+    description: str | None = Field(default=None, max_length=1000)
+    logo_url: str | None = Field(default=None, max_length=512)
+    cover_image_url: str | None = Field(default=None, max_length=512)
+    tagline: str | None = Field(default=None, max_length=160)
+    announcement: str | None = Field(default=None, max_length=240)
+    is_discoverable: bool | None = None
+    social_links: dict[str, str] | None = Field(default=None, max_length=8)
+    contact_phone: str | None = Field(default=None, max_length=20)
+    contact_email: str | None = Field(default=None, max_length=255)
+    contact_whatsapp: str | None = Field(default=None, max_length=20)
+    operating_hours: dict[str, Any] | None = None
+
+    @field_validator("logo_url", "cover_image_url")
+    @classmethod
+    def _urls(cls, value, info):
+        try:
+            return _clean_url(value, info.field_name)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+
+    @field_validator("social_links")
+    @classmethod
+    def _social(cls, value):
+        if value is None:
+            return None
+        cleaned: dict[str, str] = {}
+        for key, url in value.items():
+            name = str(key).strip().lower()
+            if not name or len(name) > 20:
+                raise ValueError("social_links keys must be 1-20 characters.")
+            _clean_url(str(url), f"social_links.{name}")
+            cleaned[name] = str(url).strip()
+        return cleaned
+
+    @field_validator("contact_email")
+    @classmethod
+    def _lower_email(cls, value):
+        # Same expression auth already uses, so the shop's contact address and an account
+        # address cannot disagree about what an email address is.
+        if value is None:
+            return None
+        cleaned = value.strip().lower()
+        if not cleaned:
+            return None
+        if not _EMAIL_RE.fullmatch(cleaned):
+            raise ValueError("Enter a valid email address.")
+        return cleaned

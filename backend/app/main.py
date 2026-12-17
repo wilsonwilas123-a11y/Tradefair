@@ -18,6 +18,11 @@ from app.modules.auth.router import router as auth_router
 from app.modules.billing.router import router as billing_router
 from app.modules.trade.router import router as trade_router
 from app.modules.businesses.router import router as businesses_router
+from app.modules.invitations.router import (
+    invitee_router as invitations_me_router,
+    owner_router as invitations_owner_router,
+    public_router as invitations_public_router,
+)
 from app.modules.system.router import router as system_router
 
 # Ensure all models are registered on Base.metadata
@@ -167,6 +172,13 @@ def create_app() -> FastAPI:
     app.include_router(businesses_router, prefix=settings.API_V1_PREFIX)
     app.include_router(billing_router, prefix=settings.API_V1_PREFIX)
     app.include_router(trade_router, prefix=settings.API_V1_PREFIX)
+    # Invitations live in their own module but wear three prefixes: the owner surface hangs off
+    # /businesses/{id}, the invitee surface is /me/invitations, and the invite link resolves
+    # without any authentication. Mounted after the businesses router so the existing
+    # /businesses/{business_id} route keeps its own match order for everything else.
+    app.include_router(invitations_owner_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(invitations_me_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(invitations_public_router, prefix=settings.API_V1_PREFIX)
     # System router carries its own paths (/health/services) — no prefix.
     app.include_router(system_router)
     return app

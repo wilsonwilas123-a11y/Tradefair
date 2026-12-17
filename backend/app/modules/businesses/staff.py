@@ -263,7 +263,9 @@ async def add_employee(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=(
                 f"No TradeFair account uses that {'phone number' if phone else 'email address'}. "
-                "Ask them to register first — invitations are not supported yet."
+                "Ask them to register first, or send an invitation instead: "
+                "POST /businesses/{business_id}/invitations, which works for a contact that has "
+                "no account yet."
             ),
         )
     if not user.is_active:

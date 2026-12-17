@@ -12,11 +12,14 @@ from app.modules.businesses.models import (
     BusinessMembership,
     Role,
 )
+from app.core.time import utc_now
+from app.modules.trade.common import write_audit
 from app.modules.businesses.schemas import (
     BranchCreate,
     BusinessCreate,
     BusinessUpdate,
     OnboardingStatusOut,
+    StorefrontUpdate,
 )
 
 _SELLER_CODE_ALPHABET = string.ascii_uppercase + string.digits
@@ -186,3 +189,46 @@ def compute_onboarding_status(business: Business) -> OnboardingStatusOut:
         remaining_steps=remaining,
         completion_percentage=pct,
     )
+
+
+async def update_storefront(
+    db: AsyncSession,
+    business: Business,
+    payload: "StorefrontUpdate",
+    *,
+    actor: User,
+    changed_fields: list[str],
+) -> Business:
+    """Write the shop's public identity. Owner-only is enforced at the route.
+
+    `contact_phone` / `contact_email` are the storefront names for the underlying `phone` /
+    `email` columns: buyers see them as the shop's contact, and there is no second, private
+    pair of columns to keep them separate from.
+
+    `changed_fields` arrives from the caller rather than being recomputed here, because the
+    audit row should record what the *request* asked for, including a field set back to null —
+    which `exclude_unset` knows and a diff against the live row would not.
+    """
+    updates = payload.model_dump(exclude_unset=True)
+    if "contact_phone" in updates:
+        business.phone = updates.pop("contact_phone")
+    if "contact_email" in updates:
+        business.email = updates.pop("contact_email")
+    for field, value in updates.items():
+        setattr(business, field, value)
+    business.storefront_updated_at = utc_now()
+    business.storefront_updated_by = actor.id
+    # The trail is the answer to "who renamed the shop", and `storefront_updated_by` alone is not
+    # enough: it records only the last writer, with no history and no before/after.
+    await write_audit(
+        db,
+        business_id=business.id,
+        entity_type="business",
+        entity_id=business.id,
+        action="storefront.update",
+        actor=actor,
+        detail={"fields": sorted(changed_fields)},
+    )
+    await db.commit()
+    await db.refresh(business)
+    return business

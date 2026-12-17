@@ -195,6 +195,52 @@ class TokenResponse(BaseModel):
     user: UserOut
 
 
+class ProfileUpdate(BaseModel):
+    """The personal record. Two fields, and that narrowness is the whole point.
+
+    A user's name and photo are theirs; the business's name, logo and storefront are the
+    owner's, behind PATCH /businesses/{id}/storefront. Before this route existed there was no
+    way to change a profile at all, so the separation was untestable rather than enforced —
+    and an endpoint that grew `email` or `phone` later would be the thing to watch.
+
+    Not here, deliberately:
+      * `email` / `phone` — those are identity claims. Phone already has a verified-change
+        flow (/auth/phone/change/*) and email needs the same treatment before it can move.
+      * `password` — /auth/password/reset.
+      * `is_admin`, `access_tier`, verification flags — server-side state, never client-writable.
+    """
+
+    # Unknown keys are refused, not dropped. A profile is the one surface where a client could
+    # try to promote itself, and silently ignoring `is_admin` leaves the caller believing the
+    # write landed.
+    model_config = ConfigDict(extra="forbid")
+
+    full_name: str | None = Field(default=None, min_length=2, max_length=120)
+    avatar_url: str | None = Field(default=None, max_length=512)
+
+    @field_validator("full_name")
+    @classmethod
+    def _name_not_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Enter your name.")
+        return cleaned
+
+    @field_validator("avatar_url")
+    @classmethod
+    def _avatar_is_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        trimmed = value.strip()
+        if not trimmed:
+            return None
+        if not trimmed.lower().startswith(("https://", "http://")):
+            raise ValueError("avatar_url must be an http(s) URL.")
+        return trimmed
+
+
 class SessionOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
