@@ -11,13 +11,20 @@ import logging
 
 import httpx
 
-from app.core.config import Settings, get_settings
+from app.core.config import LOCAL_ENVIRONMENTS, Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
 
 class SmsDeliveryError(RuntimeError):
     """Raised when the SMS gateway is missing or rejects the message."""
+
+
+def sms_is_configured(settings: Settings) -> bool:
+    return bool(
+        settings.SMS_PROVIDER_URL
+        or (settings.SMS_PROVIDER == "termii" and settings.SMS_PROVIDER_API_KEY)
+    )
 
 
 async def send_sms(phone: str, message: str) -> None:
@@ -31,7 +38,8 @@ async def send_sms(phone: str, message: str) -> None:
         await _send_via_termii(settings, phone, message)
         return
 
-    if settings.APP_ENV == "production":
+    # Messages carry codes: only a local sandbox may print them.
+    if settings.APP_ENV not in LOCAL_ENVIRONMENTS:
         raise SmsDeliveryError("SMS provider is not configured.")
     logger.warning("SMS to %s (development console sender): %s", phone, message)
 

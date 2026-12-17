@@ -26,6 +26,7 @@ from app.modules.invitations.router import (
 from app.modules.system.router import router as system_router
 
 # Ensure all models are registered on Base.metadata
+import app.core.throttle  # noqa: F401
 import app.modules.auth.models  # noqa: F401
 import app.modules.billing.models  # noqa: F401  (plans, subscriptions, audit trail)
 import app.modules.trade.models  # noqa: F401  (products, stock, sales, expenses, bills)

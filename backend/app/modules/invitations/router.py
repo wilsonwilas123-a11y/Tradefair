@@ -14,7 +14,7 @@ different authentication:
   inviter's name and the role on offer — and nothing else.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import (
@@ -34,6 +34,8 @@ from app.modules.invitations.schemas import (
     InviteeBusinessOut,
     InviteeInvitationOut,
     InvitationAcceptResult,
+    InvitationCodePreview,
+    InvitationCodeSubmit,
     InvitationCreate,
     InvitationCreated,
     InvitationOut,
@@ -125,7 +127,7 @@ async def create_invitation(
     return InvitationCreated(
         **base.model_dump(),
         token=token,
-        invite_url=f"tradefair://invite/{token}",
+        invite_url=None if invitation.channel == "code" else f"tradefair://invite/{token}",
         delivered=delivered,
         delivery_error=delivery_error,
     )
@@ -212,6 +214,56 @@ async def my_invitations(
         )
         for inv, role_name, business, inviter_name, branch_name in rows
     ]
+
+
+# ------------------------------------------------------------------- codes ----
+
+
+def _ip(request: Request) -> str | None:
+    return request.client.host if request.client else None
+
+
+@invitee_router.post("/code/preview", response_model=InvitationCodePreview)
+async def preview_invitation_code(
+    payload: InvitationCodeSubmit,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> InvitationCodePreview:
+    """Show what a code offers. Creates nothing."""
+    inv, role, business, inviter_name, branch_name = await service.preview_code(
+        db, current_user, payload.code, _ip(request)
+    )
+    return InvitationCodePreview(
+        business=InviteeBusinessOut.model_validate(business),
+        inviter_name=inviter_name,
+        role_name=role.name,
+        permissions=sorted(role.permissions or []),
+        branch_name=branch_name,
+        message=inv.message,
+        expires_at=inv.expires_at,
+    )
+
+
+@invitee_router.post("/code/accept", response_model=InvitationAcceptResult)
+async def accept_invitation_code(
+    payload: InvitationCodeSubmit,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> InvitationAcceptResult:
+    result = await service.accept_code(db, current_user, payload.code, _ip(request))
+    return InvitationAcceptResult(**result)
+
+
+@invitee_router.post("/code/decline", status_code=status.HTTP_204_NO_CONTENT)
+async def decline_invitation_code(
+    payload: InvitationCodeSubmit,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    await service.decline_code(db, current_user, payload.code, _ip(request))
 
 
 @invitee_router.post("/{invitation_id}/accept", response_model=InvitationAcceptResult)

@@ -27,7 +27,7 @@ from app.core.deps import (
     BusinessContext,
     get_current_user,
     require_business_access,
-    require_full_access,
+    require_workspace_access,
 )
 from app.db.session import get_db
 from app.modules.auth.models import User
@@ -67,7 +67,7 @@ from app.modules.trade.schemas import (
 router = APIRouter(
     prefix="/businesses/{business_id}",
     tags=["Trade"],
-    dependencies=[Depends(require_full_access)],
+    dependencies=[Depends(require_workspace_access)],
 )
 
 

@@ -347,6 +347,7 @@ class ExpenseOut(BaseModel):
     paid_at: datetime | None = None
     is_paid: bool
     supplier_id: str | None = None
+    branch_id: str | None = None
     status: str
     void_reason: str | None = None
     created_by: str | None = None

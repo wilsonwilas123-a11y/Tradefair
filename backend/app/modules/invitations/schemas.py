@@ -22,7 +22,8 @@ from app.modules.businesses.models import InvitationStatus
 
 
 class InvitationCreate(BaseModel):
-    """Invite one person, by email *or* by phone, into one role.
+    """Invite one person into one role: by email, by phone, or with `by_code` set,
+    by a code the owner shares directly.
 
     `branch_id` is accepted because the business model already pins a membership to a branch,
     and an invitation that ignored it would quietly enrol every invited employee as
@@ -39,15 +40,14 @@ class InvitationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     message: str | None = Field(default=None, max_length=200)
+    by_code: bool = False
 
     @model_validator(mode="after")
     def _one_channel(self) -> "InvitationCreate":
         has_email = bool((self.email or "").strip())
         has_phone = bool((self.phone or "").strip())
-        if has_email == has_phone:
-            raise ValueError(
-                "Invite the person by exactly one of email or phone, not both and not neither."
-            )
+        if has_email + has_phone + self.by_code != 1:
+            raise ValueError("Choose exactly one of email, phone or an invitation code.")
         return self
 
 
@@ -58,7 +58,7 @@ class InvitationOut(BaseModel):
 
     id: str
     business_id: str
-    channel: Literal["email", "phone"]
+    channel: Literal["email", "phone", "code"]
     contact: str
     role_id: str | None
     role_name: str | None
@@ -77,7 +77,7 @@ class InvitationOut(BaseModel):
 
 class InvitationCreated(InvitationOut):
     token: str
-    invite_url: str
+    invite_url: str | None
     delivered: bool
     delivery_error: str | None = None
 
@@ -132,3 +132,19 @@ class PublicInvitationOut(BaseModel):
     # Which contact the invitee must have verified on their account to accept. Masked: the
     # pre-auth page has to say "this was sent to you", not print a stranger's full address.
     contact_hint: str
+
+
+class InvitationCodeSubmit(BaseModel):
+    # No length constraints here: a 422 would echo the input back.
+    code: str
+    model_config = ConfigDict(extra="forbid")
+
+
+class InvitationCodePreview(BaseModel):
+    business: InviteeBusinessOut
+    inviter_name: str
+    role_name: str
+    permissions: list[str]
+    branch_name: str | None
+    message: str | None
+    expires_at: datetime

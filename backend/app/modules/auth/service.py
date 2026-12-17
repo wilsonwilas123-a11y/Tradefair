@@ -29,12 +29,13 @@ from app.core.entitlements import (
     audit as audit_entitlement,
     evaluate as evaluate_entitlements,
 )
-from app.core.sms import SmsDeliveryError, send_sms
+from app.core.sms import SmsDeliveryError, send_sms, sms_is_configured
 from app.core.time import utc_now
 from app.modules.billing.models import EligibilityAuditLog
 from app.modules.auth.identifiers import resolve_identifier_type
 from app.modules.auth.models import User, UserSession
 from app.modules.auth.schemas import (
+    ProfileUpdate,
     LoginRequest,
     PasswordResetConfirm,
     PasswordResetConfirmResponse,
@@ -542,11 +543,21 @@ async def request_password_reset(
     The token itself is a signed JWT (RS256, see app/core/keys.py) and is stored
     only as an Argon2 hash with an expiry — a database leak must not hand out
     live reset links. Delivery is SMS for phone identifiers; there is no email
-    provider in this build, so an email request is recorded and reported to the
-    operator rather than pretending to send. The token is returned in the
+    provider in this build. Outside local environments a request that cannot be
+    delivered fails with 503 and creates no token. The token is returned in the
     response only when APP_ENV is not production.
     """
     settings = get_settings()
+    is_local = settings.APP_ENV in LOCAL_ENVIRONMENTS
+    can_deliver = payload.identifier_type == "phone" and sms_is_configured(settings)
+    # Decided before the account lookup, so the answer is the same whether or not
+    # the account exists and cannot be used to enumerate users.
+    if not is_local and not can_deliver:
+        logger.error("password reset unavailable: no delivery provider for this channel")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Password reset delivery is not available. Please contact support.",
+        )
     user = await _find_user_by_identifier(db, payload.identifier, payload.identifier_type)
 
     if user is None:
@@ -565,23 +576,16 @@ async def request_password_reset(
     user.password_reset_attempts = 0
     await db.commit()
 
-    if payload.identifier_type == "phone" and user.phone:
+    if can_deliver and user.phone:
         try:
             await send_sms(
                 user.phone,
                 f"TradeFair password reset code: {reset_token}. "
                 f"Valid for {ttl} minutes. Never share this code.",
             )
-        except SmsDeliveryError as exc:
-            # The token exists and is stored; the operator must know delivery failed.
-            logger.warning("reset SMS failed for user %s: %s", user.id, exc)
-    else:
-        logger.warning(
-            "password reset requested for user %s (%s) but no email provider is configured; "
-            "the token is stored and will expire unused",
-            user.id,
-            payload.identifier_type,
-        )
+        except SmsDeliveryError:
+            # The gateway's message can echo the request, so it is not logged.
+            logger.warning("reset SMS failed for user %s", user.id)
 
     # The token is a bearer credential that changes a password. Returning it outside
     # production was meant as a local convenience but the condition was written as
@@ -591,7 +595,7 @@ async def request_password_reset(
     return PasswordResetResponse(
         message=_RESET_GENERIC_MESSAGE,
         expires_in_minutes=ttl,
-        reset_token=reset_token if settings.APP_ENV in LOCAL_ENVIRONMENTS else None,
+        reset_token=reset_token if is_local else None,
     )
 
 

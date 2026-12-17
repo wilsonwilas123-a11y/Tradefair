@@ -133,7 +133,7 @@ export interface BusinessRole {
 export interface Invitation {
   id: string;
   business_id: string;
-  channel: 'email' | 'phone';
+  channel: 'email' | 'phone' | 'code';
   /** Masked on every read path — "0803 400 12**" — because the list may be on screen in public. */
   contact: string;
   role_id: string | null;
@@ -154,7 +154,7 @@ export interface Invitation {
 /** Only the create response carries these: the token is single-use and is never listed again. */
 export interface CreatedInvitation extends Invitation {
   token: string;
-  invite_url: string;
+  invite_url: string | null;
   delivered: boolean;
   delivery_error: string | null;
 }
@@ -165,6 +165,7 @@ export interface InvitationCreate {
   phone?: string;
   branch_id?: string;
   message?: string;
+  by_code?: boolean;
 }
 
 export interface InviteeBusiness {
@@ -186,6 +187,16 @@ export interface InviteeInvitation {
   channel: 'email' | 'phone';
   expires_at: string;
   status: 'pending' | 'accepted' | 'declined' | 'revoked';
+}
+
+export interface InvitationCodePreview {
+  business: InviteeBusiness;
+  inviter_name: string;
+  role_name: string;
+  permissions: string[];
+  branch_name: string | null;
+  message: string | null;
+  expires_at: string;
 }
 
 export interface AcceptResult {
@@ -705,7 +716,7 @@ class APIService {
   async createInvitation(
     businessId: string,
     data: InvitationCreate
-  ): Promise<APIResponse<Invitation & { token: string; invite_url: string; delivered: boolean; delivery_error: string | null }>> {
+  ): Promise<APIResponse<Invitation & { token: string; invite_url: string | null; delivered: boolean; delivery_error: string | null }>> {
     try {
       const response = await this.client.post(`/businesses/${businessId}/invitations`, data);
       return { success: true, data: response.data };
@@ -764,6 +775,43 @@ class APIService {
     try {
       await this.client.post(`/me/invitations/${invitationId}/decline`);
       return { success: true };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /** Codes travel in the body, never the URL. */
+  async previewInvitationCode(code: string): Promise<APIResponse<InvitationCodePreview>> {
+    try {
+      const response = await this.client.post('/me/invitations/code/preview', { code });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async acceptInvitationCode(code: string): Promise<APIResponse<AcceptResult>> {
+    try {
+      const response = await this.client.post('/me/invitations/code/accept', { code });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async declineInvitationCode(code: string): Promise<APIResponse> {
+    try {
+      await this.client.post('/me/invitations/code/decline', { code });
+      return { success: true };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async listMyBusinesses(): Promise<APIResponse<BusinessProfile[]>> {
+    try {
+      const response = await this.client.get('/businesses');
+      return { success: true, data: response.data };
     } catch (error) {
       return this.handleError(error);
     }

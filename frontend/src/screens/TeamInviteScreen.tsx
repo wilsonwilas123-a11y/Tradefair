@@ -76,7 +76,7 @@ export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScree
 
   const looksLikePhone = /^[+()\d][\d\s()-]{7,}$/.test(contact.trim());
 
-  const send = async () => {
+  const send = async (byCode = false) => {
     if (!roleId) {
       setError('Pick a role first — an invitation without permissions is not useful to anyone.');
       return;
@@ -84,7 +84,9 @@ export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScree
     setBusy(true);
     setError(null);
     // Exactly one channel, chosen by what was typed. The backend rejects both, and rejects neither.
-    const payload = looksLikePhone
+    const payload = byCode
+      ? { role_id: roleId, by_code: true, ...(message ? { message } : {}) }
+      : looksLikePhone
       ? { role_id: roleId, phone: contact.trim(), ...(message ? { message } : {}) }
       : { role_id: roleId, email: contact.trim(), ...(message ? { message } : {}) };
     const res = await apiService.createInvitation(businessId, payload);
@@ -114,9 +116,11 @@ export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScree
   };
 
   const share = async () => {
-    if (!issued?.invite_url) return;
+    if (!issued) return;
     await Share.share({
-      message: `Join me on TradeFair: ${issued.invite_url} (code ${issued.token})`,
+      message: issued.invite_url
+        ? `Join me on TradeFair: ${issued.invite_url} (code ${issued.token})`
+        : `Your TradeFair invitation code: ${issued.token}`,
     });
   };
 
@@ -189,12 +193,16 @@ export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScree
           </View>
         ) : null}
 
-        <TouchableOpacity style={[styles.send, busy && styles.sendBusy]} onPress={send} disabled={busy}>
+        <TouchableOpacity style={[styles.send, busy && styles.sendBusy]} onPress={() => send()} disabled={busy}>
           {busy ? (
             <ActivityIndicator size="small" color={colors.onPrimary} />
           ) : (
             <Text style={styles.sendText}>Send invitation</Text>
           )}
+        </TouchableOpacity>
+
+        <TouchableOpacity onPress={() => send(true)} disabled={busy}>
+          <Text style={[styles.dismiss, { textAlign: 'center' }]}>Get an invitation code instead</Text>
         </TouchableOpacity>
 
         <Text style={styles.footnote}>
@@ -205,8 +213,10 @@ export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScree
 
       {issued ? (
         <View style={styles.shareCard}>
-          <Text style={styles.shareTitle}>Invitation created for {issued.contact}</Text>
-          {issued.delivered ? (
+          <Text style={styles.shareTitle}>{issued.channel === 'code' ? 'Invitation code' : `Invitation created for ${issued.contact}`}</Text>
+          {issued.channel === 'code' ? (
+            <Text style={styles.shareSent}>Give this code to your employee.</Text>
+          ) : issued.delivered ? (
             <Text style={styles.shareSent}>Sent to them.</Text>
           ) : (
             <Text style={styles.shareManual}>
@@ -217,10 +227,10 @@ export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScree
           <Text style={styles.token}>{issued.token}</Text>
           <TouchableOpacity style={styles.shareBtn} onPress={share}>
             <Ionicons name="share-social-outline" size={17} color={colors.onPrimary} />
-            <Text style={styles.shareBtnText}>Share invite link</Text>
+            <Text style={styles.shareBtnText}>Share</Text>
           </TouchableOpacity>
           <Text style={styles.tokenWarning}>
-            This link is shown once and works once. It is not stored in a form you can read back.
+            This is shown once and works once. It is not stored in a form you can read back.
           </Text>
           <TouchableOpacity onPress={() => setIssued(null)}>
             <Text style={styles.dismiss}>Done</Text>
@@ -236,7 +246,7 @@ export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScree
         renderItem={({ item }) => (
           <View style={styles.row}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.rowContact}>{item.contact}</Text>
+              <Text style={styles.rowContact}>{item.contact || 'Code invitation'}</Text>
               <Text style={styles.rowMeta}>
                 {item.role_name ?? 'no role'} · {item.channel} ·{' '}
                 {new Date(item.expires_at).toLocaleDateString()}

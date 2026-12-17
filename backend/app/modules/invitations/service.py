@@ -42,10 +42,11 @@ from datetime import timedelta
 from typing import Any
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import throttle
 from app.core.config import get_settings
 from app.core.deps import BusinessContext
 from app.core.sms import SmsDeliveryError, send_sms
@@ -69,6 +70,20 @@ PENDING_INVITATION_LIMIT = 50
 
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+# No 0/O or 1/I/L: the code is read aloud and typed by hand.
+CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ"
+CODE_LENGTH = 12  # about 59 bits
+
+
+def generate_code() -> str:
+    raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LENGTH))
+    return "-".join(raw[i : i + 4] for i in range(0, CODE_LENGTH, 4))
+
+
+def normalize_code(code: str) -> str:
+    return "".join(c for c in code.upper() if c.isalnum())
 
 
 def mask_contact(channel: str, contact: str) -> str:
@@ -121,7 +136,9 @@ async def create_invitation(
     if payload.branch_id:
         branch = await _resolve_branch(db, business.id, payload.branch_id)
 
-    if payload.email:
+    if payload.by_code:
+        channel, contact = "code", ""
+    elif payload.email:
         channel, contact = "email", payload.email.strip().lower()
     else:
         try:
@@ -131,7 +148,9 @@ async def create_invitation(
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
         channel = "phone"
 
-    existing_user = await _user_by_contact(db, channel, contact)
+    existing_user = (
+        None if channel == "code" else await _user_by_contact(db, channel, contact)
+    )
     if existing_user is not None:
         member = await db.scalar(
             select(BusinessMembership).where(
@@ -146,7 +165,9 @@ async def create_invitation(
                 detail=f"{existing_user.full_name} already works in this business.",
             )
 
-    duplicate = await _pending_for_contact(db, business.id, channel, contact)
+    duplicate = (
+        None if channel == "code" else await _pending_for_contact(db, business.id, channel, contact)
+    )
     if duplicate is not None:
         remaining = max(0, int((as_utc(duplicate.expires_at) - utc_now()).total_seconds() // 3600))
         raise HTTPException(
@@ -177,7 +198,7 @@ async def create_invitation(
             ),
         )
 
-    token = secrets.token_urlsafe(32)
+    token = generate_code() if channel == "code" else secrets.token_urlsafe(32)
     invitation = Invitation(
         business_id=business.id,
         inviter_id=actor.id,
@@ -189,7 +210,7 @@ async def create_invitation(
         permissions=sorted(role.permissions or []),
         message=(payload.message or "").strip() or None,
         status=InvitationStatus.PENDING.value,
-        token_hash=hash_token(token),
+        token_hash=hash_token(normalize_code(token) if channel == "code" else token),
         expires_at=utc_now() + INVITATION_TTL,
     )
     db.add(invitation)
@@ -206,7 +227,7 @@ async def create_invitation(
                 "channel": channel,
                 # Masked in the trail too: audit_events is readable by anyone with
                 # employees:read, and a stranger's full phone number is not theirs to see.
-                "contact": mask_contact(channel, contact),
+                "contact": mask_contact(channel, contact) if contact else "",
                 "role_id": role.id,
                 "role_name": role.name,
                 "branch_id": branch.id if branch else None,
@@ -234,6 +255,8 @@ async def _attempt_delivery(
     contact: str,
     token: str,
 ) -> tuple[bool, str | None]:
+    if invitation.channel == "code":
+        return False, None
     if invitation.channel != "phone":
         return False, (
             "no email provider is configured on this deployment; share the invite link instead"
@@ -374,7 +397,11 @@ async def resolve_token(db: AsyncSession, token: str):
             .outerjoin(Branch, Branch.id == Invitation.branch_id)
             .join(Business, Business.id == Invitation.business_id)
             .join(User, User.id == Invitation.inviter_id)
-            .where(Invitation.token_hash == hash_token(token.strip()))
+            .where(
+                Invitation.token_hash == hash_token(token.strip()),
+                # Codes are only ever submitted in a POST body by a signed-in user.
+                Invitation.channel != "code",
+            )
         )
     ).first()
     return row
@@ -415,8 +442,8 @@ async def accept_invitation(db: AsyncSession, user: User, invitation_id: str) ->
             detail = (
                 "This invitation was sent to an email address, and your account has no verified "
                 "email. Email invitations can only be accepted by an account whose address was "
-                "verified through Google or Apple sign-in; ask the owner to invite your phone "
-                "number instead."
+                "verified through Google or Apple sign-in; ask the owner for an invitation "
+                "code, or to invite your phone number instead."
             )
         else:
             detail = (
@@ -608,3 +635,156 @@ async def decline_invitation(db: AsyncSession, user: User, invitation_id: str) -
     await db.commit()
     await db.refresh(invitation)
     return invitation
+
+
+# ------------------------------------------------------------ invitation code ----
+
+CODE_MAX_FAILURES = 5
+CODE_WINDOW_SECONDS = 900
+
+
+async def _redeemable(db: AsyncSession, user: User, code: str, ip: str | None):
+    """Look up a usable code, charging every miss to the account and the address."""
+    keys = [(f"code-user:{user.id}", CODE_MAX_FAILURES)]
+    if ip:
+        # Wider: many people share one carrier-grade NAT address.
+        keys.append((f"code-ip:{ip}", CODE_MAX_FAILURES * 4))
+    for key, _ in keys:
+        wait = await throttle.retry_after(db, key)
+        if wait:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many incorrect codes. Please try again later.",
+                headers={"Retry-After": str(wait)},
+            )
+
+    normalized = normalize_code(code)
+    row = None
+    if len(normalized) == CODE_LENGTH:
+        row = (
+            await db.execute(
+                select(Invitation, Role, Business, User.full_name, Branch.name)
+                .outerjoin(Role, Role.id == Invitation.role_id)
+                .outerjoin(Branch, Branch.id == Invitation.branch_id)
+                .join(Business, Business.id == Invitation.business_id)
+                .join(User, User.id == Invitation.inviter_id)
+                .where(
+                    Invitation.token_hash == hash_token(normalized),
+                    Invitation.channel == "code",
+                )
+            )
+        ).first()
+
+    error = None
+    if row is None or not row[2].is_active:
+        error = "That invitation code is not valid."
+    elif row[0].status == InvitationStatus.REVOKED.value:
+        error = "That invitation code was revoked. Ask the owner for a new one."
+    elif row[0].status != InvitationStatus.PENDING.value:
+        error = "That invitation code has already been used."
+    elif as_utc(row[0].expires_at) <= utc_now():
+        error = "That invitation code has expired. Ask the owner for a new one."
+    elif row[1] is None:
+        error = "The role for this code no longer exists. Ask the owner for a new one."
+    if error:
+        for key, limit in keys:
+            await throttle.record_failure(
+                db, key, limit=limit, window=CODE_WINDOW_SECONDS, block=CODE_WINDOW_SECONDS
+            )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)
+    return row
+
+
+async def preview_code(db: AsyncSession, user: User, code: str, ip: str | None):
+    return await _redeemable(db, user, code, ip)
+
+
+async def _claim(db: AsyncSession, invitation_id: str, **values: Any) -> None:
+    """Move a pending invitation on, exactly once even under concurrent requests."""
+    result = await db.execute(
+        update(Invitation)
+        .where(
+            Invitation.id == invitation_id,
+            Invitation.status == InvitationStatus.PENDING.value,
+            Invitation.expires_at > utc_now(),
+        )
+        .values(updated_at=utc_now(), **values)
+        .execution_options(synchronize_session=False)
+    )
+    if result.rowcount != 1:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="That invitation code has already been used.",
+        )
+
+
+async def accept_code(db: AsyncSession, user: User, code: str, ip: str | None) -> dict[str, Any]:
+    invitation, role, business, _inviter, _branch = await _redeemable(db, user, code, ip)
+    membership = await db.scalar(
+        select(BusinessMembership).where(
+            BusinessMembership.business_id == business.id,
+            BusinessMembership.user_id == user.id,
+        )
+    )
+    if membership is not None and membership.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="You are already a member of this business.",
+        )
+
+    await _claim(
+        db,
+        invitation.id,
+        status=InvitationStatus.ACCEPTED.value,
+        accepted_user_id=user.id,
+        accepted_at=utc_now(),
+    )
+    reinstated = membership is not None
+    if membership is None:
+        membership = BusinessMembership(business_id=business.id, user_id=user.id, is_owner=False)
+        db.add(membership)
+    membership.role_id = role.id
+    membership.branch_id = invitation.branch_id
+    membership.is_active = True
+    business.has_employees = True
+    if user.phone:
+        business.employees_have_phones = True
+
+    try:
+        await db.flush()
+        await write_audit(
+            db,
+            business_id=business.id,
+            entity_type="invitation",
+            entity_id=invitation.id,
+            action="invitation.accept",
+            actor=user,
+            detail={"user_id": user.id, "role_id": role.id, "reinstated": reinstated},
+        )
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Could not complete the invitation. Try again.",
+        ) from exc
+
+    return {
+        "business_id": business.id,
+        "business_name": business.name,
+        "membership_id": membership.id,
+        "role_name": role.name,
+        "permissions": sorted(role.permissions or []),
+        "branch_id": membership.branch_id,
+        "already_member": False,
+        "note": None,
+    }
+
+
+async def decline_code(db: AsyncSession, user: User, code: str, ip: str | None) -> None:
+    invitation = (await _redeemable(db, user, code, ip))[0]
+    await _claim(
+        db, invitation.id, status=InvitationStatus.DECLINED.value, declined_at=utc_now()
+    )
+    await db.commit()

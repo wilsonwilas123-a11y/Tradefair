@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import (
 from app.core.config import get_settings
 from app.core.keys import reset_keyset_cache
 from app.core.rate_limit import login_attempt_limiter, otp_request_limiter
-from app.core.security_middleware import ip_blocker, rate_limiter
+from app.core.security_middleware import rate_limiter
 from app.db.base import Base
 from app.db.session import get_db
 from app.main import create_app
@@ -22,7 +22,6 @@ from app.main import create_app
 @pytest.fixture(autouse=True)
 async def reset_rate_limiters() -> None:
     """Keep limiter state from leaking between tests."""
-    ip_blocker.reset()
     # The middleware limiter is a module-level singleton: without clearing it, a
     # test that fires >100 requests would make every later test 429.
     rate_limiter.reset()

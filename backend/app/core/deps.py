@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Callable
 
-from fastapi import Depends, HTTPException, Path, status
+from fastapi import Depends, HTTPException, Path, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
 from sqlalchemy import select
@@ -13,7 +13,7 @@ from app.core.security import decode_token
 from app.core.time import utc_now
 from app.db.session import get_db
 from app.modules.auth.models import User, UserSession
-from app.modules.businesses.models import Business, BusinessMembership
+from app.modules.businesses.models import Business, BusinessMembership, Invitation
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -162,6 +162,40 @@ async def require_full_access(
             },
         )
     return current_user
+
+
+async def require_workspace_access(
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """Full access, or a seat in *this* business claimed with an owner's code.
+
+    Code onboarding has to work with no SMS provider, so the employee may have no
+    verified phone. The owner vouched by handing them the code; that opens this
+    one workspace and nothing else. Permissions and branch scope still apply.
+    """
+    business_id = request.path_params.get("business_id")
+    if business_id:
+        seat = await db.scalar(
+            select(BusinessMembership.id)
+            .join(
+                Invitation,
+                (Invitation.business_id == BusinessMembership.business_id)
+                & (Invitation.accepted_user_id == BusinessMembership.user_id),
+            )
+            .where(
+                BusinessMembership.business_id == business_id,
+                BusinessMembership.user_id == current_user.id,
+                BusinessMembership.is_active.is_(True),
+                Invitation.channel == "code",
+                Invitation.status == "accepted",
+            )
+            .limit(1)
+        )
+        if seat is not None:
+            return current_user
+    return await require_full_access(current_user, db)
 
 
 def require_feature(feature: str) -> Callable[..., User]:

@@ -64,6 +64,9 @@ ENTITLEMENT_TABLES = {
 # rather than counted, so a renamed column is caught and a reordering is not.
 INVITATION_TABLES = {"invitations"}
 
+# Added by revision 20261217_08.
+THROTTLE_TABLES = {"throttle_attempts", "throttle_blocks"}
+
 BUSINESS_STOREFRONT_COLUMNS = {
     "logo_url",
     "cover_image_url",
@@ -151,7 +154,7 @@ def test_upgrade_on_sqlite_is_a_noop_but_records_revision(tmp_path, monkeypatch)
         # The baseline schema came through, and the new revision was recorded...
         assert {"users", "businesses", "branches", "roles", "business_memberships"} <= tables
         # The schemas revision must have run (as a no-op) and head must be recorded.
-        assert version == {"20261215_07"}, f"unexpected alembic head: {version}"
+        assert version == {"20261217_08"}, f"unexpected alembic head: {version}"
         # Every revision applies on SQLite too (no PG-only DDL in any of them). The 07 revision in
         # particular reaches this engine through batch_alter_table: SQLite cannot ALTER a
         # constraint, so a plain create_foreign_key would have raised NotImplementedError here.
@@ -203,7 +206,7 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
             # additions are this phase's entitlement tables.
             assert BASELINE_TABLES <= public_names, sorted(BASELINE_TABLES - public_names)
             expected = (
-                BASELINE_TABLES | ENTITLEMENT_TABLES | TRADE_TABLES | INVITATION_TABLES
+                BASELINE_TABLES | ENTITLEMENT_TABLES | TRADE_TABLES | INVITATION_TABLES | THROTTLE_TABLES
             )
             assert public_names == expected, sorted(public_names ^ expected)
             public_tables = len(public_names)
@@ -227,8 +230,8 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
             tables_in_schemas = cur.fetchone()[0]
 
         assert schemas == sorted(EXPECTED_SCHEMAS)
-        # 6 baseline + 6 entitlement + 11 trade + 1 invitation table, all still in public.
-        assert public_tables == 24, "no table may move out of public in this phase"
+        # 6 baseline + 6 entitlement + 11 trade + 1 invitation + 2 throttle tables, all still in public.
+        assert public_tables == 26, "no table may move out of public in this phase"
         # The original relationships survive verbatim; the entitlement tables add
         # their own on top. A drop here would be a silent data-integrity loss.
         # Eight baseline FKs, plus the one 20261215_07 adds (`businesses.storefront_updated_by`
@@ -375,7 +378,7 @@ def test_owner_role_backfill_roundtrips(tmp_path, monkeypatch) -> None:
         )
         assert got["r_custom"] == ["sales:read"]
         head = _version(db_file)
-        assert head == {"20261215_07"}, head
+        assert head == {"20261217_08"}, head
 
         command.downgrade(cfg, "20261215_05")
         back = _read_roles(db_file)

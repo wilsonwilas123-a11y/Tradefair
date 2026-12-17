@@ -12,6 +12,9 @@ import time
 from fastapi import Request, Response, HTTPException, status
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core import throttle
 
 from app.core.config import Settings, get_settings
 from app.core.rate_limit import RedisGlobalWindow
@@ -522,54 +525,27 @@ async def get_current_user_id(request: Request) -> Optional[str]:
 
 # IP-based blocking for abuse prevention
 class IPBlocker:
-    """Track and block abusive IPs."""
+    """Block an address after repeated failed logins.
 
-    def __init__(self):
-        self._failed_attempts: dict[str, list[float]] = {}
-        self._blocked_ips: dict[str, float] = {}
-        self._max_failed = 10
-        self._window = 300  # 5 minutes
-        self._block_duration = 3600  # 1 hour
+    State lives in the database (see app/core/throttle.py), so every instance
+    enforces the same limit and a restart does not reset it.
+    """
 
-    def record_failed_attempt(self, ip: str) -> bool:
-        """Record a failed login attempt. Returns True if IP should be blocked."""
-        now = time.time()
+    _max_failed = 10
+    _window = 300  # 5 minutes
+    _block_duration = 3600  # 1 hour
 
-        # Clean old attempts
-        if ip in self._failed_attempts:
-            self._failed_attempts[ip] = [
-                t for t in self._failed_attempts[ip]
-                if now - t < self._window
-            ]
-        else:
-            self._failed_attempts[ip] = []
+    async def record_failed_attempt(self, db: AsyncSession, ip: str) -> bool:
+        return await throttle.record_failure(
+            db, f"ip:{ip}", limit=self._max_failed,
+            window=self._window, block=self._block_duration,
+        )
 
-        self._failed_attempts[ip].append(now)
+    async def is_blocked(self, db: AsyncSession, ip: str) -> bool:
+        return await throttle.retry_after(db, f"ip:{ip}") > 0
 
-        if len(self._failed_attempts[ip]) >= self._max_failed:
-            self._blocked_ips[ip] = now + self._block_duration
-            return True
-
-        return False
-
-    def is_blocked(self, ip: str) -> bool:
-        """Check if IP is currently blocked."""
-        if ip in self._blocked_ips:
-            if time.time() < self._blocked_ips[ip]:
-                return True
-            else:
-                # Block expired
-                del self._blocked_ips[ip]
-        return False
-
-    def record_success(self, ip: str) -> None:
-        """Record successful login, clear failed attempts."""
-        if ip in self._failed_attempts:
-            del self._failed_attempts[ip]
-
-    def reset(self) -> None:
-        self._failed_attempts.clear()
-        self._blocked_ips.clear()
+    async def record_success(self, db: AsyncSession, ip: str) -> None:
+        await throttle.clear(db, f"ip:{ip}")
 
 
 ip_blocker = IPBlocker()

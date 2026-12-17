@@ -121,7 +121,7 @@ export const AnimatedInput: React.FC<AnimatedInputProps> = ({
         Animated.timing(hintOpacity, { toValue: 1, duration: authTokens.motion.fadeDuration, useNativeDriver: true }),
       ]).start();
     }
-  }, [error, startErrorAnimation]);
+  }, [error, startErrorAnimation, errorOpacity, errorTranslateY, hintOpacity]);
 
   const handleFocus = useCallback(() => {
     setIsFocused(true);

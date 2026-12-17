@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import throttle
 from app.core.config import get_settings
 from app.core.deps import get_current_session_id, get_current_user, require_full_access
 from app.core.rate_limit import login_attempt_limiter, otp_request_limiter
@@ -92,17 +93,28 @@ async def login(
     identifier_type = resolve_identifier_type(identifier, payload.identifier_type)
     rate_key = login_rate_key(identifier, identifier_type, payload.country_code)
 
-    # Per-identifier lockout survives IP rotation.
-    if await login_attempt_limiter.is_locked(rate_key):
-        retry_after = await login_attempt_limiter.retry_after(rate_key)
+    # Per-identifier lockout survives IP rotation. Redis holds it when configured;
+    # otherwise the database does, so it is still shared and survives restarts.
+    settings = get_settings()
+    use_redis = bool(settings.REDIS_URL)
+    id_key = f"login:{rate_key}"
+    if use_redis:
+        locked_for = (
+            await login_attempt_limiter.retry_after(rate_key)
+            if await login_attempt_limiter.is_locked(rate_key)
+            else 0
+        )
+    else:
+        locked_for = await throttle.retry_after(db, id_key)
+    if locked_for:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed attempts. Please try again later.",
-            headers={"Retry-After": str(retry_after)},
+            headers={"Retry-After": str(locked_for)},
         )
 
     # Check if IP is blocked
-    if ip and ip_blocker.is_blocked(ip):
+    if ip and await ip_blocker.is_blocked(db, ip):
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed attempts. Please try again later.",
@@ -112,14 +124,26 @@ async def login(
         result = await authenticate_user(db, payload, ip_address=ip)
     except HTTPException as exc:
         if exc.status_code == status.HTTP_401_UNAUTHORIZED:
-            await login_attempt_limiter.record_failure(rate_key)
+            await db.rollback()
+            if use_redis:
+                await login_attempt_limiter.record_failure(rate_key)
+            else:
+                await throttle.record_failure(
+                    db, id_key,
+                    limit=settings.LOGIN_MAX_FAILED_ATTEMPTS,
+                    window=settings.LOGIN_LOCKOUT_SECONDS,
+                    block=settings.LOGIN_LOCKOUT_SECONDS,
+                )
             if ip:
-                ip_blocker.record_failed_attempt(ip)
+                await ip_blocker.record_failed_attempt(db, ip)
         raise
 
-    await login_attempt_limiter.clear(rate_key)
+    if use_redis:
+        await login_attempt_limiter.clear(rate_key)
+    else:
+        await throttle.clear(db, id_key)
     if ip:
-        ip_blocker.record_success(ip)
+        await ip_blocker.record_success(db, ip)
     return result
 
 

@@ -223,6 +223,7 @@ def _expense_out(expense: Expense) -> dict[str, Any]:
         "incurred_at": expense.incurred_at,
         "paid_at": expense.paid_at,
         "is_paid": expense.paid_at is not None,
+        "branch_id": expense.branch_id,
         "supplier_id": expense.supplier_id,
         "status": expense.status,
         "void_reason": expense.void_reason,
