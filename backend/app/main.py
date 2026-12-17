@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 import time
 
-from app.core.config import get_settings
+from app.core.config import get_settings, secret_is_dev_default
 from app.core.keys import KeySetError, get_keyset, refresh_remote_jwks
 from app.core.security_middleware import SecurityMiddleware, rate_limit_middleware
 from app.core.time import lagos_now
@@ -72,9 +72,15 @@ def create_app() -> FastAPI:
 
     if settings.APP_ENV == "production":
         # Fail fast rather than silently running with the checked-in dev secret.
-        if "dev-only-insecure" in settings.SECRET_KEY or len(settings.SECRET_KEY) < 32:
+        if secret_is_dev_default(settings.SECRET_KEY):
             raise RuntimeError(
                 "SECRET_KEY must be set to a strong random value in production."
+            )
+        if settings.JWT_ALLOW_HS256_LEGACY:
+            raise RuntimeError(
+                "JWT_ALLOW_HS256_LEGACY must stay false in production: no session was "
+                "ever minted with HS256 here, so the window grants nothing and lets a "
+                "leaked SECRET_KEY mint tokens that survive RS256 key rotation."
             )
         # A production process must not mint a throwaway keyset at boot: the key
         # would vanish on restart and every token issued with it would become
@@ -84,11 +90,13 @@ def create_app() -> FastAPI:
                 get_keyset().load()
             except KeySetError as exc:
                 raise RuntimeError(str(exc)) from exc
-        if settings.JWT_ALLOW_HS256_LEGACY:
-            log.warning(
-                "JWT_ALLOW_HS256_LEGACY is on: pre-migration HS256 tokens are still "
-                "accepted. Turn it off once every old refresh token has rotated out."
-            )
+
+    if settings.JWT_ALLOW_HS256_LEGACY and settings.APP_ENV == "staging":
+        log.warning(
+            "JWT_ALLOW_HS256_LEGACY is on in staging: HS256 tokens will be trusted "
+            "against SECRET_KEY, and they survive an RS256 key rotation. Close the "
+            "window unless this release really is the cutover."
+        )
 
     app = FastAPI(
         title=settings.APP_NAME,
@@ -114,10 +122,17 @@ def create_app() -> FastAPI:
         ],
     )
 
-    # Add rate limiting middleware
+    # Add rate limiting middleware. The budget comes from settings so the number
+    # appears in exactly one place; the bucket keys are derived inside
+    # rate_limit_middleware from the verified subject and the observed origin.
     @app.middleware("http")
     async def rate_limiter(request: Request, call_next):
-        return await rate_limit_middleware(request, call_next, max_requests=100, window_seconds=60)
+        return await rate_limit_middleware(
+            request,
+            call_next,
+            max_requests=settings.RATE_LIMIT_MAX_REQUESTS,
+            window_seconds=settings.RATE_LIMIT_WINDOW_SECONDS,
+        )
 
     # Request timing middleware
     @app.middleware("http")

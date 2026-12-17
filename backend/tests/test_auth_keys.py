@@ -286,3 +286,94 @@ def test_tampered_rs256_payload_is_rejected() -> None:
     forged = ".".join([header, base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("="), signature])
     with pytest.raises(jwt.PyJWTError):
         decode_token(forged)
+
+
+# ------------------------------------- F2: the HS256 window must stay closed --
+# Found by attacking the running server. JWT_ALLOW_HS256_LEGACY defaulted to true and
+# the HS256 branch verifies against SECRET_KEY, whose value is committed to this
+# repository. Re-signing claims with it returned 200. `sub` is not freely attacker-
+# chosen (an invented or foreign sid is refused: "Session has been revoked or does not
+# exist."), so this is not blanket impersonation - but it does mean anyone who can read
+# the repo can mint tokens for any session row they ever obtain, and HS256 bypasses the
+# keyset entirely, so those tokens survive a rotation.
+
+def test_legacy_window_is_closed_by_default(monkeypatch) -> None:
+    monkeypatch.delenv("JWT_ALLOW_HS256_LEGACY", raising=False)
+    get_settings.cache_clear()
+    reset_keyset_cache()
+    try:
+        assert get_settings().JWT_ALLOW_HS256_LEGACY is False
+        with pytest.raises(jwt.InvalidAlgorithmError):
+            decode_token(_legacy_hs256_token())
+    finally:
+        monkeypatch.setenv("JWT_ALLOW_HS256_LEGACY", "true")
+        get_settings.cache_clear()
+
+
+def test_repo_default_secret_cannot_authorize_legacy_tokens_outside_local(monkeypatch) -> None:
+    """The window may be open, but not against the secret published in this repo."""
+    from app.core.config import DEV_SECRET_KEY_DEFAULT
+
+    monkeypatch.setenv("JWT_ALLOW_HS256_LEGACY", "true")
+    monkeypatch.setenv("SECRET_KEY", DEV_SECRET_KEY_DEFAULT)
+    monkeypatch.setenv("APP_ENV", "staging")
+    get_settings.cache_clear()
+    try:
+        token = _legacy_hs256_token()
+        with pytest.raises(jwt.InvalidKeyError) as exc_info:
+            decode_token(token)
+        assert "repository default" in str(exc_info.value)
+    finally:
+        get_settings.cache_clear()
+
+
+def test_local_environments_may_still_use_the_dev_secret(monkeypatch) -> None:
+    """Scoped deliberately: a laptop with nothing real on it must keep working."""
+    from app.core.config import DEV_SECRET_KEY_DEFAULT
+
+    monkeypatch.setenv("JWT_ALLOW_HS256_LEGACY", "true")
+    monkeypatch.setenv("SECRET_KEY", DEV_SECRET_KEY_DEFAULT)
+    monkeypatch.setenv("APP_ENV", "development")
+    get_settings.cache_clear()
+    try:
+        assert decode_token(_legacy_hs256_token())["sub"] == "legacy-user"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_window_still_works_with_a_rotated_secret(monkeypatch) -> None:
+    """The escape hatch survives: a real cutover is still possible on purpose."""
+    monkeypatch.setenv("JWT_ALLOW_HS256_LEGACY", "true")
+    monkeypatch.setenv("SECRET_KEY", "r" * 48)
+    monkeypatch.setenv("APP_ENV", "staging")
+    get_settings.cache_clear()
+    try:
+        assert decode_token(_legacy_hs256_token())["sub"] == "legacy-user"
+    finally:
+        get_settings.cache_clear()
+
+
+def test_production_refuses_to_boot_with_the_window_open(monkeypatch) -> None:
+    from app.main import create_app
+
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SECRET_KEY", "y" * 48)
+    monkeypatch.setenv("JWT_ALLOW_HS256_LEGACY", "true")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(RuntimeError) as exc_info:
+            create_app()
+        assert "JWT_ALLOW_HS256_LEGACY" in str(exc_info.value)
+    finally:
+        monkeypatch.setenv("APP_ENV", "development")
+        get_settings.cache_clear()
+
+
+def test_env_examples_ship_the_window_closed() -> None:
+    """Docs drift is how this stayed open: every example file must say false."""
+    from pathlib import Path
+
+    backend = Path(__file__).resolve().parents[1]
+    for name in (".env.example", ".env.staging.example", ".env.prod.example"):
+        text = (backend / name).read_text()
+        assert "JWT_ALLOW_HS256_LEGACY=false" in text, f"{name} still advertises the window"

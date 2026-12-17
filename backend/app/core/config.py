@@ -1,6 +1,21 @@
 from functools import lru_cache
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# The checked-in development secret. Named once so every guard that asks "is this
+# still the public demo key?" agrees on the answer.
+DEV_SECRET_KEY_DEFAULT = "dev-only-insecure-secret-key-change-in-production-32bytes"
+# Environments where using it is acceptable, because nothing real is served there.
+LOCAL_ENVIRONMENTS = frozenset({"development", "test", "local"})
+
+
+def secret_is_dev_default(secret: str) -> bool:
+    """True when the signing secret is still the one published in this repository.
+
+    A repo-readable attacker can mint HS256 tokens with it, so it must never be
+    what a deployed process trusts.
+    """
+    return secret == DEV_SECRET_KEY_DEFAULT or "dev-only-insecure" in secret or len(secret) < 32
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -14,8 +29,7 @@ class Settings(BaseSettings):
     DEBUG: bool = False
     API_V1_PREFIX: str = "/api/v1"
 
-    SECRET_KEY: str = "dev-only-insecure-secret-key-change-in-production-32bytes"
-    ALGORITHM: str = "HS256"  # legacy name, superseded by JWT_SIGNING_ALGORITHM
+    SECRET_KEY: str = DEV_SECRET_KEY_DEFAULT
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
 
@@ -44,9 +58,13 @@ class Settings(BaseSettings):
     JWT_SIGNING_ALGORITHM: str = "RS256"
     JWT_ISSUER: str = "tradefair"
     JWT_AUDIENCE: str = "tradefair-app"
-    # Migration window. Keep true until every pre-cutover refresh token has
-    # expired or rotated, then set false to stop accepting HS256 entirely.
-    JWT_ALLOW_HS256_LEGACY: bool = True
+    # Migration window. Nothing was ever deployed while HS256 was the only signer,
+    # so no real session carries an HS256 token and the window starts closed.
+    # create_app() refuses to boot with this on in production, and decode_token()
+    # refuses HS256 outside local environments while SECRET_KEY is still the value
+    # committed to this repository — an open window makes that secret a signing key
+    # whose tokens survive an RS256 rotation.
+    JWT_ALLOW_HS256_LEGACY: bool = False
     # Directory holding private_<kid>.pem / public_<kid>.pem / keyset.json.
     # Blank uses ./keys/jwt, which is gitignored. Mount a secret here in prod:
     # the app auto-creates a keyset in development only, never in production.
@@ -85,6 +103,22 @@ class Settings(BaseSettings):
     SMS_SENDER_ID: str = "TradeFair"
     TERMII_BASE_URL: str = "https://v3.api.termii.com"
     SMS_PROVIDER_URL: str | None = None
+
+    # --- Global request throttling ------------------------------------------
+    # Budget for the whole-app limiter. The bucket it is charged against is the
+    # caller's verified account when there is one, otherwise the network origin
+    # (see app/core/security_middleware.py:get_client_identifier).
+    RATE_LIMIT_MAX_REQUESTS: int = 100
+    RATE_LIMIT_WINDOW_SECONDS: int = 60
+    # Traders reach us through carrier-grade NAT, so one origin address can be a
+    # whole market. Authenticated traffic therefore gets its own per-account
+    # budget and only the shared origin bucket is widened, by this factor.
+    RATE_LIMIT_SHARED_ORIGIN_FACTOR: int = 5
+    # Only enable when the process sits behind a proxy that *overwrites*
+    # X-Forwarded-For. Otherwise the header is attacker-chosen and trusting it
+    # re-creates the bypass this replaced. Prefer `uvicorn --proxy-headers
+    # --forwarded-allow-ips=<proxy cidr>`, which sets request.client for us.
+    TRUST_PROXY_HEADERS: bool = False
 
     # Shared rate-limit storage (falls back to in-process when unset)
     REDIS_URL: str | None = None

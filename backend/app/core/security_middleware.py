@@ -4,7 +4,6 @@ Security middleware and utilities for multi-layer protection.
 from datetime import timedelta
 from typing import Callable, Optional
 from urllib.parse import unquote
-import hashlib
 import json
 import re
 import time
@@ -190,59 +189,108 @@ def apply_security_headers(response: Response, settings: "Settings | None" = Non
     return response
 
 
-def get_client_identifier(request: Request) -> str:
-    """Get unique identifier for client (IP + User-Agent hash)."""
-    ip = request.client.host if request.client else "unknown"
-    user_agent = request.headers.get("user-agent", "")
-    ua_hash = hashlib.sha256(user_agent.encode()).hexdigest()[:16]
-    return f"{ip}:{ua_hash}"
+def get_client_ip(request: Request, settings: "Settings | None" = None) -> str:
+    """The network origin of a request.
+
+    Defaults to the peer address the server itself observed, which a client cannot
+    choose. ``X-Forwarded-For`` is only consulted when ``TRUST_PROXY_HEADERS`` is
+    on, i.e. when the process is known to sit behind a proxy that overwrites the
+    header: read unconditionally, it would hand the key back to the attacker.
+    """
+    peer = request.client.host if request.client else "unknown"
+    app_settings = settings if settings is not None else get_settings()
+    if app_settings.TRUST_PROXY_HEADERS:
+        for name in ("x-real-ip", "x-forwarded-for"):
+            value = request.headers.get(name, "").split(",")[0].strip()
+            if value:
+                return value
+    return peer
 
 
-def get_device_fingerprint(request: Request) -> str:
-    """Generate device fingerprint from request headers."""
-    components = [
-        request.headers.get("user-agent", ""),
-        request.headers.get("accept-language", ""),
-        request.headers.get("accept-encoding", ""),
-        request.headers.get("sec-ch-ua", ""),
-        request.headers.get("sec-ch-ua-platform", ""),
-        request.headers.get("sec-ch-ua-mobile", ""),
-    ]
-    fingerprint = hashlib.sha256("|".join(components).encode()).hexdigest()
-    return fingerprint
+def get_client_identifier(request: Request, settings: "Settings | None" = None) -> str:
+    """Origin bucket key for the global limiter.
+
+    Deliberately contains nothing the caller picks. It used to append a hash of
+    ``User-Agent``, which made the per-origin budget a per-header budget: rotating
+    one header bought a fresh allowance, so the limit applied to nobody who
+    intended to evade it (verified against the running server: 130 requests, one
+    fixed User-Agent -> 30 throttled; 130 requests, a fresh User-Agent each -> 0
+    throttled).
+    """
+    return f"ip:{get_client_ip(request, settings)}"
+
+
+async def get_principal_identifier(request: Request) -> str | None:
+    """Per-account bucket key, from the *verified* subject of the access token.
+
+    Returns None for anonymous or unverifiable traffic; an invalid token is simply
+    not a principal here, and the auth dependency still rejects it downstream.
+    """
+    user_id = await get_current_user_id(request)
+    return f"principal:{user_id}" if user_id else None
 
 
 async def rate_limit_middleware(
     request: Request,
     call_next: Callable,
-    max_requests: int = 100,
-    window_seconds: int = 60,
+    max_requests: int | None = None,
+    window_seconds: int | None = None,
 ) -> Response:
-    """Rate limiting middleware."""
+    """Rate limiting middleware.
+
+    Two buckets, and neither key is chosen by the caller: the verified account
+    subject for authenticated traffic (at ``max_requests``) plus the network
+    origin, widened by ``RATE_LIMIT_SHARED_ORIGIN_FACTOR`` so a shared carrier-grade
+    exit address cannot starve every trader behind it. Anonymous traffic is limited
+    by origin alone.
+    """
     # Health probes ("/health", "/health/services", ...) are never throttled.
     # is_health_path() is shared with SecurityMiddleware so the two exemptions
     # cannot drift, and never matches look-alikes such as /healthz.
     if is_public_infra_path(request.url.path):
         return await call_next(request)
 
+    app_settings = get_settings()
+    limit = max_requests if max_requests is not None else app_settings.RATE_LIMIT_MAX_REQUESTS
+    window = (
+        window_seconds
+        if window_seconds is not None
+        else app_settings.RATE_LIMIT_WINDOW_SECONDS
+    )
+
     # Get client identifier
-    client_id = get_client_identifier(request)
+    buckets: list[tuple[str, int]] = []
+    principal = await get_principal_identifier(request)
+    origin = get_client_identifier(request, app_settings)
+    if principal:
+        # The account budget is the binding one; the origin budget only exists to
+        # stop one address flooding the app while neighbours keep their share.
+        buckets.append((principal, limit))
+        buckets.append(
+            (origin, limit * max(1, app_settings.RATE_LIMIT_SHARED_ORIGIN_FACTOR))
+        )
+    else:
+        buckets.append((get_client_identifier(request, app_settings), limit))
 
     # Check rate limit
-    allowed, headers = rate_limiter.is_allowed(client_id, max_requests, window_seconds)
-
+    allowed = True
+    headers: dict[str, int] = {"limit": limit, "remaining": limit, "reset": 0}
+    for key, bucket_limit in buckets:
+        allowed, headers = rate_limiter.is_allowed(key, bucket_limit, window)
+        if not allowed:
+            break
     if not allowed:
         throttled = JSONResponse(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             content={
                 "detail": "Rate limit exceeded. Please slow down.",
-                "retry_after": window_seconds,
+                "retry_after": window,
             },
             headers={
                 "X-RateLimit-Limit": str(headers["limit"]),
                 "X-RateLimit-Remaining": str(headers["remaining"]),
                 "X-RateLimit-Reset": str(headers["reset"]),
-                "Retry-After": str(window_seconds),
+                "Retry-After": str(window),
             },
         )
         # The rate limiter sits outside SecurityMiddleware, so nothing else would

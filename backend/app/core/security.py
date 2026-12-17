@@ -28,7 +28,7 @@ from typing import Any
 
 import jwt
 
-from app.core.config import get_settings
+from app.core.config import LOCAL_ENVIRONMENTS, get_settings, secret_is_dev_default
 from app.core.keys import KeySetError, get_keyset, resolve_verification_key
 from app.core.time import utc_now
 
@@ -186,6 +186,18 @@ def decode_token(token: str) -> dict[str, Any]:
         if not settings.JWT_ALLOW_HS256_LEGACY:
             raise jwt.InvalidAlgorithmError(
                 "HS256 tokens are no longer accepted (JWT_ALLOW_HS256_LEGACY=false)."
+            )
+        # The legacy branch trusts the shared secret, and for years that secret was
+        # a value committed to this repository. Anywhere real traffic is served, an
+        # open window plus that secret means anyone who can read the repo can mint
+        # tokens — and because HS256 never consults the keyset, those tokens survive
+        # an RS256 rotation. Local environments are exempt: nothing real runs there.
+        if settings.APP_ENV not in LOCAL_ENVIRONMENTS and secret_is_dev_default(
+            settings.SECRET_KEY
+        ):
+            raise jwt.InvalidKeyError(
+                "JWT_ALLOW_HS256_LEGACY is open but SECRET_KEY is still the "
+                "repository default; rotate SECRET_KEY or close the window."
             )
         # Tokens minted before this migration carry no iss/aud. Demanding them here
         # would log out every active session the moment RS256 went on, which is the
