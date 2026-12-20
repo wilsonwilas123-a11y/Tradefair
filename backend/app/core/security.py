@@ -179,6 +179,7 @@ def decode_token(token: str) -> dict[str, Any]:
             key.public_pem,
             algorithms=["RS256"],
             options=_base_options(),
+            leeway=settings.JWT_CLOCK_SKEW_SECONDS,
             **expected,
         )
 
@@ -208,6 +209,7 @@ def decode_token(token: str) -> dict[str, Any]:
             settings.SECRET_KEY,
             algorithms=["HS256"],  # single element: the RSA key is never an HMAC secret here
             options={**_base_options(), "verify_aud": False},
+            leeway=settings.JWT_CLOCK_SKEW_SECONDS,
         )
 
     raise jwt.InvalidAlgorithmError(f"Unsupported token algorithm {header.get('alg')!r}.")

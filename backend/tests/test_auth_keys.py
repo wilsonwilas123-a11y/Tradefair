@@ -238,6 +238,59 @@ def test_expired_token_is_rejected(monkeypatch) -> None:
         decode_token(create_access_token(subject="u", session_id="s"))
 
 
+def test_a_token_minted_by_a_clock_running_ahead_still_verifies(monkeypatch) -> None:
+    """Clock skew must not turn a fresh token into a 401.
+
+    `create_access_token` stamps `nbf` from the minting process and
+    `decode_token` compares it against the verifying process. With no leeway,
+    any skew -- two replicas, or one container whose clock steps during an NTP
+    correction -- makes a token that is seconds old read as not-yet-valid, and
+    `get_current_user` reports that as "Invalid or expired access token." That
+    is the intermittent 401 this repo can produce under load, and it is the one
+    failure mode no request-level test would ever catch, because in a single
+    process the two clocks are the same clock.
+    """
+    from app.core import security
+
+    real_now = security.utc_now
+    monkeypatch.setattr(security, "utc_now", lambda: real_now() + timedelta(seconds=3))
+    try:
+        token = create_access_token(subject="u", session_id="s")
+    finally:
+        monkeypatch.setattr(security, "utc_now", real_now)
+
+    assert decode_token(token)["sub"] == "u"
+
+
+def test_the_skew_margin_is_bounded(monkeypatch) -> None:
+    """Seconds of slack, not a licence to pre-mint tokens.
+
+    The offset here is absolute on purpose. Scaling it from the setting under
+    test makes the assertion self-referential -- it then passes whether the
+    margin is five seconds or five hours, which is exactly the regression worth
+    catching: a wide `leeway` widens every other claim it touches too, and it
+    would let someone hand out tokens dated for later.
+    """
+    from app.core import security
+
+    assert get_settings().JWT_CLOCK_SKEW_SECONDS <= 60, (
+        "JWT_CLOCK_SKEW_SECONDS absorbs clock drift; past a minute it is a "
+        "validity extension and belongs on ACCESS_TOKEN_EXPIRE_MINUTES."
+    )
+
+    real_now = security.utc_now
+    monkeypatch.setattr(security, "utc_now", lambda: real_now() + timedelta(minutes=5))
+    try:
+        token = create_access_token(subject="u", session_id="s")
+    finally:
+        monkeypatch.setattr(security, "utc_now", real_now)
+
+    with pytest.raises(jwt.ImmatureSignatureError):
+        decode_token(token)
+
+
+
+
 def test_refresh_token_carries_a_distinct_type_claim() -> None:
     assert decode_token(create_refresh_token(subject="u", session_id="s", jti="jti-1"))["type"] == "refresh"
 

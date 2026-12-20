@@ -32,6 +32,15 @@ class Settings(BaseSettings):
     SECRET_KEY: str = DEV_SECRET_KEY_DEFAULT
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    # `nbf` and `iat` are stamped by whichever process minted the token, and
+    # `decode_token` enforces them. With no leeway the minting clock and the
+    # verifying clock must agree to the second, so two replicas a second apart
+    # -- or one container whose clock steps during an NTP correction -- reject a
+    # freshly minted token and answer 401 "Invalid or expired access token."
+    # The person holding it did nothing wrong; they were just verified by a
+    # clock that has not caught up yet. Seconds of slack absorb that without
+    # extending any lifetime: `exp` is still measured from the mint.
+    JWT_CLOCK_SKEW_SECONDS: int = 5
 
     # --- Entitlements: server-side eligibility -------------------------------
     # Country calling codes whose VERIFIED numbers get full access. This is a
