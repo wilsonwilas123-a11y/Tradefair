@@ -1,6 +1,12 @@
 /**
  * First screen for an employee after sign-in: enter the owner's code, review
  * what it grants, then accept or decline. Nothing is created until accept.
+ *
+ * A code is not the only door. An owner can also invite a phone number or an email address, and
+ * `GET /me/invitations` returns those the moment the account's verified contact matches — so this
+ * screen asks for them on arrival and lists them above the code box. Without that, a person who was
+ * invited the ordinary way sees a field they have nothing to type in, and the route that already
+ * worked for them is invisible.
  */
 import React, { useCallback, useEffect, useState } from 'react';
 import {

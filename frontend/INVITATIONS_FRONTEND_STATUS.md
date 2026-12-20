@@ -1,4 +1,4 @@
-# Frontend — invitation + storefront pass (TYPE-CHECKED, NOT RUN)
+# Frontend — invitation + storefront pass (TYPE-CHECKED + JEST GREEN, NOT RUN)
 
 Written this pass. `npm run type-check` equivalent (`tsc --noEmit`) is **green — zero errors** after
 the install finished. The app has still never been executed, and jest could not be started here, so
@@ -47,13 +47,11 @@ three runs before it.
   The `navRef` handoff in `App.tsx` (necessary because `initialRouteName` is read once at mount, so
   setting `currentBusiness` does not switch routes) is the specific piece I would look at first in a
   real device run: it is the kind of thing that type-checks and still lands you on the wrong screen.
-- **Jest never ran.** `npx jest --watchman=false` dies on `Cannot find module 'anymatch'`, a
-  transitive dependency `jest-haste-map` requires that this hoisted tree (`node-linker=hoisted` in
-  `.npmrc`) did not place. The only existing test file is `src/theme/__tests__/auth-tokens.test.ts`,
-  which covers design tokens rather than anything in this pass — so the missing run costs little for
-  this change, but it means the project's own `npm test` is unverified in this sandbox, and the
-  attempt to install `anymatch` was interrupted. Nothing in this file should be read as claiming
-  otherwise.
+- **Jest now runs and passes** — 2 suites, 7 tests, exit 0 (`src/theme/__tests__/auth-tokens.test.ts`
+  and the new `src/navigation/__tests__/rootStage.test.ts`). The earlier `Cannot find module
+  'anymatch'` was the half-written `node_modules` from the killed install, not a jest configuration
+  problem; the `testPathIgnorePatterns` for `\.d\.ts$` is what makes the suite collect at all.
+- **Still no runtime execution.** No screen has been rendered on a device or in Expo.
 - **The types were transcribed from `/openapi.json` of the running app**, so they match the backend
   that this session shipped — but that is a reading of one moment in time, and nothing regenerates
   them automatically.
@@ -64,7 +62,7 @@ three runs before it.
 cd /home/user/Tradefair/frontend
 npm ci                    # clean tree; this sandbox's node_modules was assembled in three pieces
 npm run type-check        # already green here (TSC_EXIT=0), re-confirm on a clean install
-npm test                  # blocked in this sandbox: jest cannot require 'anymatch'
+npm test                  # passes here: 2 suites, 7 tests
 ```
 
 Then the manual checks no compiler can make: the role selector's "Work at a business" path lands on

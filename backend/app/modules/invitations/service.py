@@ -643,7 +643,9 @@ CODE_MAX_FAILURES = 5
 CODE_WINDOW_SECONDS = 900
 
 
-async def _redeemable(db: AsyncSession, user: User, code: str, ip: str | None):
+async def _redeemable(
+    db: AsyncSession, user: User, code: str, ip: str | None, *, allow_self_replay: bool = False
+):
     """Look up a usable code, charging every miss to the account and the address."""
     keys = [(f"code-user:{user.id}", CODE_MAX_FAILURES)]
     if ip:
@@ -680,6 +682,17 @@ async def _redeemable(db: AsyncSession, user: User, code: str, ip: str | None):
         error = "That invitation code is not valid."
     elif row[0].status == InvitationStatus.REVOKED.value:
         error = "That invitation code was revoked. Ask the owner for a new one."
+    elif (
+        allow_self_replay
+        and row[0].status == InvitationStatus.ACCEPTED.value
+        and row[0].accepted_user_id == user.id
+    ):
+        # The same person submitting the code they already used. That is a client retry, not a
+        # guess: answering 400 here both reads like a failed join and charges the attempt to the
+        # guessing throttle, so five retries of a request that worked lock the user out of their
+        # own invitation for 15 minutes. accept_invitation returns the membership instead, and the
+        # two routes grant the same seat, so they have to agree.
+        return row
     elif row[0].status != InvitationStatus.PENDING.value:
         error = "That invitation code has already been used."
     elif as_utc(row[0].expires_at) <= utc_now():
@@ -776,9 +789,28 @@ async def accept_code(db: AsyncSession, user: User, code: str, ip: str | None) -
         )
     )
     if membership is not None and membership.is_active:
+        # Describe the seat the person actually holds, not the one the code offered: an owner may
+        # have changed their role since, and reporting the invitation's role here would be a lie.
+        held = await db.scalar(select(Role).where(Role.id == membership.role_id))
+        return {
+            "business_id": business.id,
+            "business_name": business.name,
+            "membership_id": membership.id,
+            "role_name": held.name if held else None,
+            "permissions": sorted((held.permissions if held else role.permissions) or []),
+            "branch_id": membership.branch_id,
+            "already_member": True,
+            "note": "You are already a member of this business.",
+        }
+    if invitation.status == InvitationStatus.ACCEPTED.value:
+        # Replaying a code you used, into a seat that has since been closed: the owner removed it,
+        # so the old code must not put it back. Same answer accept_invitation gives.
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="You are already a member of this business.",
+            detail=(
+                "That invitation code was already used, and your access to this business has since "
+                "been removed. Ask the owner to add you again."
+            ),
         )
 
     await _claim(

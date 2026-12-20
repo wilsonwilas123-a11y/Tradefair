@@ -1,4 +1,4 @@
-# TradeFair — API Documentation
+# TradeFair â€” API Documentation
 
 The endpoint tables in this file are **generated**, not typed: `backend/scripts/dump_api_docs.py`
 boots the application in process and reads its own `/openapi.json`, so a route that does not
@@ -6,7 +6,7 @@ exist cannot appear here, and `python scripts/dump_api_docs.py --check` fails if
 have drifted from the code. Everything else in this document is written by hand.
 
 - Base URL: `/api/v1` (`API_V1_PREFIX`)
-- Auth: `Authorization: Bearer <access_token>` — RS256, `iss`/`aud`/`exp` required, verified
+- Auth: `Authorization: Bearer <access_token>` â€” RS256, `iss`/`aud`/`exp` required, verified
   by any service against the published JWKS (see `docs/KEY_MANAGEMENT.md`).
 - Money fields end in `_minor` and are integer minor units (kobo for NGN). Quantities are
   decimal (14,3): a trader sells 1.5 kg as well as 3 bags.
@@ -15,21 +15,21 @@ have drifted from the code. Everything else in this document is written by hand.
 
 ## Conventions that are part of the contract
 
-**Tenancy.** Business-scoped routes live under `/businesses/{business_id}/…`. A business you
+**Tenancy.** Business-scoped routes live under `/businesses/{business_id}/â€¦`. A business you
 do not belong to, an inactive membership, and a record belonging to another business all
 answer **404**. The API never confirms a thing exists before refusing to show it.
 
 **Entitlement.** `/businesses/**`, `/billing/**` and the sales routes sit behind
 `require_full_access`, which re-evaluates the database on every request. The token's `scope`
-claim is display metadata and is not consulted — see `docs/ENTITLEMENTS.md`.
+claim is display metadata and is not consulted â€” see `docs/ENTITLEMENTS.md`.
 
 **Permissions.** Inside a business every route names the role permission it needs
-(`sales:create`, `financials:read`, `inventory:manage`, `expenses:manage`, …). Owners bypass
+(`sales:create`, `financials:read`, `inventory:manage`, `expenses:manage`, â€¦). Owners bypass
 the check; a member missing it gets 403 naming the permission. Because deleting a financial
 record is never permitted, `sales:delete` means *"may reverse a sale under an audit trail"*.
 
 **Nothing mutable about money.** There is no route that edits a sale, its lines, a payment or
-a stock movement. Corrections are `POST …/payments/{payment_id}/refund`, `POST …/void` and
+a stock movement. Corrections are `POST â€¦/payments/{payment_id}/refund`, `POST â€¦/void` and
 `POST /stock/adjust`. All three append rows and write to `audit_events`.
 
 **Offline idempotency.** `POST /sales`, `/expenses` and `/bills` accept `client_reference`,
@@ -38,7 +38,7 @@ that already exists, so the mobile app can never create a second copy of an invo
 
 **Time.** `occurred_at`, `paid_at`, `bill_date` accept an offset and are stored in UTC; a
 value with no offset is read as Lagos time rather than as the server's clock. Back-dating is
-allowed — a delivery recorded on Friday morning happened Thursday evening — forward-dating is
+allowed â€” a delivery recorded on Friday morning happened Thursday evening â€” forward-dating is
 refused with 422. Day boundaries in every report (`/dashboard`, and the `date_from`/`date_to`
 filters on `/sales`, `/expenses`) are computed in the business's timezone (`Africa/Lagos`),
 never in UTC, and a reversed range (`date_from` after `date_to`) is a 422 rather than an empty
@@ -52,7 +52,7 @@ Refusals worth knowing about, because they are the ones a client can trip by acc
 
 - **Filter values are typed.** `GET /sales?status=`, `GET /bills?status=` and
   `GET /stock/movements?kind=` take the enum itself. A typo is a 422 listing the allowed
-  values, not a 200 with an empty list — an empty list on a phone reads as "no sales today".
+  values, not a 200 with an empty list â€” an empty list on a phone reads as "no sales today".
 - **A `branch_id` must be one of yours.** On sales, stock receipts, adjustments, expenses and
   bills an unknown or foreign branch is a 404; the record is never filed against a branch the
   caller cannot see.
@@ -70,7 +70,7 @@ Refusals worth knowing about, because they are the ones a client can trip by acc
 
 _91 operations on 73 paths, read from `/openapi.json` of the current build. Auth column: `auth` requires a bearer access token._
 
-### System � 3 operations
+### System — 3 operations
 
 Health and platform introspection.
 
@@ -80,7 +80,7 @@ Health and platform introspection.
 | `GET` | `/health` | public | Health Check |
 | `GET` | `/health/services` | public | Health Services |
 
-### Authentication � 17 operations
+### Authentication — 17 operations
 
 Sign-in, registration, phone verification and change, password reset, PIN, sessions.
 
@@ -104,7 +104,7 @@ Sign-in, registration, phone verification and change, password reset, PIN, sessi
 | `GET` | `/api/v1/auth/sessions` | auth | Get Sessions |
 | `DELETE` | `/api/v1/auth/sessions/{session_id}` | auth | Logout Session |
 
-### Businesses � 18 operations
+### Businesses — 18 operations
 
 The business, its branches, onboarding state and the seller identity.
 
@@ -129,7 +129,7 @@ The business, its branches, onboarding state and the seller identity.
 | `DELETE` | `/api/v1/businesses/{business_id}/roles/{role_id}` | auth | Delete Business Role |
 | `PATCH` | `/api/v1/businesses/{business_id}/roles/{role_id}` | auth | Update Business Role |
 
-### Trade � 33 operations
+### Trade — 33 operations
 
 Catalogue, stock, sales, payments, expenses, supplier bills, reporting, audit trail.
 
@@ -169,7 +169,7 @@ Catalogue, stock, sales, payments, expenses, supplier bills, reporting, audit tr
 | `PATCH` | `/api/v1/businesses/{business_id}/suppliers/{supplier_id}` | auth | Update Supplier |
 | `GET` | `/api/v1/businesses/{business_id}/suppliers/{supplier_id}/payable` | auth | Supplier Payable |
 
-### Billing � 8 operations
+### Billing — 8 operations
 
 Plans, entitlements, checkout, provider callbacks and administrator controls.
 
@@ -184,7 +184,7 @@ Plans, entitlements, checkout, provider callbacks and administrator controls.
 | `GET` | `/api/v1/billing/plans` | public | Public Plans |
 | `POST` | `/api/v1/billing/webhook` | public | Payment Webhook |
 
-### Invitations � 12 operations
+### Invitations — 12 operations
 
 | Method | Path | Auth | Operation |
 | --- | --- | --- | --- |
@@ -206,7 +206,7 @@ Plans, entitlements, checkout, provider callbacks and administrator controls.
 ## Response shapes worth knowing
 
 <details>
-<summary><code>GET /api/v1/businesses/{business_id}/dashboard</code> — the whole P&L, separately stated</summary>
+<summary><code>GET /api/v1/businesses/{business_id}/dashboard</code> â€” the whole P&L, separately stated</summary>
 
 ```json
 {
@@ -228,8 +228,8 @@ Plans, entitlements, checkout, provider callbacks and administrator controls.
   "sales_count": 2,
   "units_sold": 6.0,
   "average_sale_minor": 6525000,
-  "top_products": [{"product_id": "…", "name": "Rice 50kg", "units": 2.0, "revenue_minor": 9000000}],
-  "products_below_reorder": [{"product_id": "…", "name": "Groundnut oil 5L", "unit": "bottle", "on_hand": 7.0, "reorder_level": 8.0}],
+  "top_products": [{"product_id": "â€¦", "name": "Rice 50kg", "units": 2.0, "revenue_minor": 9000000}],
+  "products_below_reorder": [{"product_id": "â€¦", "name": "Groundnut oil 5L", "unit": "bottle", "on_hand": 7.0, "reorder_level": 8.0}],
   "generated_at": "2026-12-15T19:58:04.112345+00:00"
 }
 ```
@@ -254,7 +254,7 @@ that is wrong.
 </details>
 
 <details>
-<summary><code>GET /api/v1/billing/entitlements</code> — what the client may show</summary>
+<summary><code>GET /api/v1/billing/entitlements</code> â€” what the client may show</summary>
 
 ```json
 {
@@ -271,14 +271,14 @@ that is wrong.
 
 ## Not exposed by the API
 
-- **`is_admin`** — no route accepts it. It is a database column an operator sets, so a
+- **`is_admin`** â€” no route accepts it. It is a database column an operator sets, so a
   register call can never create an administrator.
-- **Prices of platform plans** — `GET /billing/plans` returns whatever an operator configured,
+- **Prices of platform plans** â€” `GET /billing/plans` returns whatever an operator configured,
   which is empty until they do.
-- **A payment confirmation a client can post** — the only path into a subscription is
+- **A payment confirmation a client can post** â€” the only path into a subscription is
   `POST /billing/webhook`, which requires the provider's signature over the raw request body
   (`docs/PAYMENTS.md`).
-- **Employee and role management** — the next stage. Today memberships and roles are created by
+- **Employee and role management** â€” the next stage. Today memberships and roles are created by
   the onboarding flow (Owner and Cashier) and by operators.
-- **Offline queue drain and conflict resolution** — `client_reference` is the idempotency guard
+- **Offline queue drain and conflict resolution** â€” `client_reference` is the idempotency guard
   it will build on; the queue itself is not built yet.

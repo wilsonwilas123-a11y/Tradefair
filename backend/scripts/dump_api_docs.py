@@ -100,7 +100,12 @@ def main() -> int:
     args = parser.parse_args()
 
     target = Path(__file__).resolve().parents[2] / "docs" / "API_DOCUMENTATION.md"
-    document = target.read_text() if target.exists() else ""
+    # Explicit encoding, both here and at the write below. This script emits em-dashes, and
+    # read_text()/write_text() fall back to locale.getpreferredencoding(): run it from a cp1252
+    # shell and "—" is written as the single byte 0x97, which is not valid UTF-8 and breaks every
+    # reader of docs/API_DOCUMENTATION.md (including the test that pins it). That is exactly what
+    # revision 0f72aa0 shipped.
+    document = target.read_text(encoding="utf-8") if target.exists() else ""
     generated = splice(document, render(asyncio.run(_fetch_spec())))
 
     if args.check:
@@ -124,7 +129,7 @@ def main() -> int:
         print("endpoint tables match the running app")
         return 0
 
-    target.write_text(generated)
+    target.write_text(generated, encoding="utf-8")
     print(f"wrote {target}")
     return 0
 
