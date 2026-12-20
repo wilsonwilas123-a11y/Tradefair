@@ -1,139 +1,40 @@
-/**
- * TradeFair Typography Tokens
- *
- * Font family: Plus Jakarta Sans (Google Font via expo-font)
- * Weights: 400 Regular, 500 Medium, 600 SemiBold, 700 Bold
- *
- * Note: Load fonts via useFonts in App.tsx before rendering text.
- *
- * maxFontSizeMultiplier guidance (apply on Text components):
- * - Headers (display/headline): 1.15
- * - Titles: 1.15
- * - Body text: 1.2
- * - Labels/badges: 1.1
- * - Mono (tabular data): 1.15
- */
+import { Platform, type TextStyle } from 'react-native';
 
-import { Platform, TextStyle } from 'react-native';
-
-// Font families - Plus Jakarta Sans (loaded via expo-font)
+// Stitch specifies Rubik for headings and Fira Code for numbers.
+// Use the bundled Jakarta and native monospace faces until those fonts are installed.
+export const stitchFontFamilies = { heading: 'Rubik', body: 'Plus Jakarta Sans', mono: 'Fira Code' } as const;
 export const fontFamily = {
-  display: 'PlusJakartaSans_700Bold',
-  headline: 'PlusJakartaSans_700Bold',
-  title: 'PlusJakartaSans_600SemiBold',
-  body: 'PlusJakartaSans_400Regular',
+  display: 'PlusJakartaSans_700Bold', headline: 'PlusJakartaSans_700Bold',
+  title: 'PlusJakartaSans_600SemiBold', body: 'PlusJakartaSans_400Regular',
   label: 'PlusJakartaSans_600SemiBold',
-  mono: Platform.select({
-    ios: 'Courier',
-    android: 'monospace',
-    default: 'Courier',
-  }),
+  mono: Platform.select({ ios: 'Courier', android: 'monospace', default: 'Courier' }),
 } as const;
 
-// Multiplier tokens for OS font scaling control (apply as Text prop)
 export const maxFontSizeMultipliers = {
-  displayLg: 1.15,
-  displayLgMobile: 1.15,
-  headlineLg: 1.15,
-  headlineMd: 1.15,
-  titleLg: 1.15,
-  titleMd: 1.15,
-  bodyLg: 1.2,
-  bodyMd: 1.2,
-  labelLg: 1.1,
-  labelMd: 1.1,
-  labelSm: 1.1,
-  monoSm: 1.15,
-  button: 1.15,
+  displayLg: 1.15, displayLgMobile: 1.15, headlineLg: 1.15, headlineMd: 1.15,
+  titleLg: 1.15, titleMd: 1.15, bodyLg: 1.2, bodyMd: 1.2,
+  labelLg: 1.1, labelMd: 1.1, labelSm: 1.1, monoSm: 1.15, button: 1.15,
 } as const;
 
-// Typography styles (TextStyle objects for React Native)
-// Sizes are base values - apply maxFontSizeMultiplier on Text components via prop
+const text = (fontFamily: string | undefined, fontSize: number, lineHeight: number,
+  fontWeight: TextStyle['fontWeight'], letterSpacing = 0): TextStyle => ({
+  fontFamily, fontSize, lineHeight, fontWeight, letterSpacing,
+});
+
 export const typography = {
-  displayLg: {
-    fontFamily: fontFamily.display,
-    fontSize: 40,
-    fontWeight: '700' as TextStyle['fontWeight'],
-    lineHeight: 48,
-    letterSpacing: -0.8,
-  },
-  displayLgMobile: {
-    fontFamily: fontFamily.display,
-    fontSize: 34,
-    fontWeight: '700' as TextStyle['fontWeight'],
-    lineHeight: 42,
-    letterSpacing: -0.5,
-  },
-  headlineLg: {
-    fontFamily: fontFamily.headline,
-    fontSize: 32,
-    fontWeight: '700' as TextStyle['fontWeight'],
-    lineHeight: 40,
-    letterSpacing: -0.6,
-  },
-  headlineMd: {
-    fontFamily: fontFamily.headline,
-    fontSize: 26,
-    fontWeight: '700' as TextStyle['fontWeight'],
-    lineHeight: 32,
-    letterSpacing: -0.3,
-  },
-  titleLg: {
-    fontFamily: fontFamily.title,
-    fontSize: 20,
-    fontWeight: '600' as TextStyle['fontWeight'],
-    lineHeight: 28,
-    letterSpacing: 0,
-  },
-  titleMd: {
-    fontFamily: fontFamily.title,
-    fontSize: 18,
-    fontWeight: '600' as TextStyle['fontWeight'],
-    lineHeight: 26,
-    letterSpacing: 0,
-  },
-  bodyLg: {
-    fontFamily: fontFamily.body,
-    fontSize: 18,
-    fontWeight: '400' as TextStyle['fontWeight'],
-    lineHeight: 28,
-    letterSpacing: 0,
-  },
-  bodyMd: {
-    fontFamily: fontFamily.body,
-    fontSize: 16,
-    fontWeight: '400' as TextStyle['fontWeight'],
-    lineHeight: 24,
-    letterSpacing: 0,
-  },
-  labelLg: {
-    fontFamily: fontFamily.label,
-    fontSize: 16,
-    fontWeight: '600' as TextStyle['fontWeight'],
-    lineHeight: 22,
-    letterSpacing: 0,
-  },
-  labelMd: {
-    fontFamily: fontFamily.label,
-    fontSize: 14,
-    fontWeight: '600' as TextStyle['fontWeight'],
-    lineHeight: 18,
-    letterSpacing: 0,
-  },
-  labelSm: {
-    fontFamily: fontFamily.label,
-    fontSize: 13,
-    fontWeight: '600' as TextStyle['fontWeight'],
-    lineHeight: 16,
-    letterSpacing: 0,
-  },
-  monoSm: {
-    fontFamily: fontFamily.mono,
-    fontSize: 14,
-    fontWeight: '400' as TextStyle['fontWeight'],
-    lineHeight: 20,
-    letterSpacing: 0,
-  },
-} as const;
+  displayLg: text(fontFamily.display, 38, 42, '700', -0.5),
+  displayLgMobile: text(fontFamily.display, 30, 34, '700', -0.3),
+  headlineLg: text(fontFamily.headline, 28, 34, '700', -0.25),
+  headlineMd: text(fontFamily.headline, 22, 28, '700', -0.15),
+  titleLg: text(fontFamily.headline, 19, 24, '600'),
+  titleMd: text(fontFamily.title, 16, 22, '600'),
+  bodyLg: text(fontFamily.body, 16, 24, '400'),
+  bodyMd: text(fontFamily.body, 15, 22, '400'),
+  bodySm: text(fontFamily.body, 13, 18, '400'),
+  labelLg: text(fontFamily.label, 15, 20, '600'),
+  labelMd: text(fontFamily.label, 13, 18, '600', 0.1),
+  labelSm: text(fontFamily.label, 12, 16, '600', 0.2),
+  monoSm: { ...text(fontFamily.mono, 12, 16, '500'), fontVariant: ['tabular-nums'] },
+} satisfies Record<string, TextStyle>;
 
 export type TypographyToken = keyof typeof typography;

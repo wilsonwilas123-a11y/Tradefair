@@ -3,7 +3,7 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
-import { fontFamily } from '@theme';
+import { fontFamily, useTradeFairColors } from '@theme';
 import { authTokens } from '@theme/auth-tokens';
 
 /** Legacy palette — maps to authTokens for backward compatibility */
@@ -26,22 +26,25 @@ export const authPalette = {
  * TradeFair mark — the Stall.
  * A market stall roof over a counter, with a mint coin above: stock, counter, trade.
  */
-export const TradeFairMark: React.FC<{ size?: number }> = ({ size = 46 }) => (
+export const TradeFairMark: React.FC<{ size?: number }> = ({ size = 46 }) => {
+  const c = useTradeFairColors();
+  return (
   <View
     style={[
       styles.brandMark,
-      { width: size, height: size, borderRadius: (size * 11) / 48 },
+      { width: size, height: size, borderRadius: (size * 11) / 48, backgroundColor: c.primaryContainer },
     ]}
   >
     <Svg width={size} height={size} viewBox="0 0 48 48" fill="none">
-      <Circle cx={24} cy={8} r={2.7} fill="#A7F3D0" />
-      <Path d="M10 22L24 11L38 22Z" fill="#FFFFFF" />
-      <Rect x={13} y={25} width={22} height={2.6} rx={1.3} fill="#FFFFFF" />
-      <Rect x={16} y={27.6} width={2.6} height={9} rx={1.3} fill="#FFFFFF" />
-      <Rect x={29.4} y={27.6} width={2.6} height={9} rx={1.3} fill="#FFFFFF" />
+      <Circle cx={24} cy={8} r={2.7} fill={c.secondaryContainer} />
+      <Path d="M10 22L24 11L38 22Z" fill={c.onPrimaryContainer} />
+      <Rect x={13} y={25} width={22} height={2.6} rx={1.3} fill={c.onPrimaryContainer} />
+      <Rect x={16} y={27.6} width={2.6} height={9} rx={1.3} fill={c.onPrimaryContainer} />
+      <Rect x={29.4} y={27.6} width={2.6} height={9} rx={1.3} fill={c.onPrimaryContainer} />
     </Svg>
   </View>
-);
+  );
+};
 
 interface AuthBrandHeaderProps {
   onLogoPress?: () => void;

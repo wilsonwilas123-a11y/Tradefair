@@ -1,3 +1,20 @@
+import { useMemo } from 'react';
+import { lightColors, useTradeFairColors } from './colors';
+
+function authColors(c: typeof lightColors) {
+  return {
+    background: c.background, surface: c.surface, field: c.field, border: c.divider,
+    borderFocus: c.primary, borderError: c.error, textPrimary: c.onSurface,
+    textSecondary: c.onSurfaceVariant, textHint: c.onSurfaceVariant, textError: c.error,
+    textLink: c.primary, buttonPrimary: c.primaryContainer, buttonPrimaryText: c.onPrimaryContainer,
+    buttonSecondaryBorder: c.divider, buttonSecondaryBg: c.subtle,
+    buttonSecondaryText: c.onSurface, checkboxBg: c.surface, checkboxBorder: c.outlineVariant,
+    checkboxCheckedBg: c.primary, checkboxCheckedBorder: c.primary, checkboxIcon: c.onPrimary,
+    dividerLine: c.divider, dividerText: c.onSurfaceVariant, footerBg: c.surface,
+    footerBorder: c.divider, icon: c.onSurfaceVariant, errorBg: c.errorContainer, green: c.primary,
+  };
+}
+
 /**
  * TradeFair Auth Design Tokens
  *
@@ -9,37 +26,9 @@
  */
 
 export const authTokens = {
-  colors: {
-    background: '#FFFFFF',
-    surface: '#FFFFFF',
-    border: '#E0E7DF',
-    borderFocus: '#005641',
-    borderError: '#DC2626',
-    textPrimary: '#10221F',
-    textSecondary: '#5D6E68',
-    textHint: '#5D6E68',
-    textError: '#DC2626',
-    textLink: '#005641',
-    buttonPrimary: '#005641',
-    buttonPrimaryText: '#FFFFFF',
-    buttonSecondaryBorder: '#E0E7DF',
-    buttonSecondaryBg: '#FFFFFF',
-    buttonSecondaryText: '#111814',
-    checkboxBg: '#FFFFFF',
-    checkboxBorder: '#D3DDD6',
-    checkboxCheckedBg: '#005641',
-    checkboxCheckedBorder: '#005641',
-    checkboxIcon: '#FFFFFF',
-    dividerLine: '#D3DDD6',
-    dividerText: '#5D6E68',
-    footerBg: '#FFFFFF',
-    footerBorder: '#E0E7DF',
-    icon: '#5E706A',
-    errorBg: '#FEF2F2',
-    green: '#005641',
-  },
+  colors: authColors(lightColors),
   spacing: {
-    screenPadding: 24,
+    screenPadding: 20,
     fieldGap: 16,
     sectionGap: 24,
     footerHeight: 66,
@@ -55,7 +44,7 @@ export const authTokens = {
     display: { fontSize: 31, lineHeight: 39, weight: '700', letterSpacing: -0.6 },
     headline: { fontSize: 15, lineHeight: 22, weight: '700' },
     body: { fontSize: 13, lineHeight: 21, weight: '400' },
-    label: { fontSize: 12, lineHeight: 17, weight: '600' },
+    label: { fontSize: 13, lineHeight: 18, weight: '600' },
     labelSm: { fontSize: 11, lineHeight: 17, weight: '400' },
   },
   motion: {
@@ -69,3 +58,8 @@ export const authTokens = {
 } as const;
 
 export type AuthTokens = typeof authTokens;
+
+export function useAuthTokens(): AuthTokens {
+  const colors = useTradeFairColors();
+  return useMemo(() => ({ ...authTokens, colors: authColors(colors) }), [colors]);
+}

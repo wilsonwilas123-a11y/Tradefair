@@ -1,46 +1,57 @@
-/**
- * TradeFair Color Tokens
- *
- * Mobile-first fintech design system for Nigerian & African SME commerce.
- * Platform: React Native (Android & iOS)
- * Theme: Strict light mode only
- */
+import { useColorScheme } from 'react-native';
 
-export const colors = {
-  // Primary (Emerald Green)
-  primary: '#005641',
-  onPrimary: '#FFFFFF',
-  primaryContainer: '#D5EEE4',
-  onPrimaryContainer: '#005641',
+const common = {
+  brand: '#00D96F', gold: '#FDE400', coral: '#FC5B00',
+  transparent: 'transparent', black: '#000000', white: '#FFFFFF',
+};
 
-  // Surface (Pure White & Soft Neutrals)
-  surface: '#FFFFFF',
-  onSurface: '#0F172A',
-  surfaceContainerLow: '#F8FAFC',
-  surfaceContainer: '#F1F5F9',
-  surfaceContainerHigh: '#E2E8F0',
-  onSurfaceVariant: '#64748B',
+export const lightColors = {
+  ...common,
+  primary: '#006D35', onPrimary: '#FFFFFF',
+  primaryContainer: '#00D96F', onPrimaryContainer: '#00210B',
+  secondary: '#6A5F00', onSecondary: '#FFFFFF',
+  secondaryContainer: '#FDE400', onSecondaryContainer: '#201C00',
+  tertiary: '#A73A00', onTertiary: '#FFFFFF',
+  tertiaryContainer: '#FC5B00', onTertiaryContainer: '#370E00',
+  background: '#FFFFFF', onBackground: '#111F14',
+  surface: '#FFFFFF', surfaceDim: '#D6E7D5', surfaceBright: '#FFFFFF',
+  field: '#F3F4F6', subtle: '#F9FAFB', divider: '#E5E7EB',
+  surfaceContainerLowest: '#F5FFF2', surfaceContainerLow: '#D6E7D5',
+  surfaceContainer: '#C4FFCC', surfaceContainerHigh: '#BACBBA',
+  surfaceContainerHighest: '#9FAF9F', onSurface: '#111F14',
+  onSurfaceVariant: '#263428', outline: '#536254', outlineVariant: '#9FAF9F',
+  inverseSurface: '#161D19', inverseOnSurface: '#EBF3EB', inversePrimary: '#43F688',
+  success: '#00C564', onSuccess: '#00210B',
+  warning: '#6A5F00', onWarning: '#FFFFFF', warningContainer: '#FDE400',
+  onWarningContainer: '#201C00', error: '#BA1A1A', onError: '#FFFFFF',
+  errorContainer: '#FFDAD6', onErrorContainer: '#410002',
+};
 
-  // Outline
-  outline: '#94A3B8',
-  outlineVariant: '#E2E8F0',
+export const darkColors: typeof lightColors = {
+  ...common,
+  primary: '#43F688', onPrimary: '#003918',
+  primaryContainer: '#00D96F', onPrimaryContainer: '#00210B',
+  secondary: '#FDE400', onSecondary: '#201C00',
+  secondaryContainer: '#FDE400', onSecondaryContainer: '#201C00',
+  tertiary: '#FF8C5E', onTertiary: '#370E00',
+  tertiaryContainer: '#FC5B00', onTertiaryContainer: '#370E00',
+  background: '#0E1511', onBackground: '#EBF3EB',
+  field: '#242C27', subtle: '#161D19', divider: '#3C4A3D',
+  surface: '#0E1511', surfaceDim: '#09100C', surfaceBright: '#333B36',
+  surfaceContainerLowest: '#09100C', surfaceContainerLow: '#161D19',
+  surfaceContainer: '#1A211D', surfaceContainerHigh: '#242C27',
+  surfaceContainerHighest: '#2F3632', onSurface: '#EBF3EB',
+  onSurfaceVariant: '#BACBBA', outline: '#859585', outlineVariant: '#3C4A3D',
+  inverseSurface: '#E5F5E3', inverseOnSurface: '#111F14', inversePrimary: '#006D35',
+  success: '#00C564', onSuccess: '#00210B',
+  warning: '#FDE400', onWarning: '#201C00', warningContainer: '#FDE400',
+  onWarningContainer: '#201C00', error: '#FFB4AB', onError: '#690005',
+  errorContainer: '#93000A', onErrorContainer: '#FFDAD6',
+};
 
-  // Warning (Amber - for low stock, upcoming due dates)
-  warning: '#D97706',
-  onWarning: '#0F172A',
-  warningContainer: '#FEF3C7',
-  onWarningContainer: '#78350F',
+export const colors = lightColors;
+export type ColorToken = keyof typeof lightColors;
 
-  // Error (Red - for overdue debts)
-  error: '#DC2626',
-  onError: '#FFFFFF',
-  errorContainer: '#FEE2E2',
-  onErrorContainer: '#991B1B',
-
-  // Transparent variants (for overlays, dividers)
-  transparent: 'transparent',
-  black: '#000000',
-  white: '#FFFFFF',
-} as const;
-
-export type ColorToken = keyof typeof colors;
+export function useTradeFairColors() {
+  return useColorScheme() === 'dark' ? darkColors : lightColors;
+}

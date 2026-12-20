@@ -19,13 +19,12 @@ import CountryPicker, {
   type CountryCode,
 } from 'react-native-country-picker-modal';
 import { AnimatedInput } from '@components/common';
-import { authTokens } from '@theme/auth-tokens';
+import { useAuthTokens, type AuthTokens } from '@theme/auth-tokens';
 import { useResponsive } from '@utils/scaling';
 import { apiService } from '@services/api';
 import { AuthLayout } from './AuthLayout';
 import { OtpInput } from './OtpInput';
 
-const WHITE = '#FFFFFF';
 const OTP_LENGTH = 6;
 
 interface LinkPhoneScreenProps {
@@ -36,6 +35,8 @@ interface LinkPhoneScreenProps {
 type Step = 'phone' | 'otp';
 
 export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({ onLinked, onLogout }) => {
+  const authTokens = useAuthTokens();
+  const styles = makeStyles(authTokens);
   const { scaleFont } = useResponsive();
   const [step, setStep] = useState<Step>('phone');
   const [phone, setPhone] = useState('');
@@ -276,7 +277,7 @@ export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({ onLinked, onLo
         onClose={() => setCountryPickerVisible(false)}
         theme={{
           primaryColor: authTokens.colors.green,
-          backgroundColor: WHITE,
+          backgroundColor: authTokens.colors.surface,
           onBackgroundTextColor: authTokens.colors.textPrimary,
           fontSize: 17,
         }}
@@ -285,7 +286,7 @@ export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({ onLinked, onLo
   );
 };
 
-const styles = StyleSheet.create({
+const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
   form: { gap: 20 },
   countryAdornment: {
     flexDirection: 'row',
@@ -305,7 +306,7 @@ const styles = StyleSheet.create({
   primaryButton: {
     minHeight: 56,
     borderRadius: 12,
-    backgroundColor: authTokens.colors.green,
+    backgroundColor: authTokens.colors.buttonPrimary,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',

@@ -26,7 +26,8 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { colors } from '@theme';
+import { useTradeFairColors } from '@theme';
+import { StorefrontPreview } from './StorefrontPreview';
 import { apiService } from '../services/api';
 import type { Storefront, StorefrontUpdate } from '../services/api';
 
@@ -59,7 +60,9 @@ const TEXT_FIELDS: { key: FieldKey; label: string; multiline?: boolean; placehol
 ];
 
 export default function StorefrontScreen({ businessId, onBack }: StorefrontScreenProps) {
+  const colors = useTradeFairColors();
   const styles = useStyles();
+  const [preview, setPreview] = useState(true);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [original, setOriginal] = useState<Storefront | null>(null);
@@ -138,14 +141,20 @@ export default function StorefrontScreen({ businessId, onBack }: StorefrontScree
         <TouchableOpacity onPress={onBack ?? load} accessibilityLabel="Back">
           <Ionicons name={onBack ? 'arrow-back' : 'refresh'} size={24} color={colors.onSurface} />
         </TouchableOpacity>
-        <Text style={styles.title}>Storefront</Text>
-        <View style={{ width: 24 }} />
+        <Text style={styles.title}>{preview ? 'Storefront' : 'Edit Storefront'}</Text>
+        <TouchableOpacity onPress={() => setPreview(!preview)} accessibilityLabel={preview ? 'Edit storefront' : 'Preview storefront'}>
+          <Ionicons name={preview ? 'create-outline' : 'eye-outline'} size={24} color={colors.primary} />
+        </TouchableOpacity>
       </View>
 
       {loading ? (
         <View style={styles.center}>
           <ActivityIndicator size="large" color={colors.primary} />
         </View>
+      ) : preview && !error ? (
+        <StorefrontPreview businessId={businessId} name={draft.name} tagline={draft.tagline} description={draft.description}
+          cover={draft.cover_image_url} logo={draft.logo_url} announcement={draft.announcement}
+          phone={draft.contact_phone} email={draft.contact_email} />
       ) : (
         <ScrollView contentContainerStyle={styles.content}>
           <View style={styles.ownerNote}>
@@ -215,8 +224,9 @@ export default function StorefrontScreen({ businessId, onBack }: StorefrontScree
   );
 }
 
-const useStyles = () =>
-  React.useMemo(
+const useStyles = () => {
+  const colors = useTradeFairColors();
+  return React.useMemo(
     () =>
       StyleSheet.create({
         safe: { flex: 1, backgroundColor: colors.surface },
@@ -242,10 +252,10 @@ const useStyles = () =>
         errorBox: {
           padding: 12,
           borderRadius: 10,
-          backgroundColor: '#FEE2E2',
+          backgroundColor: colors.errorContainer,
           marginBottom: 14,
         },
-        errorText: { color: '#991B1B', fontSize: 13, lineHeight: 19 },
+        errorText: { color: colors.onErrorContainer, fontSize: 13, lineHeight: 19 },
         field: { marginBottom: 14 },
         label: { fontSize: 14, fontWeight: '600', color: colors.onSurface, marginBottom: 6 },
         hint: { fontSize: 12, color: colors.onSurfaceVariant, marginTop: 2 },
@@ -288,5 +298,6 @@ const useStyles = () =>
         saveBusy: { opacity: 0.75 },
         saveText: { color: colors.onPrimary, fontSize: 15, fontWeight: '700' },
       }),
-    []
+    [colors]
   );
+};

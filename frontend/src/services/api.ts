@@ -300,6 +300,36 @@ export interface BusinessProfile {
   created_at: string;
 }
 
+export interface Product {
+  id: string;
+  name: string;
+  unit: string;
+  track_stock: boolean;
+  sale_price_minor: number | null;
+  on_hand: number | null;
+  reorder_level: number | null;
+}
+
+export interface SaleBody {
+  lines: { product_id: string; quantity: number; unit_price_minor: number }[];
+  payments: { amount_minor: number; method: 'cash' | 'transfer' | 'card' | 'other' }[];
+  client_reference: string;
+}
+
+export interface DashboardSummary {
+  revenue_minor: number;
+  sales_count: number;
+  products_below_reorder: unknown[];
+}
+
+export interface DebtsSummary {
+  receivables: { customer_id: string; name: string | null; outstanding_minor: number }[];
+  receivables_total_minor: number;
+  payables: { supplier_id: string; name: string | null; outstanding_minor: number }[];
+  payables_total_minor: number;
+}
+
+
 class APIService {
   private client: AxiosInstance;
   private accessToken: string | null = null;
@@ -855,6 +885,60 @@ class APIService {
       error: 'An unexpected error occurred.',
     };
   }
+  // ---- Trade: products, sales, dashboard ------------------------------------
+
+  async listProducts(businessId: string): Promise<APIResponse<Product[]>> {
+    try {
+      const response = await this.client.get(`/businesses/${businessId}/products`);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async createProduct(
+    businessId: string,
+    body: { name: string; sale_price_minor: number; track_stock: boolean },
+  ): Promise<APIResponse<Product>> {
+    try {
+      const response = await this.client.post(`/businesses/${businessId}/products`, body);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /** `client_reference` makes a retried upload return 409 instead of a second invoice. */
+  async createSale(businessId: string, body: SaleBody): Promise<APIResponse<{ id: string; total_minor: number }>> {
+    try {
+      const response = await this.client.post(`/businesses/${businessId}/sales`, body);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async getDashboard(businessId: string, day: string): Promise<APIResponse<DashboardSummary>> {
+    try {
+      const response = await this.client.get(`/businesses/${businessId}/dashboard`, {
+        params: { date_from: day, date_to: day },
+      });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async getDebts(businessId: string): Promise<APIResponse<DebtsSummary>> {
+    try {
+      const response = await this.client.get(`/businesses/${businessId}/debts`);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+
 }
 
 // Export singleton instance

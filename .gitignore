@@ -34,3 +34,9 @@ backend/keys/
 *.key
 !docs/**/*.pem
 
+
+design/
+
+design/
+
+design/

@@ -1,426 +1,109 @@
-/**
- * TradeFair Home Workspace Screen
- *
- * Main dashboard showing business overview, quick actions, and recent activity
- */
-
-import React, { useEffect, useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
-  SafeAreaView,
-  RefreshControl,
-  Platform,
-  useWindowDimensions,
-} from 'react-native';
-import { Button } from '@components/common';
-import { colors, typography, spacing, borderRadius } from '@theme';
-import { formatNaira, formatDate } from '@utils/format';
-import { isIOS } from '@utils/platform';
-import { createShadow } from '@utils/shadow';
-import { MaterialIcons as Icon } from '@expo/vector-icons';
+import React, { useCallback, useEffect, useState } from 'react';
+import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp } from '@react-navigation/native';
+import { typography, useTradeFairColors } from '@theme';
+import { formatNaira } from '@utils/format';
+import { apiService } from '../services/api';
+import { MarketNavigation, type MarketTab } from './MarketNavigation';
 
-interface HomeWorkspaceScreenProps {
-  navigation: NavigationProp<any>;
-  businessName: string;
-  businessId: string;
-}
+interface Props { navigation: NavigationProp<any>; businessName: string; businessId: string }
+type IconName = React.ComponentProps<typeof MaterialIcons>['name'];
+const actions: { title: string; icon: IconName; route: string }[] = [
+  { title: 'Record Sale', icon: 'receipt-long', route: 'RecordSale' },
+  { title: 'Inventory', icon: 'inventory-2', route: 'Inventory' },
+  { title: 'Open POS', icon: 'point-of-sale', route: 'RecordSale' },
+  { title: 'Team Access', icon: 'group', route: 'TeamInvite' },
+  { title: 'Storefront', icon: 'storefront', route: 'Storefront' },
+  { title: 'Debt Ledger', icon: 'account-balance-wallet', route: 'DebtBook' },
+  { title: 'Invitations', icon: 'mail-outline', route: 'Invitations' },
+];
+const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' });
 
-type MaterialIconName = React.ComponentProps<typeof Icon>['name'];
-
-interface DashboardStats {
-  todaySales: number;
-  todayTransactions: number;
-  lowStockItems: number;
-  pendingDebts: number;
-}
-
-export const HomeWorkspaceScreen: React.FC<HomeWorkspaceScreenProps> = ({
-  navigation,
-  businessName,
-  businessId,
-}) => {
-  const { width: windowWidth } = useWindowDimensions();
-  const horizontalInset = windowWidth < 360 ? 16 : windowWidth >= 700 ? 32 : spacing.pageMargin;
-  const contentMaxWidth = windowWidth >= 700 ? 760 : 560;
+export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Props) {
+  const c = useTradeFairColors();
+  const { width } = useWindowDimensions();
   const [refreshing, setRefreshing] = useState(false);
-  const [stats, setStats] = useState<DashboardStats>({
-    todaySales: 148500,
-    todayTransactions: 23,
-    lowStockItems: 5,
-    pendingDebts: 3,
+  const [stats, setStats] = useState<{ revenue: number | null; sales: number | null; low: number | null; debts: number | null }>({
+    revenue: null, sales: null, low: null, debts: null,
   });
-
-  const onRefresh = async () => {
-    setRefreshing(true);
-    // TODO: Fetch fresh data from API
-    setTimeout(() => setRefreshing(false), 1000);
+  const load = useCallback(async () => {
+    const [dash, debts] = await Promise.all([apiService.getDashboard(businessId, today()), apiService.getDebts(businessId)]);
+    setStats({ revenue: dash.data ? dash.data.revenue_minor / 100 : null,
+      sales: dash.data?.sales_count ?? null, low: dash.data?.products_below_reorder.length ?? null,
+      debts: debts.data ? debts.data.receivables_total_minor / 100 : null });
+  }, [businessId]);
+  useEffect(() => { load(); }, [load]);
+  const refresh = async () => { setRefreshing(true); try { await load(); } finally { setRefreshing(false); } };
+  const go = (route: string) => navigation.navigate(route);
+  const selectTab = (tab: MarketTab) => {
+    if (tab !== 'Business') navigation.navigate('WorkspaceMarket', { tab });
   };
-
-  const quickActions: Array<{
-    id: string;
-    title: string;
-    icon: MaterialIconName;
-    color: string;
-    onPress: () => void;
-  }> = [
-    {
-      id: 'record-sale',
-      title: 'Record Sale',
-      icon: 'point-of-sale',
-      color: colors.primary,
-      onPress: () => navigation.navigate('RecordSale'),
-    },
-    {
-      id: 'inventory',
-      title: 'Inventory',
-      icon: 'inventory-2',
-      color: colors.warning,
-      onPress: () => {},
-    },
-    {
-      id: 'debt-book',
-      title: 'Debt Book',
-      icon: 'book',
-      color: colors.error,
-      onPress: () => {},
-    },
-    {
-      id: 'marketplace',
-      title: 'Marketplace',
-      icon: 'storefront',
-      color: colors.primary,
-      onPress: () => {},
-    },
-    {
-      id: 'team',
-      title: 'Invite team',
-      icon: 'person-add',
-      color: colors.primary,
-      onPress: () => navigation.navigate('TeamInvite'),
-    },
-    {
-      id: 'invitations',
-      title: 'Invitations',
-      icon: 'mail-outline',
-      color: colors.warning,
-      onPress: () => navigation.navigate('Invitations'),
-    },
-    {
-      id: 'storefront',
-      title: 'Storefront',
-      icon: 'store',
-      color: colors.primary,
-      // Owner-only on the server. A manager who reaches this and saves gets a 403 with the reason;
-      // the button is not the security boundary, the route is.
-      onPress: () => navigation.navigate('Storefront'),
-    },
+  const metrics = [
+    ['Revenue today', stats.revenue === null ? '—' : formatNaira(stats.revenue), 'Home'],
+    ['Sales today', stats.sales === null ? '—' : String(stats.sales), 'RecordSale'],
+    ['Low stock', stats.low === null ? '—' : String(stats.low), 'Inventory'],
+    ['Debts due', stats.debts === null ? '—' : formatNaira(stats.debts), 'DebtBook'],
   ];
-
-  return (
-    <SafeAreaView style={styles.safeArea}>
-      {/* Header */}
-      <View style={[styles.header, { paddingHorizontal: horizontalInset }]}>
-        <View>
-          <Text style={styles.greeting}>Welcome back</Text>
-          <Text style={styles.businessName}>{businessName}</Text>
+  return <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
+    <ScrollView refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={c.primary} />}
+      showsVerticalScrollIndicator={false}>
+      <View style={[s.hero, { backgroundColor: c.primaryContainer }]}>
+        <View style={s.heroRow}>
+          <View style={s.flex}>
+            <Text style={[typography.headlineMd, { color: c.onPrimaryContainer }]}>{businessName}</Text>
+            <Text style={[typography.bodySm, { color: c.onPrimaryContainer }]}>Business workspace · NGN</Text>
+          </View>
+          <TouchableOpacity onPress={() => go('RecordSale')} accessibilityRole="button" style={s.sale}>
+            <MaterialIcons name="add" size={19} color="#00210B" />
+            <Text style={[typography.labelMd, { color: '#00210B' }]}>Record Sale</Text>
+          </TouchableOpacity>
         </View>
-        <TouchableOpacity style={styles.profileButton}>
-          <Icon name="account-circle" size={32} color={colors.onSurfaceVariant} />
+        <View style={s.metrics}>
+          {metrics.map(([label, value, route]) => <TouchableOpacity key={label} onPress={() => route !== 'Home' && go(route)}
+            disabled={route === 'Home'} style={s.metric} accessibilityRole={route === 'Home' ? 'text' : 'button'}>
+            <Text style={[typography.labelSm, { color: '#164B2A' }]}>{label}</Text>
+            <Text style={[typography.titleLg, s.numbers, { color: '#00210B' }]}>{value}</Text>
+          </TouchableOpacity>)}
+        </View>
+      </View>
+      {!!stats.low && <TouchableOpacity onPress={() => go('Inventory')} style={[s.alert, { backgroundColor: c.tertiaryContainer }]}>
+        <MaterialIcons name="warning" size={23} color="#370E00" />
+        <Text style={[typography.labelLg, s.flex, { color: '#370E00' }]}>{stats.low} items low on stock</Text>
+        <Text style={[typography.labelMd, { color: '#370E00' }]}>View stock →</Text>
+      </TouchableOpacity>}
+      <View style={[s.section, { borderColor: c.divider }]}>
+        <Text accessibilityRole="header" style={[typography.titleLg, { color: c.onSurface }]}>Quick actions</Text>
+        <View style={s.grid}>
+          {actions.map(a => <TouchableOpacity key={a.title} onPress={() => go(a.route)} accessibilityRole="button"
+            style={[s.action, { width: width >= 600 ? '23%' : '31%', backgroundColor: c.subtle, borderColor: c.divider }]}>
+            <MaterialIcons name={a.icon} size={25} color={c.primary} />
+            <Text style={[typography.labelMd, s.actionText, { color: c.onSurface }]}>{a.title}</Text>
+          </TouchableOpacity>)}
+        </View>
+      </View>
+      <View style={s.section}>
+        <Text style={[typography.titleLg, { color: c.onSurface }]}>Sales & invoices</Text>
+        <TouchableOpacity onPress={() => go('RecordSale')} style={[s.saleRow, { borderColor: c.divider, backgroundColor: c.subtle }]}>
+          <MaterialIcons name="receipt-long" size={24} color={c.primary} />
+          <View style={s.flex}><Text style={[typography.titleMd, { color: c.onSurface }]}>Open POS</Text>
+            <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>Add items and record a sale</Text></View>
+          <MaterialIcons name="chevron-right" size={22} color={c.onSurfaceVariant} />
         </TouchableOpacity>
       </View>
-
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={[styles.scrollContent, { paddingHorizontal: horizontalInset, width: '100%', maxWidth: contentMaxWidth + horizontalInset * 2, alignSelf: 'center' }]}
-        showsVerticalScrollIndicator={false}
-        refreshControl={
-          <RefreshControl refreshing={refreshing} onRefresh={onRefresh} />
-        }
-      >
-        {/* Today's Summary Card */}
-        <View style={styles.summaryCard}>
-          <Text style={styles.cardTitle}>Today's Summary</Text>
-          <Text style={styles.cardDate}>{formatDate(new Date(), 'long')}</Text>
-
-          <View style={styles.salesRow}>
-            <Text style={styles.salesAmount}>{formatNaira(stats.todaySales)}</Text>
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>{stats.todayTransactions} transactions</Text>
-            </View>
-          </View>
-
-          <View style={styles.statsGrid}>
-            <View style={styles.statItem}>
-              <Icon name="trending-up" size={20} color={colors.primary} />
-              <Text style={styles.statLabel}>Sales</Text>
-              <Text style={styles.statValue}>{formatNaira(stats.todaySales)}</Text>
-            </View>
-            <View style={styles.statItem}>
-              <Icon name="warning" size={20} color={colors.warning} />
-              <Text style={styles.statLabel}>Low Stock</Text>
-              <Text style={styles.statValue}>{stats.lowStockItems} items</Text>
-            </View>
-            <View style={styles.statItem}>
-              <Icon name="receipt-long" size={20} color={colors.error} />
-              <Text style={styles.statLabel}>Pending</Text>
-              <Text style={styles.statValue}>{stats.pendingDebts} debts</Text>
-            </View>
-          </View>
-        </View>
-
-        {/* Quick Actions */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Quick Actions</Text>
-          <View style={styles.quickActionsGrid}>
-            {quickActions.map((action) => (
-              <TouchableOpacity
-                key={action.id}
-                style={styles.actionCard}
-                onPress={action.onPress}
-                activeOpacity={0.7}
-              >
-                <View style={[styles.actionIcon, { backgroundColor: action.color }]}>
-                  <Icon name={action.icon} size={24} color={colors.onPrimary} />
-                </View>
-                <Text style={styles.actionTitle}>{action.title}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
-        </View>
-
-        {/* Recent Activity */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>Recent Activity</Text>
-            <TouchableOpacity>
-              <Text style={styles.seeAllText}>See all</Text>
-            </TouchableOpacity>
-          </View>
-
-          <View style={styles.activityList}>
-            <ActivityItem
-              icon="shopping-cart"
-              title="Sale Recorded"
-              subtitle="₦45,000 • Rice (50kg bags)"
-              time="2 hours ago"
-            />
-            <ActivityItem
-              icon="inventory"
-              title="Stock Added"
-              subtitle="20 units • Frozen Chicken"
-              time="5 hours ago"
-            />
-            <ActivityItem
-              icon="payments"
-              title="Payment Received"
-              subtitle="₦30,000 • Customer: Chidi"
-              time="Yesterday"
-            />
-          </View>
-        </View>
-
-        <View style={styles.bottomSpacer} />
-      </ScrollView>
-    </SafeAreaView>
-  );
-};
-
-interface ActivityItemProps {
-  icon: MaterialIconName;
-  title: string;
-  subtitle: string;
-  time: string;
+    </ScrollView>
+    <MarketNavigation selected="Business" onSelect={selectTab} />
+  </SafeAreaView>;
 }
-
-const ActivityItem: React.FC<ActivityItemProps> = ({ icon, title, subtitle, time }) => (
-  <View style={styles.activityItem}>
-    <View style={styles.activityIconContainer}>
-      <Icon name={icon} size={20} color={colors.primary} />
-    </View>
-    <View style={styles.activityContent}>
-      <Text style={styles.activityTitle}>{title}</Text>
-      <Text style={styles.activitySubtitle}>{subtitle}</Text>
-    </View>
-    <Text style={styles.activityTime}>{time}</Text>
-  </View>
-);
-
-const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-    backgroundColor: Platform.select({
-      ios: colors.surfaceContainerLow,
-      android: colors.surfaceContainerLow,
-    }),
-  },
-  header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: spacing.pageMargin,
-    paddingVertical: spacing.gutterLg,
-    backgroundColor: colors.surface,
-  },
-  greeting: {
-    ...typography.labelMd,
-    color: colors.onSurfaceVariant,
-  },
-  businessName: {
-    ...typography.titleLg,
-    color: colors.onSurface,
-  },
-  profileButton: {
-    padding: spacing.gutterXs,
-  },
-  scrollView: {
-    flex: 1,
-  },
-  scrollContent: {
-    padding: spacing.pageMargin,
-    gap: spacing.gutterXl,
-  },
-  summaryCard: {
-    backgroundColor: colors.surface,
-    borderRadius: borderRadius.lg,
-    padding: spacing.gutterLg,
-    gap: spacing.gutterMd,
-    ...createShadow(1),
-  },
-  cardTitle: {
-    ...typography.labelLg,
-    color: colors.onSurface,
-  },
-  cardDate: {
-    ...typography.labelSm,
-    color: colors.onSurfaceVariant,
-  },
-  salesRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginVertical: spacing.gutterSm,
-  },
-  salesAmount: {
-    ...typography.displayLgMobile,
-    color: colors.primary,
-    fontVariant: ['tabular-nums'],
-  },
-  badge: {
-    backgroundColor: colors.primaryContainer,
-    paddingHorizontal: spacing.gutterMd,
-    paddingVertical: spacing.gutterXs,
-    borderRadius: borderRadius.full,
-  },
-  badgeText: {
-    ...typography.labelSm,
-    color: colors.onPrimaryContainer,
-  },
-  statsGrid: {
-    flexDirection: 'row',
-    gap: spacing.gutterMd,
-    marginTop: spacing.gutterSm,
-  },
-  statItem: {
-    flex: 1,
-    backgroundColor: colors.surfaceContainerLow,
-    borderRadius: borderRadius.md,
-    padding: spacing.gutterMd,
-    gap: spacing.gutterXs,
-  },
-  statLabel: {
-    ...typography.labelSm,
-    color: colors.onSurfaceVariant,
-  },
-  statValue: {
-    ...typography.labelMd,
-    color: colors.onSurface,
-  },
-  section: {
-    gap: spacing.gutterMd,
-  },
-  sectionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  sectionTitle: {
-    ...typography.titleMd,
-    color: colors.onSurface,
-  },
-  seeAllText: {
-    ...typography.labelMd,
-    color: colors.primary,
-  },
-  quickActionsGrid: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.gutterMd,
-  },
-  actionCard: {
-    width: '47%',
-    backgroundColor: colors.surface,
-    borderRadius: borderRadius.lg,
-    padding: spacing.gutterLg,
-    gap: spacing.gutterSm,
-    alignItems: 'center',
-    ...createShadow(1),
-  },
-  actionIcon: {
-    width: 56,
-    height: 56,
-    borderRadius: borderRadius.lg,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  actionTitle: {
-    ...typography.labelMd,
-    color: colors.onSurface,
-    textAlign: 'center',
-  },
-  activityList: {
-    backgroundColor: colors.surface,
-    borderRadius: borderRadius.lg,
-    overflow: 'hidden',
-    ...createShadow(1),
-  },
-  activityItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    padding: spacing.gutterLg,
-    gap: spacing.gutterMd,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.outlineVariant,
-  },
-  activityIconContainer: {
-    width: 40,
-    height: 40,
-    borderRadius: borderRadius.full,
-    backgroundColor: colors.primaryContainer,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  activityContent: {
-    flex: 1,
-    gap: spacing.gutterXs,
-  },
-  activityTitle: {
-    ...typography.labelMd,
-    color: colors.onSurface,
-  },
-  activitySubtitle: {
-    ...typography.labelSm,
-    color: colors.onSurfaceVariant,
-  },
-  activityTime: {
-    ...typography.labelSm,
-    color: colors.onSurfaceVariant,
-  },
-  bottomSpacer: {
-    height: spacing.gutterXl,
-  },
+const s = StyleSheet.create({
+  safe: { flex: 1 }, flex: { flex: 1, minWidth: 0 }, hero: { padding: 16, gap: 16 },
+  heroRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  sale: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 9, borderRadius: 8, backgroundColor: '#FFFFFF' },
+  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  metric: { width: '48%', backgroundColor: 'rgba(255,255,255,0.45)', borderRadius: 10, padding: 12, gap: 2 },
+  numbers: { fontVariant: ['tabular-nums'] }, alert: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 15 },
+  section: { padding: 16, gap: 12, borderBottomWidth: StyleSheet.hairlineWidth }, grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  action: { minHeight: 75, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center', padding: 7, gap: 5 },
+  actionText: { textAlign: 'center' }, saleRow: { borderWidth: 1, borderRadius: 10, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 10 },
 });

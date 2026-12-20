@@ -9,14 +9,12 @@ import CountryPicker, {
   type CountryCode,
 } from 'react-native-country-picker-modal';
 import { AnimatedInput } from '@components/common';
-import { authTokens } from '@theme/auth-tokens';
+import { useAuthTokens, type AuthTokens } from '@theme/auth-tokens';
 import { useResponsive } from '@utils/scaling';
 import type { LoginCredentials, LoginIdentifierType } from '@services/api';
 import { AuthLayout } from './AuthLayout';
-import { goBackSafe } from './authBack';
 import { GoogleLogo } from './AuthShared';
 
-const WHITE = '#FFFFFF';
 
 interface LoginScreenProps {
   navigation: NavigationProp<ParamListBase>;
@@ -26,12 +24,6 @@ interface LoginScreenProps {
   role?: 'business' | 'buyer';
 }
 
-const LOGIN_MODES: { id: LoginIdentifierType; label: string }[] = [
-  { id: 'phone', label: 'Phone' },
-  { id: 'email', label: 'Email' },
-  { id: 'business_name', label: 'Business' },
-];
-
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   navigation,
   onLogin,
@@ -39,9 +31,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onAppleLogin,
   role = 'business',
 }) => {
+  const authTokens = useAuthTokens();
+  const styles = makeStyles(authTokens);
   const { scaleFont } = useResponsive();
   const isBuyer = role === 'buyer';
-  const modes = isBuyer ? LOGIN_MODES.filter((m) => m.id !== 'business_name') : LOGIN_MODES;
   const [mode, setMode] = useState<LoginIdentifierType>('phone');
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -79,7 +72,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const identifierPlaceholder =
     mode === 'phone'
       ? countryCode === 'NG'
-        ? '080 1234 5678'
+        ? 'e.g. +234 803 412 8890'
         : 'Phone number'
       : mode === 'email'
         ? 'name@business.ng'
@@ -174,7 +167,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         }
         hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
       >
-        <Text style={styles.footerLink}>Sign up</Text>
+        <Text style={styles.footerLink}>Get started free</Text>
       </TouchableOpacity>
     </>
   );
@@ -182,53 +175,31 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   return (
     <>
       <AuthLayout
-        showBack
-        onBack={() => goBackSafe(navigation, 'RoleSelection')}
+        headerAction={{ label: 'Create account', onPress: () => navigation.dispatch(StackActions.replace(isBuyer ? 'BuyerSignup' : 'Signup')) }}
+        introBadge="Lagos & Global"
         title="Welcome back"
         subtitle={
           isBuyer
             ? 'Sign in to continue shopping with TradeFair.'
-            : 'Sign in to continue to your business account.'
+            : 'Sign in to check your orders, chats, and store sales.'
         }
         footer={footer}
       >
         <View style={styles.form} testID="login-form">
-          <View style={styles.modeRow} accessibilityRole="tablist">
-            {modes.map((option) => {
-              const selected = mode === option.id;
-              return (
-                <TouchableOpacity
-                  key={option.id}
-                  style={[styles.modePill, selected && styles.modePillSelected]}
-                  onPress={() => handleModeChange(option.id)}
-                  activeOpacity={0.75}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected }}
-                >
-                  <Text
-                    style={[styles.modeText, selected && styles.modeTextSelected]}
-                    numberOfLines={1}
-                  >
-                    {option.label}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
           {/* AnimatedInput renders the error under the field by itself.
               Do NOT add another <Text> for it here or it shows twice. */}
           <AnimatedInput
-            label={modeLabel}
+            label={mode === 'business_name' ? 'Business name' : 'Phone or email'}
             value={identifier}
             error={identifierError}
             placeholder={identifierPlaceholder}
             onChangeText={(text: string) => {
               setIdentifier(text);
+              if (mode !== 'business_name') setMode(text.includes('@') ? 'email' : 'phone');
               setIdentifierError(undefined);
             }}
             keyboardType={
-              mode === 'phone' ? 'phone-pad' : mode === 'email' ? 'email-address' : 'default'
+              'default'
             }
             autoCapitalize="none"
             autoCorrect={false}
@@ -236,30 +207,24 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               mode === 'phone' ? 'tel' : mode === 'email' ? 'username' : 'off'
             }
             isPhoneField={mode === 'phone'}
-            countrySelector={
-              mode === 'phone' ? (
-                <TouchableOpacity
-                  style={styles.countryAdornment}
-                  onPress={() => setCountryPickerVisible(true)}
-                  activeOpacity={0.7}
-                  accessibilityRole="button"
-                  accessibilityLabel="Select country code"
-                >
-                  <Text style={styles.countryFlag}>{getEmojiFlag(countryCode)}</Text>
-                  <Text style={styles.countryDial}>+{dialCode}</Text>
-                  <Ionicons name="chevron-down" size={14} color={authTokens.colors.icon} />
-                </TouchableOpacity>
-              ) : (
+            leftAdornment={
                 <View style={styles.fieldIcon}>
                   <Ionicons
-                    name={mode === 'email' ? 'mail-outline' : 'storefront-outline'}
+                    name={mode === 'business_name' ? 'storefront-outline' : 'mail-outline'}
                     size={19}
                     color={authTokens.colors.icon}
                   />
                 </View>
-              )
             }
           />
+          <View style={styles.methodLinks}>
+            {mode === 'phone' && <TouchableOpacity onPress={() => setCountryPickerVisible(true)} accessibilityRole="button">
+              <Text style={styles.methodLink}>{getEmojiFlag(countryCode)} +{dialCode}</Text>
+            </TouchableOpacity>}
+            {!isBuyer && <TouchableOpacity accessibilityRole="button" onPress={() => handleModeChange(mode === 'business_name' ? 'phone' : 'business_name')}>
+              <Text style={styles.methodLink}>{mode === 'business_name' ? 'Use phone or email' : 'Use business name'}</Text>
+            </TouchableOpacity>}
+          </View>
 
           {mode === 'phone' && countryCode !== 'NG' && (
             <View style={styles.regionNote}>
@@ -287,6 +252,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <View style={styles.passwordBlock}>
           <AnimatedInput
             label="Password"
+            labelAction={<TouchableOpacity onPress={() => navigation.navigate('ForgotPassword')} accessibilityRole="button" hitSlop={8}>
+              <Text style={styles.forgotText}>Forgot password?</Text>
+            </TouchableOpacity>}
             value={password}
             error={passwordError}
             placeholder="Enter your password"
@@ -323,13 +291,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             }
           />
 
-          <TouchableOpacity
-            style={styles.forgotPassword}
-            onPress={() => navigation.navigate('ForgotPassword')}
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          >
-            <Text style={styles.forgotText}>Forgot password?</Text>
-          </TouchableOpacity>
           </View>
 
           <TouchableOpacity
@@ -340,7 +301,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             testID="signin-button"
           >
             <Text style={styles.primaryButtonText}>
-              {loading ? 'Signing in…' : 'Sign In'}
+              {loading ? 'Signing in…' : 'Sign In to TradeFair'}
             </Text>
             {!loading && (
               <Ionicons name="arrow-forward" size={scaleFont(16)} color={authTokens.colors.buttonPrimaryText} />
@@ -371,7 +332,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               disabled={oauthLoading !== null}
               activeOpacity={0.8}
             >
-              <Ionicons name="logo-apple" size={scaleFont(17)} color="#111814" />
+              <Ionicons name="logo-apple" size={scaleFont(17)} color={authTokens.colors.textPrimary} />
               <Text style={styles.socialText}>
                 {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
               </Text>
@@ -397,7 +358,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         onClose={() => setCountryPickerVisible(false)}
         theme={{
           primaryColor: authTokens.colors.green,
-          backgroundColor: WHITE,
+          backgroundColor: authTokens.colors.surface,
           onBackgroundTextColor: authTokens.colors.textPrimary,
           fontSize: 17,
         }}
@@ -406,8 +367,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
   form: { gap: 20 },
+  methodLinks: { flexDirection: 'row', justifyContent: 'space-between', marginTop: -14 },
+  methodLink: { color: authTokens.colors.textLink, fontSize: 12, fontWeight: '600' },
   modeRow: {
     flexDirection: 'row',
     gap: 6,
@@ -425,7 +388,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 4,
   },
-  modePillSelected: { backgroundColor: authTokens.colors.green },
+  modePillSelected: { backgroundColor: authTokens.colors.buttonPrimary },
   modeText: { color: authTokens.colors.textPrimary, fontSize: 16, fontWeight: '600' },
   modeTextSelected: { color: authTokens.colors.buttonPrimaryText, fontWeight: '700' },
   fieldIcon: { width: 44, alignItems: 'center', justifyContent: 'center' },
@@ -464,11 +427,11 @@ const styles = StyleSheet.create({
   },
   passwordBlock: { gap: 12 },
   forgotPassword: { alignSelf: 'flex-end', paddingVertical: 2 },
-  forgotText: { color: authTokens.colors.textPrimary, fontSize: 14, fontWeight: '700' },
+  forgotText: { color: authTokens.colors.textLink, fontSize: 13, fontWeight: '600', marginBottom: 6 },
   primaryButton: {
     minHeight: 54,
     borderRadius: 12,
-    backgroundColor: authTokens.colors.green,
+    backgroundColor: authTokens.colors.buttonPrimary,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
@@ -490,7 +453,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: authTokens.colors.dividerLine,
     borderRadius: 12,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: authTokens.colors.buttonSecondaryBg,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

@@ -19,11 +19,13 @@ import {
 
 const AnimatedText = Animated.createAnimatedComponent(Text);
 import { Ionicons } from '@expo/vector-icons';
-import { authTokens } from '@theme/auth-tokens';
+import { useAuthTokens, type AuthTokens } from '@theme/auth-tokens';
 import { useResponsive, getMaxFontSizeMultiplier } from '@utils/scaling';
+import { fontFamily } from '@theme';
 
 export interface AnimatedInputProps extends Omit<TextInputProps, 'autoComplete'> {
   label: string;
+  labelAction?: ReactNode;
   value: string;
   onChangeText: (text: string) => void;
   error?: string;
@@ -42,6 +44,7 @@ export interface AnimatedInputProps extends Omit<TextInputProps, 'autoComplete'>
 
 export const AnimatedInput: React.FC<AnimatedInputProps> = ({
   label,
+  labelAction,
   value,
   onChangeText,
   error,
@@ -59,6 +62,8 @@ export const AnimatedInput: React.FC<AnimatedInputProps> = ({
   style: inputStyle,
   ...props
 }) => {
+  const authTokens = useAuthTokens();
+  const styles = makeStyles(authTokens);
   const { scale, scaleFont } = useResponsive();
   const [isFocused, setIsFocused] = useState(false);
 
@@ -153,7 +158,7 @@ export const AnimatedInput: React.FC<AnimatedInputProps> = ({
     borderColor,
     borderWidth,
     borderRadius: authTokens.radius.field,
-    backgroundColor: authTokens.colors.surface,
+    backgroundColor: authTokens.colors.field,
     transform: [{ scale: borderScale }],
   };
 
@@ -169,12 +174,13 @@ export const AnimatedInput: React.FC<AnimatedInputProps> = ({
 
   return (
     <View style={styles.container}>
-      <Text
-        style={[styles.label, hasAdornment && styles.adornedLabel]}
-        maxFontSizeMultiplier={getMaxFontSizeMultiplier('body')}
-      >
-        {label}
-      </Text>
+      <View style={styles.labelRow}>
+        <Text
+          style={[styles.label, hasAdornment && styles.adornedLabel]}
+          maxFontSizeMultiplier={getMaxFontSizeMultiplier('body')}
+        >{label}</Text>
+        {labelAction}
+      </View>
 
       <Animated.View style={[styles.fieldWrapper, baseBorderStyle]} testID="field-wrapper">
         {countrySelector && (
@@ -235,9 +241,11 @@ export const AnimatedInput: React.FC<AnimatedInputProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
   container: { width: '100%' },
+  labelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   label: {
+    fontFamily: fontFamily.label,
     color: authTokens.colors.textPrimary,
     fontSize: authTokens.typography.label.fontSize,
     lineHeight: authTokens.typography.label.lineHeight,
@@ -252,7 +260,7 @@ const styles = StyleSheet.create({
     minHeight: authTokens.touchTarget,
     borderWidth: StyleSheet.hairlineWidth,
     borderRadius: authTokens.radius.field,
-    backgroundColor: authTokens.colors.surface,
+    backgroundColor: authTokens.colors.field,
     flexDirection: 'row',
     alignItems: 'center',
     overflow: 'hidden',
@@ -293,8 +301,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 10,
     color: authTokens.colors.textPrimary,
-    fontSize: 17,
-    lineHeight: 24,
+    fontFamily: fontFamily.body,
+    fontSize: 15,
+    lineHeight: 22,
     backgroundColor: 'transparent',
   },
   errorContainer: {

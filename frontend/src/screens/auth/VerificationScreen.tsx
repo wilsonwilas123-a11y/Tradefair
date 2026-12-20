@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
-import { authTokens } from '@theme/auth-tokens';
+import { useAuthTokens, type AuthTokens } from '@theme/auth-tokens';
 import { useResponsive } from '@utils/scaling';
 import { AuthLayout } from './AuthLayout';
 import { goBackSafe } from './authBack';
@@ -27,6 +27,8 @@ export const VerificationScreen: React.FC<VerificationScreenProps> = ({
   contactValue,
   isSignup = false,
 }) => {
+  const authTokens = useAuthTokens();
+  const styles = makeStyles(authTokens);
   const { scaleFont } = useResponsive();
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | undefined>(undefined);
@@ -177,7 +179,7 @@ export const VerificationScreen: React.FC<VerificationScreenProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
   contactHighlight: {
     color: authTokens.colors.textPrimary,
     fontWeight: '600',
@@ -187,7 +189,7 @@ const styles = StyleSheet.create({
     alignSelf: 'stretch',
     minHeight: 56,
     borderRadius: 12,
-    backgroundColor: authTokens.colors.green,
+    backgroundColor: authTokens.colors.buttonPrimary,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',

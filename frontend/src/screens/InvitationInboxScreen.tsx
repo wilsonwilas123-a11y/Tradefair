@@ -29,7 +29,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import type { ParamListBase } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Ionicons } from '@expo/vector-icons';
-import { colors } from '@theme';
+import { useTradeFairColors } from '@theme';
 import { apiService } from '../services/api';
 import type { InviteeInvitation } from '../services/api';
 
@@ -63,6 +63,7 @@ export default function InvitationInboxScreen({
   onAccepted,
   onDismiss,
 }: InvitationInboxScreenProps) {
+  const colors = useTradeFairColors();
   const styles = useStyles();
   const [items, setItems] = useState<InviteeInvitation[]>([]);
   const [loading, setLoading] = useState(true);
@@ -242,8 +243,9 @@ export default function InvitationInboxScreen({
   );
 }
 
-const useStyles = () =>
-  React.useMemo(
+const useStyles = () => {
+  const colors = useTradeFairColors();
+  return React.useMemo(
     () =>
       StyleSheet.create({
         safe: { flex: 1, backgroundColor: colors.surfaceContainerLow },
@@ -262,7 +264,7 @@ const useStyles = () =>
           borderRadius: 10,
           backgroundColor: '#FEF3C7',
         },
-        noticeText: { color: '#92400E', fontSize: 13, lineHeight: 19 },
+        noticeText: { color: colors.tertiary, fontSize: 13, lineHeight: 19 },
         center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
         list: { padding: 20, gap: 14 },
         card: {
@@ -337,5 +339,6 @@ const useStyles = () =>
         },
         browseText: { fontSize: 14, color: colors.primary, fontWeight: '600' },
       }),
-    []
+    [colors]
   );
+};

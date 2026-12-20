@@ -18,7 +18,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  FlatList,
+  ScrollView,
   Share,
   StyleSheet,
   Text,
@@ -28,7 +28,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { colors } from '@theme';
+import { useTradeFairColors } from '@theme';
 import { apiService } from '../services/api';
 import type { BusinessRole, CreatedInvitation, Invitation } from '../services/api';
 
@@ -38,6 +38,7 @@ interface TeamInviteScreenProps {
 }
 
 export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScreenProps) {
+  const colors = useTradeFairColors();
   const styles = useStyles();
   const [roles, setRoles] = useState<BusinessRole[]>([]);
   const [invitations, setInvitations] = useState<Invitation[]>([]);
@@ -138,11 +139,13 @@ export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScree
         <TouchableOpacity onPress={onBack} accessibilityLabel="Back">
           <Ionicons name="arrow-back" size={24} color={colors.onSurface} />
         </TouchableOpacity>
-        <Text style={styles.title}>Invite to team</Text>
+        <Text style={styles.title}>Team Access</Text>
         <View style={{ width: 24 }} />
       </View>
 
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 24 }}>
       <View style={styles.form}>
+        <Text style={styles.listTitle}>Invite a team member</Text>
         <Text style={styles.label}>Email address or phone number</Text>
         <TextInput
           style={styles.input}
@@ -238,34 +241,27 @@ export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScree
         </View>
       ) : null}
 
-      <FlatList
-        data={invitations}
-        keyExtractor={(item) => item.id}
-        style={styles.list}
-        ListHeaderComponent={<Text style={styles.listTitle}>Open invitations</Text>}
-        renderItem={({ item }) => (
-          <View style={styles.row}>
+      <View style={styles.list}>
+        <Text style={styles.listTitle}>Open invitations ({invitations.length})</Text>
+        {invitations.length === 0 ? <Text style={styles.hint}>Nobody is waiting on an invitation.</Text> :
+          invitations.map(item => <View key={item.id} style={styles.row}>
             <View style={{ flex: 1 }}>
               <Text style={styles.rowContact}>{item.contact || 'Code invitation'}</Text>
-              <Text style={styles.rowMeta}>
-                {item.role_name ?? 'no role'} · {item.channel} ·{' '}
-                {new Date(item.expires_at).toLocaleDateString()}
-                {item.is_expired ? ' · expired' : ''}
-              </Text>
+              <Text style={styles.rowMeta}>{item.role_name ?? 'No role'} · {item.channel} · {new Date(item.expires_at).toLocaleDateString()}{item.is_expired ? ' · expired' : ''}</Text>
             </View>
             <TouchableOpacity onPress={() => revoke(item)} accessibilityLabel="Revoke invitation">
               <Ionicons name="close-circle-outline" size={22} color={colors.onSurfaceVariant} />
             </TouchableOpacity>
-          </View>
-        )}
-        ListEmptyComponent={<Text style={styles.hint}>Nobody is waiting on an invitation.</Text>}
-      />
+          </View>)}
+      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }
 
-const useStyles = () =>
-  React.useMemo(
+const useStyles = () => {
+  const colors = useTradeFairColors();
+  return React.useMemo(
     () =>
       StyleSheet.create({
         safe: { flex: 1, backgroundColor: colors.surface },
@@ -276,6 +272,7 @@ const useStyles = () =>
           justifyContent: 'space-between',
           paddingHorizontal: 20,
           paddingVertical: 14,
+          borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.divider,
         },
         title: { fontSize: 19, fontWeight: '700', color: colors.onSurface },
         form: { padding: 20, gap: 8 },
@@ -288,7 +285,7 @@ const useStyles = () =>
           paddingVertical: 11,
           fontSize: 15,
           color: colors.onSurface,
-          backgroundColor: colors.surfaceContainerLow,
+          backgroundColor: colors.field,
         },
         message: { minHeight: 70, textAlignVertical: 'top' },
         roleRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
@@ -298,23 +295,23 @@ const useStyles = () =>
           borderRadius: 999,
           borderWidth: 1,
           borderColor: colors.outlineVariant,
-          backgroundColor: colors.surfaceContainerLow,
+          backgroundColor: colors.field,
         },
         roleChipOn: { backgroundColor: colors.primary, borderColor: colors.primary },
         roleText: { fontSize: 13, color: colors.onSurface },
         roleTextOn: { color: colors.onPrimary, fontWeight: '600' },
         hint: { fontSize: 12, color: colors.onSurfaceVariant },
-        errorBox: { padding: 12, borderRadius: 10, backgroundColor: '#FEE2E2', marginTop: 10 },
-        errorText: { color: '#991B1B', fontSize: 13 },
+        errorBox: { padding: 12, borderRadius: 10, backgroundColor: colors.errorContainer, marginTop: 10 },
+        errorText: { color: colors.onErrorContainer, fontSize: 13 },
         send: {
           marginTop: 14,
-          backgroundColor: colors.primary,
+          backgroundColor: colors.primaryContainer,
           borderRadius: 12,
           paddingVertical: 14,
           alignItems: 'center',
         },
         sendBusy: { opacity: 0.75 },
-        sendText: { color: colors.onPrimary, fontSize: 15, fontWeight: '700' },
+        sendText: { color: colors.onPrimaryContainer, fontSize: 15, fontWeight: '700' },
         footnote: { fontSize: 12, color: colors.onSurfaceVariant, marginTop: 10, lineHeight: 18 },
         shareCard: {
           marginHorizontal: 20,
@@ -325,7 +322,7 @@ const useStyles = () =>
         },
         shareTitle: { fontSize: 15, fontWeight: '700', color: colors.onPrimaryContainer },
         shareSent: { fontSize: 13, color: colors.onPrimaryContainer },
-        shareManual: { fontSize: 13, color: '#92400E', lineHeight: 19 },
+        shareManual: { fontSize: 13, color: colors.tertiary, lineHeight: 19 },
         token: {
           fontSize: 14,
           fontFamily: 'monospace',
@@ -346,7 +343,7 @@ const useStyles = () =>
         shareBtnText: { color: colors.onPrimary, fontSize: 14, fontWeight: '600' },
         tokenWarning: { fontSize: 12, color: colors.onSurfaceVariant },
         dismiss: { fontSize: 14, color: colors.primary, fontWeight: '600', textAlign: 'right' },
-        list: { paddingHorizontal: 20 },
+        list: { paddingHorizontal: 20, marginTop: 20 },
         listTitle: {
           fontSize: 15,
           fontWeight: '700',
@@ -364,5 +361,6 @@ const useStyles = () =>
         rowContact: { fontSize: 15, color: colors.onSurface, fontWeight: '600' },
         rowMeta: { fontSize: 12, color: colors.onSurfaceVariant, marginTop: 2 },
       }),
-    []
+    [colors]
   );
+};

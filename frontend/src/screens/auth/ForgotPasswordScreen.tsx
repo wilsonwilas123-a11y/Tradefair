@@ -8,12 +8,11 @@ import CountryPicker, {
   type CountryCode,
 } from 'react-native-country-picker-modal';
 import { AnimatedInput } from '@components/common';
-import { authTokens } from '@theme/auth-tokens';
+import { useAuthTokens, type AuthTokens } from '@theme/auth-tokens';
 import { useResponsive } from '@utils/scaling';
 import { AuthLayout } from './AuthLayout';
 import { goBackSafe } from './authBack';
 
-const WHITE = '#FFFFFF';
 
 interface ForgotPasswordScreenProps {
   navigation: NavigationProp<ParamListBase>;
@@ -24,6 +23,8 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
   navigation,
   onForgotPassword,
 }) => {
+  const authTokens = useAuthTokens();
+  const styles = makeStyles(authTokens);
   const { scaleFont } = useResponsive();
   const [mode, setMode] = useState<'phone' | 'email'>('phone');
   const [identifier, setIdentifier] = useState('');
@@ -242,7 +243,7 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
         onClose={() => setCountryPickerVisible(false)}
         theme={{
           primaryColor: authTokens.colors.green,
-          backgroundColor: WHITE,
+          backgroundColor: authTokens.colors.surface,
           onBackgroundTextColor: authTokens.colors.textPrimary,
           fontSize: 17,
         }}
@@ -251,7 +252,7 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
   form: { gap: 20 },
   modeRow: {
     flexDirection: 'row',
@@ -270,7 +271,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 4,
   },
-  modePillSelected: { backgroundColor: authTokens.colors.green },
+  modePillSelected: { backgroundColor: authTokens.colors.buttonPrimary },
   modeText: { color: authTokens.colors.textPrimary, fontSize: 16, fontWeight: '600' },
   modeTextSelected: { color: authTokens.colors.buttonPrimaryText, fontWeight: '700' },
   fieldIcon: { width: 44, alignItems: 'center', justifyContent: 'center' },
@@ -304,7 +305,7 @@ const styles = StyleSheet.create({
   primaryButton: {
     minHeight: 54,
     borderRadius: 12,
-    backgroundColor: authTokens.colors.green,
+    backgroundColor: authTokens.colors.buttonPrimary,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',

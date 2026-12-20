@@ -1,342 +1,227 @@
 /**
- * TradeFair Record Sale Screen
- *
- * Quick sale recording with product search, quantity, price, and payment method
+ * Record a sale against the real catalogue. Products that do not exist yet are created
+ * (untracked, so selling them does not need stock) so a trader can start selling at once.
  */
-
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
-  SafeAreaView,
   Alert,
-  Platform,
-  useWindowDimensions,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
 } from 'react-native';
-import { KeyboardAwareScrollView } from 'react-native-keyboard-aware-scroll-view';
-import { Button, Input, Chip } from '@components/common';
-import { colors, typography, spacing, borderRadius } from '@theme';
-import { formatNaira, parseNaira } from '@utils/format';
-import { isIOS } from '@utils/platform';
-import { createShadow } from '@utils/shadow';
-import { MaterialIcons as Icon } from '@expo/vector-icons';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp } from '@react-navigation/native';
+import { typography, useTradeFairColors } from '@theme';
+import { formatNaira, parseNaira } from '@utils/format';
+import { apiService } from '../services/api';
+import type { Product } from '../services/api';
 
-interface RecordSaleScreenProps {
+interface Props {
   navigation: NavigationProp<any>;
+  businessId: string;
 }
 
-interface SaleItem {
-  productName: string;
+interface Line {
+  productId: string;
+  name: string;
   quantity: number;
-  unitPrice: number;
-  total: number;
+  unitPriceMinor: number;
 }
 
-const paymentMethods = ['Cash', 'Bank Transfer', 'POS', 'Credit'];
+const METHODS: { label: string; method: 'cash' | 'transfer' | 'card' | null }[] = [
+  { label: 'Cash', method: 'cash' },
+  { label: 'Bank Transfer', method: 'transfer' },
+  { label: 'POS', method: 'card' },
+  { label: 'Credit', method: null }, // sold now, paid later: no payment row
+];
 
-export const RecordSaleScreen: React.FC<RecordSaleScreenProps> = ({ navigation }) => {
-  const { width: windowWidth } = useWindowDimensions();
-  const horizontalInset = windowWidth < 360 ? 16 : windowWidth >= 700 ? 32 : spacing.pageMargin;
-  const contentMaxWidth = windowWidth >= 700 ? 640 : 560;
-  const stackInputs = windowWidth < 380;
-  const [productName, setProductName] = useState('');
+const newReference = () =>
+  `app-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+export const RecordSaleScreen: React.FC<Props> = ({ navigation, businessId }) => {
+  const colors = useTradeFairColors();
+  const styles = makeStyles(colors);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [name, setName] = useState('');
   const [quantity, setQuantity] = useState('1');
-  const [unitPrice, setUnitPrice] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState('Cash');
-  const [items, setItems] = useState<SaleItem[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [price, setPrice] = useState('');
+  const [lines, setLines] = useState<Line[]>([]);
+  const [method, setMethod] = useState(METHODS[0]);
+  const [busy, setBusy] = useState(false);
+  const reference = useRef(newReference());
 
-  const calculateTotal = () => {
-    return items.reduce((sum, item) => sum + item.total, 0);
+  useEffect(() => {
+    apiService.listProducts(businessId).then((res) => {
+      if (res.success && res.data) setProducts(res.data);
+    });
+  }, [businessId]);
+
+  const typed = name.trim().toLowerCase();
+  const match = products.find((p) => p.name.toLowerCase() === typed);
+  const suggestions = typed
+    ? products.filter((p) => p.name.toLowerCase().includes(typed) && p !== match).slice(0, 4)
+    : [];
+  const total = lines.reduce((sum, l) => sum + l.quantity * l.unitPriceMinor, 0);
+
+  const pick = (p: Product) => {
+    setName(p.name);
+    if (p.sale_price_minor != null) setPrice(String(p.sale_price_minor / 100));
   };
 
-  const handleAddItem = () => {
-    if (!productName || !quantity || !unitPrice) {
-      Alert.alert('Error', 'Please fill in product name, quantity, and price');
+  const addLine = async () => {
+    const qty = Number(quantity);
+    const minor = Math.round(parseNaira(price) * 100);
+    if (!name.trim() || !(qty > 0) || !(minor > 0)) {
+      Alert.alert('Check the item', 'Enter a product, a quantity and a price above zero.');
       return;
     }
-
-    const qty = parseInt(quantity, 10);
-    const price = parseNaira(unitPrice);
-
-    if (qty <= 0 || price <= 0) {
-      Alert.alert('Error', 'Quantity and price must be greater than zero');
-      return;
+    setBusy(true);
+    let product = match;
+    if (!product) {
+      const created = await apiService.createProduct(businessId, {
+        name: name.trim(),
+        sale_price_minor: minor,
+        track_stock: false,
+      });
+      if (!created.success || !created.data) {
+        setBusy(false);
+        Alert.alert('Could not add product', created.error ?? 'Try again.');
+        return;
+      }
+      product = created.data;
+      setProducts((prev) => [...prev, created.data as Product]);
     }
-
-    const newItem: SaleItem = {
-      productName: productName.trim(),
-      quantity: qty,
-      unitPrice: price,
-      total: qty * price,
-    };
-
-    setItems([...items, newItem]);
-    setProductName('');
+    setLines((prev) => [
+      ...prev,
+      { productId: product.id, name: product.name, quantity: qty, unitPriceMinor: minor },
+    ]);
+    setName('');
     setQuantity('1');
-    setUnitPrice('');
+    setPrice('');
+    setBusy(false);
   };
 
-  const handleRemoveItem = (index: number) => {
-    setItems(items.filter((_, i) => i !== index));
-  };
-
-  const handleCompleteSale = async () => {
-    if (items.length === 0) {
-      Alert.alert('Error', 'Please add at least one item to the sale');
+  const complete = async () => {
+    if (lines.length === 0) {
+      Alert.alert('Nothing to record', 'Add at least one item.');
       return;
     }
-
-    setLoading(true);
-    try {
-      // TODO: Send to backend API
-      await new Promise<void>((resolve) => setTimeout(resolve, 1000));
-
-      Alert.alert('Success', `Sale recorded: ${formatNaira(calculateTotal())}`, [
-        {
-          text: 'OK',
-          onPress: () => {
-            setItems([]);
-            setPaymentMethod('Cash');
-            navigation.goBack();
-          },
-        },
+    setBusy(true);
+    const res = await apiService.createSale(businessId, {
+      lines: lines.map((l) => ({
+        product_id: l.productId,
+        quantity: l.quantity,
+        unit_price_minor: l.unitPriceMinor,
+      })),
+      payments: method.method ? [{ amount_minor: total, method: method.method }] : [],
+      client_reference: reference.current,
+    });
+    setBusy(false);
+    // 409 with the same reference means an earlier attempt already saved this sale.
+    if (res.success || (res.status === 409 && /already|duplicate/i.test(res.error ?? ''))) {
+      reference.current = newReference();
+      Alert.alert('Sale recorded', formatNaira(total / 100), [
+        { text: 'OK', onPress: () => navigation.goBack() },
       ]);
-    } catch (error: any) {
-      Alert.alert('Error', error.message || 'Failed to record sale');
-    } finally {
-      setLoading(false);
+    } else {
+      Alert.alert('Sale not saved', res.error ?? 'Try again.');
     }
   };
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      {/* Header */}
-      <View style={[styles.header, { paddingHorizontal: horizontalInset }]}>
-        <TouchableOpacity onPress={() => navigation.goBack()} style={styles.backButton}>
-          <Icon name="arrow-back" size={24} color={colors.onSurface} />
+    <SafeAreaView style={styles.safe}>
+      <View style={styles.header}>
+        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back">
+          <MaterialIcons name="arrow-back" size={24} color={colors.onSurface} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Record Sale</Text>
+        <Text style={styles.title}>Sales & Invoices</Text>
         <View style={{ width: 24 }} />
       </View>
-
-      <KeyboardAwareScrollView
-        style={styles.scrollView}
-        contentContainerStyle={[styles.scrollContent, { paddingHorizontal: horizontalInset, width: '100%', maxWidth: contentMaxWidth + horizontalInset * 2, alignSelf: 'center' }]}
-        keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
-      >
-        {/* Add Item Form */}
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>Add Item</Text>
-
-          <Input
-            label="Product Name"
-            value={productName}
-            onChangeText={setProductName}
-            placeholder="e.g. Rice (50kg bag)"
-            containerStyle={styles.input}
-          />
-
-          <View style={[styles.row, stackInputs && styles.rowStacked]}>
-            <Input
-              label="Quantity"
-              value={quantity}
-              onChangeText={setQuantity}
-              placeholder="1"
-              keyboardType="number-pad"
-              containerStyle={styles.halfInput}
-            />
-            <Input
-              label="Unit Price (₦)"
-              value={unitPrice}
-              onChangeText={setUnitPrice}
-              placeholder="0"
-              keyboardType="numeric"
-              containerStyle={styles.halfInput}
-            />
-          </View>
-
-          <Button
-            title="Add to Sale"
-            onPress={handleAddItem}
-            variant="secondary"
-            fullWidth
-          />
+      <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+        <View style={[styles.hero, { backgroundColor: colors.primaryContainer }]}>
+          <Text style={[typography.labelMd, { color: colors.onPrimaryContainer }]}>Current POS sale</Text>
+          <Text style={[typography.headlineMd, { color: colors.onPrimaryContainer }]}>{formatNaira(total / 100)}</Text>
+          <Text style={[typography.bodySm, { color: colors.onPrimaryContainer }]}>{lines.length} line items · NGN</Text>
         </View>
-
-        {/* Items List */}
-        {items.length > 0 && (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Sale Items ({items.length})</Text>
-            {items.map((item, index) => (
-              <View key={index} style={styles.itemRow}>
-                <View style={styles.itemContent}>
-                  <Text style={styles.itemName}>{item.productName}</Text>
-                  <Text style={styles.itemDetails}>
-                    {item.quantity} × {formatNaira(item.unitPrice)} = {formatNaira(item.total)}
-                  </Text>
-                </View>
-                <TouchableOpacity
-                  onPress={() => handleRemoveItem(index)}
-                  style={styles.removeButton}
-                >
-                  <Icon name="close" size={20} color={colors.error} />
-                </TouchableOpacity>
-              </View>
-            ))}
-          </View>
-        )}
-
-        {/* Payment Method */}
-        {items.length > 0 && (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Payment Method</Text>
-            <View style={styles.chipsContainer}>
-              {paymentMethods.map((method) => (
-                <Chip
-                  key={method}
-                  label={method}
-                  selected={paymentMethod === method}
-                  onPress={() => setPaymentMethod(method)}
-                />
-              ))}
-            </View>
-          </View>
-        )}
-
-        <View style={styles.bottomSpacer} />
-      </KeyboardAwareScrollView>
-
-      {/* Footer with Total */}
-      {items.length > 0 && (
-        <View style={[styles.footer, { paddingHorizontal: horizontalInset }]}>
-          <View style={styles.totalRow}>
-            <Text style={styles.totalLabel}>Total</Text>
-            <Text style={styles.totalAmount}>{formatNaira(calculateTotal())}</Text>
-          </View>
-          <Button
-            title="Complete Sale & Receipt"
-            onPress={handleCompleteSale}
-            loading={loading}
-            fullWidth
-          />
+        <Text style={[typography.titleLg, { color: colors.onSurface }]}>Quick checkout method</Text>
+        <View style={styles.row}>
+          {METHODS.map((m, i) => <TouchableOpacity key={m.label}
+            accessibilityRole="radio" accessibilityState={{ checked: m === method }}
+            style={[styles.method, { borderColor: m === method ? colors.primary : colors.divider,
+              backgroundColor: m === method ? colors.primaryContainer : colors.subtle }]} onPress={() => setMethod(m)}>
+            <MaterialIcons name={(['payments', 'account-balance', 'credit-card', 'schedule'] as const)[i]} size={22}
+              color={m === method ? colors.onPrimaryContainer : colors.primary} />
+            <Text style={[typography.labelMd, { color: m === method ? colors.onPrimaryContainer : colors.onSurface }]}>{m.label}</Text>
+          </TouchableOpacity>)}
         </View>
-      )}
+        <Text style={[typography.titleLg, { color: colors.onSurface }]}>Add sale items</Text>
+        <TextInput style={[styles.input, { backgroundColor: colors.field, borderColor: colors.divider, color: colors.onSurface }]}
+          value={name} onChangeText={setName} placeholder="Search or enter product" placeholderTextColor={colors.outline} />
+        {suggestions.map(p => <TouchableOpacity key={p.id} onPress={() => pick(p)}>
+          <Text style={styles.suggestion}>{p.name}</Text>
+        </TouchableOpacity>)}
+        <View style={styles.row}>
+          <TextInput style={[styles.input, styles.flex, { backgroundColor: colors.field, borderColor: colors.divider, color: colors.onSurface }]}
+            value={quantity} onChangeText={setQuantity} keyboardType="decimal-pad" placeholder="Quantity" placeholderTextColor={colors.outline} />
+          <TextInput style={[styles.input, styles.flex, { backgroundColor: colors.field, borderColor: colors.divider, color: colors.onSurface }]}
+            value={price} onChangeText={setPrice} keyboardType="decimal-pad" placeholder="Unit price (₦)" placeholderTextColor={colors.outline} />
+        </View>
+        <TouchableOpacity style={styles.secondary} onPress={addLine} disabled={busy}>
+          <Text style={styles.secondaryText}>Add item</Text>
+        </TouchableOpacity>
+        <Text style={[typography.titleLg, { color: colors.onSurface }]}>Sale ledger</Text>
+        {lines.length === 0 && <Text style={[typography.bodyMd, { color: colors.onSurfaceVariant }]}>Items added to this sale will appear here.</Text>}
+        {lines.map((l, i) => <View key={`${l.productId}-${i}`} style={[styles.lineCard, { borderColor: colors.divider, backgroundColor: colors.subtle }]}>
+          <View style={styles.flex}><Text style={[typography.titleMd, { color: colors.onSurface }]}>{l.name}</Text>
+            <Text style={[typography.bodySm, { color: colors.onSurfaceVariant }]}>{l.quantity} × {formatNaira(l.unitPriceMinor / 100)}</Text></View>
+          <Text style={[typography.labelLg, { color: colors.onSurface }]}>{formatNaira(l.quantity * l.unitPriceMinor / 100)}</Text>
+          <TouchableOpacity onPress={() => setLines(lines.filter((_, j) => j !== i))} accessibilityLabel="Remove item">
+            <MaterialIcons name="close" size={20} color={colors.error} /></TouchableOpacity>
+        </View>)}
+        <TouchableOpacity style={[styles.primary, { backgroundColor: colors.primaryContainer }, busy && styles.dim]} onPress={complete} disabled={busy}>
+          <Text style={[typography.labelLg, { color: colors.onPrimaryContainer }]}>{busy ? 'Saving…' : 'Complete sale'}</Text>
+        </TouchableOpacity>
+      </ScrollView>
     </SafeAreaView>
   );
 };
 
-const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
+const makeStyles = (colors: ReturnType<typeof useTradeFairColors>) => StyleSheet.create({
+  safe: { flex: 1, backgroundColor: colors.background },
+  hero: { padding: 16, borderRadius: 10, gap: 4 },
+  method: { flexGrow: 1, minWidth: '43%', padding: 12, borderWidth: 1, borderRadius: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  lineCard: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 10, padding: 12 },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.outlineVariant },
+  title: { ...typography.titleLg, color: colors.onSurface },
+  link: { color: colors.primary, fontWeight: '600' },
+  body: { padding: 16, gap: 12 },
+  input: {
+    borderWidth: 1,
+    borderColor: colors.outlineVariant,
+    borderRadius: 12,
+    padding: 12,
+    fontSize: 16,
+    color: colors.onSurface,
     backgroundColor: colors.surfaceContainerLow,
   },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: spacing.pageMargin,
-    paddingVertical: spacing.gutterLg,
-    backgroundColor: colors.surface,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.outlineVariant,
-  },
-  backButton: {
-    padding: spacing.gutterXs,
-  },
-  headerTitle: {
-    ...typography.titleLg,
-    color: colors.onSurface,
-  },
-  scrollView: {
-    flex: 1,
-  },
-  scrollContent: {
-    padding: spacing.pageMargin,
-    gap: spacing.gutterLg,
-  },
-  card: {
-    backgroundColor: colors.surface,
-    borderRadius: borderRadius.lg,
-    padding: spacing.gutterLg,
-    gap: spacing.gutterMd,
-    ...createShadow(1),
-  },
-  cardTitle: {
-    ...typography.titleMd,
-    color: colors.onSurface,
-  },
-  input: {
-    marginBottom: 0,
-  },
-  row: {
-    flexDirection: 'row',
-    gap: spacing.gutterMd,
-  },
-  rowStacked: {
-    flexDirection: 'column',
-  },
-  halfInput: {
-    flex: 1,
-  },
-  chipsContainer: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing.gutterSm,
-  },
-  itemRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: spacing.gutterSm,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.outlineVariant,
-  },
-  itemContent: {
-    flex: 1,
-    gap: spacing.gutterXs,
-  },
-  itemName: {
-    ...typography.labelLg,
-    color: colors.onSurface,
-  },
-  itemDetails: {
-    ...typography.labelSm,
-    color: colors.onSurfaceVariant,
-    fontVariant: ['tabular-nums'],
-  },
-  removeButton: {
-    padding: spacing.gutterXs,
-  },
-  footer: {
-    backgroundColor: colors.surface,
-    borderTopWidth: 1,
-    borderTopColor: colors.outlineVariant,
-    paddingHorizontal: spacing.pageMargin,
-    paddingVertical: spacing.gutterLg,
-    gap: spacing.gutterMd,
-    ...createShadow(2),
-  },
-  totalRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  totalLabel: {
-    ...typography.titleMd,
-    color: colors.onSurface,
-  },
-  totalAmount: {
-    ...typography.headlineMd,
-    color: colors.primary,
-    fontVariant: ['tabular-nums'],
-  },
-  bottomSpacer: {
-    height: 120,
-  },
+  row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
+  flex: { flex: 1 },
+  suggestion: { color: colors.primary, paddingVertical: 4 },
+  secondary: { borderWidth: 1, borderColor: colors.primary, borderRadius: 12, padding: 12, alignItems: 'center' },
+  secondaryText: { color: colors.primary, fontWeight: '700' },
+  line: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6 },
+  pill: { borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 8 },
+  pillOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+  pillText: { color: colors.onSurface },
+  pillOnText: { color: colors.onPrimary, fontWeight: '700' },
+  total: { fontSize: 20, fontWeight: '700', color: colors.onSurface },
+  primary: { backgroundColor: colors.primary, borderRadius: 12, padding: 14, alignItems: 'center' },
+  primaryText: { color: colors.onPrimary, fontWeight: '700', fontSize: 15 },
+  dim: { opacity: 0.6 },
 });
+
+export default RecordSaleScreen;

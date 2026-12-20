@@ -24,12 +24,11 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { fontFamily } from '@theme';
-import { authTokens } from '@theme/auth-tokens';
+import { darkColors, fontFamily, useTradeFairColors, type lightColors } from '@theme';
+import { useAuthTokens, type AuthTokens } from '@theme/auth-tokens';
 import { useResponsive } from '@utils/scaling';
 import { TradeFairMark } from './AuthShared';
 
-const WHITE = '#FFFFFF';
 const HEADER_HEIGHT = 68;
 const BACK_SIZE = 44;
 
@@ -40,6 +39,9 @@ export interface AuthLayoutProps {
   title?: string;
   subtitle?: ReactNode;
   footer?: ReactNode;
+  headerAction?: { label: string; onPress: () => void };
+  introBadge?: string;
+  signupSteps?: boolean;
 }
 
 export const AuthLayout: React.FC<AuthLayoutProps> = ({
@@ -49,7 +51,13 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
   title,
   subtitle,
   footer,
+  headerAction,
+  introBadge,
+  signupSteps = false,
 }) => {
+  const c = useTradeFairColors();
+  const authTokens = useAuthTokens();
+  const styles = makeStyles(authTokens, c);
   const { scaleFont } = useResponsive();
   const [keyboardVisible, setKeyboardVisible] = useState(false);
 
@@ -100,11 +108,10 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
 
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="dark-content" />
+      <StatusBar barStyle={c === darkColors ? "light-content" : "dark-content"} />
 
-      {/* Header: [round back] [TradeFair pill] [balance slot] */}
       <Animated.View style={[styles.header, animatedHeaderStyle]} testID="auth-header">
-        <View style={styles.headerSide}>
+        <View style={styles.brandWrap}>
           {showBack && (
             <TouchableOpacity
               style={styles.backButton}
@@ -118,19 +125,24 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
               <Ionicons name="arrow-back" size={scaleFont(20)} color={authTokens.colors.textPrimary} />
             </TouchableOpacity>
           )}
-        </View>
-
-        <View style={styles.brandWrap}>
-          <View style={styles.brandPill}>
-            <TradeFairMark size={20} />
+          {signupSteps ? <Text style={styles.stepLabel}>Step 2 of 3</Text> : <View style={styles.brandRow}>
+            <TradeFairMark size={40} />
             <Text style={styles.brandText} maxFontSizeMultiplier={1.15}>
               TradeFair
             </Text>
-          </View>
+          </View>}
         </View>
-
-        <View style={styles.headerSide} />
+        {headerAction ? (
+          <TouchableOpacity onPress={headerAction.onPress} accessibilityRole="button" style={styles.headerAction}>
+            <Text style={styles.headerActionText}>{headerAction.label}</Text>
+          </TouchableOpacity>
+        ) : (
+          <View style={styles.region}><Text style={styles.regionText}>Lagos &amp; Global</Text></View>
+        )}
       </Animated.View>
+      {signupSteps && <View style={styles.progressRow} accessibilityLabel="Step 2 of 3">
+        {[0, 1, 2].map((i) => <View key={i} style={[styles.progressSegment, { backgroundColor: i < 2 ? c.primaryContainer : c.divider }]} />)}
+      </View>}
 
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
@@ -148,11 +160,12 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
           <Animated.View style={[styles.contentWrapper, animatedContentStyle]}>
             {(title || subtitle) && (
               <View style={styles.intro}>
+                {introBadge && <View style={styles.introBadge}><Text style={styles.regionText}>{introBadge}</Text></View>}
                 {title ? (
                   <Text
                     style={[
                       styles.title,
-                      { fontSize: scaleFont(28), lineHeight: scaleFont(34) },
+                      { fontSize: scaleFont(30), lineHeight: scaleFont(34) },
                     ]}
                     accessibilityRole="header"
                     maxFontSizeMultiplier={1.15}
@@ -184,17 +197,23 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const makeStyles = (authTokens: AuthTokens, c: typeof lightColors) => StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: WHITE,
+    backgroundColor: authTokens.colors.surface,
   },
   header: {
+    width: '100%',
+    maxWidth: 448,
+    alignSelf: 'center',
     height: HEADER_HEIGHT,
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: authTokens.spacing.screenPadding,
-    backgroundColor: WHITE,
+    backgroundColor: authTokens.colors.surface,
+    justifyContent: 'space-between',
+    borderBottomWidth: 0,
+    gap: 8,
   },
   headerSide: {
     width: BACK_SIZE,
@@ -205,17 +224,28 @@ const styles = StyleSheet.create({
   backButton: {
     width: BACK_SIZE,
     height: BACK_SIZE,
-    borderRadius: BACK_SIZE / 2,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: authTokens.colors.dividerLine,
-    backgroundColor: WHITE,
+    backgroundColor: authTokens.colors.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },
   brandWrap: {
     flex: 1,
+    flexDirection: 'row',
     alignItems: 'center',
+    gap: 8,
   },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 1 },
+  headerAction: { paddingVertical: 7, paddingHorizontal: 14, borderRadius: 999, backgroundColor: c.field, borderWidth: 1, borderColor: c.divider },
+  headerActionText: { color: c.primary, fontFamily: fontFamily.label, fontSize: 13 },
+  introBadge: { alignSelf: 'flex-start', backgroundColor: c.secondaryContainer, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 8, marginBottom: 2 },
+  stepLabel: { color: c.primary, fontFamily: fontFamily.mono, fontSize: 12 },
+  progressRow: { flexDirection: 'row', gap: 8, paddingHorizontal: authTokens.spacing.screenPadding, paddingVertical: 12, backgroundColor: c.surface },
+  progressSegment: { flex: 1, height: 6, borderRadius: 3 },
+  region: { backgroundColor: c.secondaryContainer, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 },
+  regionText: { color: c.onSecondaryContainer, fontFamily: fontFamily.label, fontSize: 12 },
   brandPill: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -230,16 +260,19 @@ const styles = StyleSheet.create({
   brandText: {
     fontFamily: fontFamily.headline,
     color: authTokens.colors.textPrimary,
-    fontSize: 14,
+    fontSize: 18,
     fontWeight: '600',
   },
   keyboardAvoiding: {
     flex: 1,
-    backgroundColor: WHITE,
+    backgroundColor: authTokens.colors.surface,
   },
   scrollView: {
     flex: 1,
-    backgroundColor: WHITE,
+    width: '100%',
+    maxWidth: 448,
+    alignSelf: 'center',
+    backgroundColor: authTokens.colors.surface,
   },
   scrollContent: {
     flexGrow: 1,
@@ -248,7 +281,8 @@ const styles = StyleSheet.create({
     paddingBottom: 32,
   },
   contentWrapper: {
-    flex: 1,
+    flexGrow: 1,
+    justifyContent: 'center',
   },
   intro: {
     gap: 6,
@@ -265,7 +299,10 @@ const styles = StyleSheet.create({
     color: authTokens.colors.textSecondary,
   },
   footerWrapper: {
-    backgroundColor: WHITE,
+    width: '100%',
+    maxWidth: 448,
+    alignSelf: 'center',
+    backgroundColor: authTokens.colors.surface,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: authTokens.colors.footerBorder,
     paddingHorizontal: authTokens.spacing.screenPadding,

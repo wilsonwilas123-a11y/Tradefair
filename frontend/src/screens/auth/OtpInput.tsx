@@ -13,9 +13,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { authTokens } from '@theme/auth-tokens';
+import { useAuthTokens, type AuthTokens } from '@theme/auth-tokens';
 
-const WHITE = '#FFFFFF';
 
 interface OtpInputProps {
   value: string;
@@ -36,6 +35,8 @@ export const OtpInput: React.FC<OtpInputProps> = ({
   editable = true,
   autoFocus = true,
 }) => {
+  const authTokens = useAuthTokens();
+  const styles = makeStyles(authTokens);
   const inputRef = useRef<React.ElementRef<typeof TextInput>>(null);
   const [focused, setFocused] = useState(false);
   const shake = useRef(new Animated.Value(0)).current;
@@ -125,7 +126,7 @@ export const OtpInput: React.FC<OtpInputProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
   wrapper: { width: '100%' },
   boxesWrap: { width: '100%' },
   row: {
@@ -140,7 +141,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: authTokens.colors.dividerLine,
-    backgroundColor: WHITE,
+    backgroundColor: authTokens.colors.surface,
     alignItems: 'center',
     justifyContent: 'center',
   },

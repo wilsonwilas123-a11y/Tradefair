@@ -12,6 +12,17 @@ import type {
 } from '../types/design-system.types';
 
 export const businessCategories: BusinessCategory[] = [
+  { id: 'pharmacy-chemist', label: 'Pharmacy / Chemist / Patent Medicine', icon: 'local-pharmacy' },
+  { id: 'food-drinks-restaurant', label: 'Food & Drinks / Restaurant / Bukka', icon: 'restaurant' },
+  { id: 'bakery-confectionery', label: 'Bakery & Confectionery', icon: 'bakery-dining' },
+  { id: 'gas-fuel-lpg', label: 'Gas & Fuel / Cooking Gas (LPG) Refill', icon: 'local-gas-station' },
+  { id: 'phones-accessories', label: 'Phones & Accessories', icon: 'phone-android' },
+  { id: 'auto-parts-mechanics', label: 'Auto Spare Parts & Mechanics', icon: 'car-repair' },
+  { id: 'solar-electricals', label: 'Solar & Inverter / Electricals', icon: 'solar-power' },
+  { id: 'agro-farm-produce', label: 'Agro-Allied / Farm Produce', icon: 'agriculture' },
+  { id: 'household-plastics', label: 'Household & Plastics', icon: 'kitchen' },
+  { id: 'stationery-printing-cybercafe', label: 'Stationery, Printing & Cybercafe', icon: 'print' },
+  { id: 'general-merchandise-other', label: 'General Merchandise / Other', icon: 'storefront' },
   { id: 'frozen-food', label: 'Frozen Food', icon: 'ac-unit' },
   { id: 'provisions-grocery', label: 'Provisions/Grocery', icon: 'shopping-basket' },
   { id: 'fashion', label: 'Fashion', icon: 'checkroom' },

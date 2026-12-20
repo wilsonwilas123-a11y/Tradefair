@@ -7,10 +7,10 @@
 export const spacing = {
   gutterXs: 4,
   gutterSm: 8,
-  gutterMd: 12,
-  gutterLg: 16,
-  gutterXl: 24,
-  section: 24,
+  gutterMd: 16,
+  gutterLg: 24,
+  gutterXl: 32,
+  section: 40,
   pageMargin: 16,
 } as const;
 

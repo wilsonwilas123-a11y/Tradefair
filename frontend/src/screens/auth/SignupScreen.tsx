@@ -1,5 +1,5 @@
-import React, { useCallback, useState } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, Animated, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { StackActions } from '@react-navigation/native';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
@@ -9,14 +9,84 @@ import CountryPicker, {
   type CountryCode,
 } from 'react-native-country-picker-modal';
 import { AnimatedInput } from '@components/common';
-import { authTokens } from '@theme/auth-tokens';
+import { useAuthTokens, type AuthTokens } from '@theme/auth-tokens';
 import { useResponsive } from '@utils/scaling';
 import type { SignupData } from '@services/api';
 import { AuthLayout } from './AuthLayout';
 import { goBackSafe } from './authBack';
 import { GoogleLogo } from './AuthShared';
 
-const WHITE = '#FFFFFF';
+const COMMON_PASSWORDS = new Set([
+  'password', 'password1', 'password123', 'passw0rd', '12345678', '123456789',
+  '1234567890', 'qwerty123', 'qwertyuiop', 'abc12345', 'abcd1234', 'letmein1',
+  'welcome1', 'welcome123', 'administrator1', 'iloveyou1', 'sunshine1',
+  'princess1', 'football1', 'nigeria123', 'naija123', 'lagos123', 'abuja123',
+  'admin123', 'admin1234', 'root123', 'test1234', 'trade123', 'tradefair1',
+  'tradefair123', 'money123', 'cash123', 'bank123', 'banking123', '11111111',
+  '22222222', '33333333', '12341234', '10203040', 'qw123456', 'qazwsx123',
+  'asdasd123', 'zxcvbnm123',
+]);
+
+interface PasswordRequirementRowProps {
+  label: string;
+  passed: boolean;
+  showStatus: boolean;
+  scaleFont: (size: number) => number;
+}
+
+const PasswordRequirementRow: React.FC<PasswordRequirementRowProps> = ({
+  label,
+  passed,
+  showStatus,
+  scaleFont,
+}) => {
+  const authTokens = useAuthTokens();
+  const styles = makeStyles(authTokens);
+  const markScale = useRef(new Animated.Value(1)).current;
+  const hasRendered = useRef(false);
+
+  useEffect(() => {
+    if (hasRendered.current) {
+      markScale.setValue(0.75);
+      Animated.spring(markScale, {
+        toValue: 1,
+        speed: 24,
+        bounciness: 7,
+        useNativeDriver: true,
+      }).start();
+    }
+    hasRendered.current = true;
+  }, [markScale, passed]);
+
+  const iconName = !showStatus
+    ? 'ellipse-outline'
+    : passed
+      ? 'checkmark-circle'
+      : 'close-circle';
+  const iconColor = !showStatus
+    ? authTokens.colors.textSecondary
+    : passed
+      ? authTokens.colors.green
+      : authTokens.colors.textError;
+
+  return (
+    <View style={styles.passwordCheckRow}>
+      <Animated.View style={{ transform: [{ scale: markScale }] }}>
+        <Ionicons name={iconName} size={scaleFont(17)} color={iconColor} />
+      </Animated.View>
+      <Text
+        style={[
+          styles.passwordCheckText,
+          !showStatus && styles.passwordCheckTextNeutral,
+          showStatus && passed && styles.passwordCheckTextPassed,
+          showStatus && !passed && styles.passwordCheckTextFailed,
+        ]}
+      >
+        {label}
+      </Text>
+    </View>
+  );
+};
 
 interface SignupScreenProps {
   navigation: NavigationProp<ParamListBase>;
@@ -33,12 +103,15 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   onAppleSignup,
   role = 'business',
 }) => {
+  const authTokens = useAuthTokens();
+  const styles = makeStyles(authTokens);
   const { scaleFont } = useResponsive();
   const isBuyer = role === 'buyer';
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [passwordFocused, setPasswordFocused] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [countryCode, setCountryCode] = useState<CountryCode>('NG');
@@ -51,6 +124,18 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   const [emailError, setEmailError] = useState<string | undefined>(undefined);
   const [passwordError, setPasswordError] = useState<string | undefined>(undefined);
   const [termsError, setTermsError] = useState<string | undefined>(undefined);
+  const passwordLength = Array.from(password).length;
+  const passwordChecks = [
+    { label: 'At least 8 characters', passed: passwordLength >= 8 },
+    { label: 'At least one letter', passed: /[A-Za-z]/.test(password) },
+    { label: 'At least one number', passed: /\d/.test(password) },
+    { label: 'No spaces', passed: password.length > 0 && !password.includes(' ') },
+    {
+      label: 'Not a commonly used password',
+      passed: password.length > 0 && !COMMON_PASSWORDS.has(password.toLowerCase()),
+    },
+    { label: 'No more than 128 characters', passed: passwordLength > 0 && passwordLength <= 128 },
+  ];
 
   // NOTE: the old useEffect that reset dialCode to '234' on every country change
   // was removed. It overwrote the code the user had just picked.
@@ -88,8 +173,23 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
       setEmailError(undefined);
     }
 
-    if (password.length < 6 || !/^[A-Za-z0-9]+$/.test(password)) {
-      setPasswordError('Password must be 6 or more letters and numbers, with no symbols.');
+    if (passwordLength < 8) {
+      setPasswordError('Password must be at least 8 characters long.');
+      ok = false;
+    } else if (passwordLength > 128) {
+      setPasswordError('Password must be no more than 128 characters long.');
+      ok = false;
+    } else if (!/[A-Za-z]/.test(password)) {
+      setPasswordError('Password must contain at least one letter.');
+      ok = false;
+    } else if (!/\d/.test(password)) {
+      setPasswordError('Password must contain at least one number.');
+      ok = false;
+    } else if (password.includes(' ')) {
+      setPasswordError('Password must not contain spaces.');
+      ok = false;
+    } else if (COMMON_PASSWORDS.has(password.toLowerCase())) {
+      setPasswordError('This password is too common. Choose something less guessable.');
       ok = false;
     } else {
       setPasswordError(undefined);
@@ -103,7 +203,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
     }
 
     return ok;
-  }, [fullName, phone, email, password, acceptedTerms, isBuyer]);
+  }, [fullName, phone, email, password, passwordLength, acceptedTerms, isBuyer]);
 
   const handleSignup = async () => {
     if (loading) {
@@ -178,6 +278,8 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   return (
     <>
       <AuthLayout
+        signupSteps
+        headerAction={{ label: 'Sign in', onPress: () => navigation.dispatch(StackActions.replace(isBuyer ? 'BuyerLogin' : 'Login')) }}
         showBack
         onBack={() => goBackSafe(navigation, 'RoleSelection')}
         title={isBuyer ? 'Create your buyer account' : 'Create your account'}
@@ -259,11 +361,13 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
             value={password}
             error={passwordError}
             placeholder="Create a password"
-            hint="Use at least 6 letters and numbers."
+            maxLength={128}
             onChangeText={(text: string) => {
               setPassword(text);
               setPasswordError(undefined);
             }}
+            onFocus={() => setPasswordFocused(true)}
+            onBlur={() => setPasswordFocused(false)}
             secureTextEntry={!showPassword}
             autoCapitalize="none"
             autoComplete="new-password"
@@ -288,6 +392,24 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
               </TouchableOpacity>
             }
           />
+
+          {(passwordFocused || password.length > 0) && (
+            <Animated.View
+              style={styles.passwordChecklist}
+              accessibilityLabel="Password requirements"
+            >
+              <Text style={styles.passwordChecklistTitle}>Password requirements</Text>
+              {passwordChecks.map((check) => (
+                <PasswordRequirementRow
+                  key={check.label}
+                  label={check.label}
+                  passed={check.passed}
+                  showStatus={password.length > 0}
+                  scaleFont={scaleFont}
+                />
+              ))}
+            </Animated.View>
+          )}
 
           <View>
             <TouchableOpacity
@@ -367,7 +489,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
               disabled={oauthLoading !== null}
               activeOpacity={0.8}
             >
-              <Ionicons name="logo-apple" size={scaleFont(17)} color="#111814" />
+              <Ionicons name="logo-apple" size={scaleFont(17)} color={authTokens.colors.textPrimary} />
               <Text style={styles.socialText}>
                 {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
               </Text>
@@ -393,7 +515,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
         onClose={() => setCountryPickerVisible(false)}
         theme={{
           primaryColor: authTokens.colors.green,
-          backgroundColor: WHITE,
+          backgroundColor: authTokens.colors.surface,
           onBackgroundTextColor: authTokens.colors.textPrimary,
           fontSize: 17,
         }}
@@ -402,8 +524,32 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
   form: { gap: 20 },
+  passwordChecklist: {
+    gap: 8,
+    marginTop: -12,
+    padding: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: authTokens.colors.border,
+    backgroundColor: authTokens.colors.background,
+  },
+  passwordChecklistTitle: {
+    color: authTokens.colors.textPrimary,
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '700',
+    marginBottom: 2,
+  },
+  passwordCheckRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  passwordCheckText: {
+    fontSize: 13,
+    lineHeight: 18,
+  },
+  passwordCheckTextNeutral: { color: authTokens.colors.textSecondary },
+  passwordCheckTextPassed: { color: authTokens.colors.green },
+  passwordCheckTextFailed: { color: authTokens.colors.textError },
   fieldIcon: { width: 44, alignItems: 'center', justifyContent: 'center' },
   countryAdornment: {
     flexDirection: 'row',
@@ -440,11 +586,11 @@ const styles = StyleSheet.create({
     marginTop: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#FFFFFF',
+    backgroundColor: authTokens.colors.buttonSecondaryBg,
   },
   checkboxChecked: {
-    backgroundColor: authTokens.colors.green,
-    borderColor: authTokens.colors.green,
+    backgroundColor: authTokens.colors.buttonPrimary,
+    borderColor: authTokens.colors.buttonPrimary,
   },
   checkboxError: {
     borderColor: authTokens.colors.textError,
@@ -466,7 +612,7 @@ const styles = StyleSheet.create({
   primaryButton: {
     minHeight: 54,
     borderRadius: 12,
-    backgroundColor: authTokens.colors.green,
+    backgroundColor: authTokens.colors.buttonPrimary,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
@@ -488,7 +634,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: authTokens.colors.dividerLine,
     borderRadius: 12,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: authTokens.colors.buttonSecondaryBg,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',

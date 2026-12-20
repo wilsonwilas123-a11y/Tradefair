@@ -720,6 +720,54 @@ async def _claim(db: AsyncSession, invitation_id: str, **values: Any) -> None:
 
 
 async def accept_code(db: AsyncSession, user: User, code: str, ip: str | None) -> dict[str, Any]:
+    normalized = normalize_code(code)
+    if len(normalized) == CODE_LENGTH:
+        accepted = (
+            await db.execute(
+                select(Invitation, Business)
+                .join(Business, Business.id == Invitation.business_id)
+                .where(
+                    Invitation.token_hash == hash_token(normalized),
+                    Invitation.channel == "code",
+                    Invitation.status == InvitationStatus.ACCEPTED.value,
+                    Invitation.accepted_user_id == user.id,
+                )
+            )
+        ).first()
+        if accepted is not None:
+            invitation, business = accepted
+            if not business.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="That business is no longer active.",
+                )
+            membership = await db.scalar(
+                select(BusinessMembership).where(
+                    BusinessMembership.business_id == business.id,
+                    BusinessMembership.user_id == user.id,
+                )
+            )
+            if membership is None or not membership.is_active:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Your access to this business has been removed. Ask the owner for a new invitation.",
+                )
+            current_role = (
+                await db.scalar(select(Role).where(Role.id == membership.role_id))
+                if membership.role_id
+                else None
+            )
+            return {
+                "business_id": business.id,
+                "business_name": business.name,
+                "membership_id": membership.id,
+                "role_name": current_role.name if current_role else None,
+                "permissions": sorted((current_role.permissions if current_role else []) or []),
+                "branch_id": membership.branch_id,
+                "already_member": True,
+                "note": "You already joined this business.",
+            }
+
     invitation, role, business, _inviter, _branch = await _redeemable(db, user, code, ip)
     membership = await db.scalar(
         select(BusinessMembership).where(
@@ -745,7 +793,7 @@ async def accept_code(db: AsyncSession, user: User, code: str, ip: str | None) -
         membership = BusinessMembership(business_id=business.id, user_id=user.id, is_owner=False)
         db.add(membership)
     membership.role_id = role.id
-    membership.branch_id = invitation.branch_id
+    membership.branch_id = invitation.branch_id or membership.branch_id
     membership.is_active = True
     business.has_employees = True
     if user.phone:
