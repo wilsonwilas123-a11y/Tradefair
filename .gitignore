@@ -42,3 +42,14 @@ design/
 design/
 
 stitch_tradefair_platform_ui_ux_system/
+
+# Runtime artefacts
+# User uploads land here once UPLOAD_DIR is served from the working tree, and a
+# local JWT keyset is generated on first boot when JWT_KEYSET_DIR is unset.
+# Neither is source: committing uploads puts real customer files in history, and
+# committing a keyset puts a live private key there.
+uploads/
+backend/uploads/
+keys/
+backend/keys/
+*.pem.bak
