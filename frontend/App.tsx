@@ -41,7 +41,11 @@ const Stack = createNativeStackNavigator();
 
 function TradeFairStatusBar() {
   const colors = useTradeFairColors();
-  return <StatusBar barStyle={colors === darkColors ? 'light-content' : 'dark-content'} backgroundColor={colors.surface} />;
+  // React Native 0.88's generated `StatusBarProps` is `StatusBarPropsIOS &
+  // StatusBarBaseProps` -- the Android-only tint props (`backgroundColor`,
+  // `translucent`) are no longer in the type, so passing one is a type error,
+  // not just a no-op. `barStyle` is what still applies.
+  return <StatusBar barStyle={colors === darkColors ? 'light-content' : 'dark-content'} />;
 }
 
 function App(): React.JSX.Element {

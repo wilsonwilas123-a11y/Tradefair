@@ -96,7 +96,7 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
           {!!r.amount && <Text style={[typography.labelLg, { color: c.onSurface }]}>{r.amount}</Text>}
         </View>)}
     </ScrollView>
-    <Modal visible={adding} animationType="slide" onRequestClose={() => !busy && setAdding(false)}>
+    <Modal visible={adding} animationType="slide" onRequestClose={() => { if (!busy) setAdding(false); }}>
       <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
         <View style={[s.header, { borderColor: c.divider }]}>
           <TouchableOpacity onPress={() => !busy && setAdding(false)}><MaterialIcons name="close" size={24} color={c.onSurface} /></TouchableOpacity>
