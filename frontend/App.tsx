@@ -24,8 +24,9 @@ import { SignupScreen } from './src/screens/auth';
 import { ForgotPasswordScreen } from './src/screens/auth';
 import { AppLaunchIntroScreen } from './src/screens/AppLaunchIntroScreen';
 import { HomeWorkspaceScreen } from './src/screens/HomeWorkspaceScreen';
-import { RecordSaleScreen } from './src/screens/RecordSaleScreen';
+import { MarketplaceScreen } from './src/screens/MarketplaceScreen';
 import { BuyerProfileSetupScreen } from './src/screens/BuyerProfileSetupScreen';
+import { RecordSaleScreen } from './src/screens/RecordSaleScreen';
 import { BusinessListScreen } from './src/screens/BusinessListScreen';
 import { ChatInboxScreen, ChatThreadScreen } from './src/screens/ChatScreens';
 import { MarketHomeScreen } from './src/screens/market/MarketHomeScreen';
@@ -228,10 +229,8 @@ function App(): React.JSX.Element {
       [
         { text: 'Keep setting up', style: 'cancel' },
         {
-          // buyerIntent is what rootStage reads: skipping setup means "I am here to
-          // buy", which opens the marketplace instead of returning to the same form.
           text: 'Skip for now',
-          onPress: () => setBuyerIntent(true),
+          onPress: () => setBuyerMode(true),
         },
       ]
     );
@@ -248,6 +247,11 @@ function App(): React.JSX.Element {
       setCurrentBusiness({ id: business.id, name: business.name });
       setBuyerMode(false);
     } else setShowBuyerBusinessSetup(true);
+  };
+
+  const openBuyerMarketplace = () => {
+    setCurrentBusiness(null);
+    setBuyerMode(true);
   };
 
   const handleJoinedBusiness = (business: { id: string; name: string }) => {
@@ -352,7 +356,8 @@ function App(): React.JSX.Element {
   // A buyer who was told the marketplace is their destination gets the real market
   // screens, not the legacy preview; the preview and the profile step stay registered
   // for accounts that entered buyer mode before that choice was persisted.
-  const stage = showBuyerSetup ? 'buyerSetup' : baseStage;
+  const stage = isAuthenticated && buyerMode && !currentBusiness && !joinIntent && !showBuyerBusinessSetup
+    ? (showBuyerSetup ? 'buyerSetup' : baseStage === 'shopping' ? 'shopping' : 'buyer') : baseStage;
 
   // baseStage, not stage: the buyer-mode override must not let someone reach the
   // marketplace or the buyer profile with an unverified number. The code-joining
@@ -399,6 +404,9 @@ function App(): React.JSX.Element {
         >
           {stage === 'signedOut' ? (
             <>
+              <Stack.Screen name="Marketplace">
+                {(props) => <MarketplaceScreen {...props} onBuyerSelected={() => setBuyerMode(true)} />}
+              </Stack.Screen>
               <Stack.Screen name="RoleSelection">
                 {(props) => (
                   <RoleSelectionScreen
@@ -467,6 +475,10 @@ function App(): React.JSX.Element {
                 onNameChange={name => setBuyerUser(prev => prev ? { ...prev, full_name: name } : prev)}
                 onBusiness={() => { setShowBuyerSetup(false); openMerchantWorkspace(); }} />}
             </Stack.Screen>
+          ) : stage === 'buyer' ? (
+            <Stack.Screen name="BuyerMarket">
+              {(props) => <MarketplaceScreen {...props} buyer user={buyerUser} onLogout={handleLogout} onBusiness={openMerchantWorkspace} onEditProfile={() => setShowBuyerSetup(true)} />}
+            </Stack.Screen>
           ) : stage === 'joining' ? (
             <Stack.Screen name="InvitationCode">
               {() => (
@@ -496,6 +508,9 @@ function App(): React.JSX.Element {
                     businessId={currentBusiness.id}
                   />
                 )}
+              </Stack.Screen>
+              <Stack.Screen name="WorkspaceMarket">
+                {(props) => <MarketplaceScreen {...props} workspace onLogout={handleLogout} onBuyerMode={openBuyerMarketplace} />}
               </Stack.Screen>
               <Stack.Screen name="RecordSale">
                 {(props) => <RecordSaleScreen {...props} businessId={currentBusiness.id} />}

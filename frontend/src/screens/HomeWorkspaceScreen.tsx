@@ -6,6 +6,7 @@ import type { NavigationProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { apiService } from '../services/api';
+import { MarketNavigation, type MarketTab } from './MarketNavigation';
 
 interface Props { navigation: NavigationProp<any>; businessName: string; businessId: string }
 type IconName = React.ComponentProps<typeof MaterialIcons>['name'];
@@ -44,6 +45,9 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
   useEffect(() => { load(); }, [load]);
   const refresh = async () => { setRefreshing(true); try { await load(); } finally { setRefreshing(false); } };
   const go = (route: string) => navigation.navigate(route);
+  const selectTab = (tab: MarketTab) => {
+    if (tab !== 'Business') navigation.navigate('WorkspaceMarket', { tab });
+  };
   const metrics = [
     ['Revenue today', stats.revenue === null ? '—' : formatNaira(stats.revenue), 'Home'],
     ['Sales today', stats.sales === null ? '—' : String(stats.sales), 'RecordSale'],
@@ -97,6 +101,7 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
         </TouchableOpacity>
       </View>
     </ScrollView>
+    <MarketNavigation selected="Business" onSelect={selectTab} />
   </SafeAreaView>;
 }
 const s = StyleSheet.create({
