@@ -40,6 +40,9 @@ class Payment(UUIDPrimaryKeyMixin, Base):
     currency: Mapped[str] = mapped_column(String(3), default="NGN", nullable=False)
     status: Mapped[str] = mapped_column(String(12), default="initialized", nullable=False)  # initialized | success
     channel: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    # Which provider took this payment. It decides `settlement`: Paystack splits at source, an OPay
+    # cashier charge lands in TradeFair's account and still has to be paid out to the seller.
+    provider: Mapped[str] = mapped_column(String(12), default="paystack", nullable=False)
     # pending: confirmed, not yet in the seller's books | recorded | failed: needs a person to look
     ledger_status: Mapped[str] = mapped_column(String(10), default="pending", nullable=False)
     sale_payment_id: Mapped[str | None] = mapped_column(String(36), nullable=True)

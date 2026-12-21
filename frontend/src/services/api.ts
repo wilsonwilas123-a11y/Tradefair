@@ -299,6 +299,17 @@ export interface OnlinePayment {
   fee_minor: number;
   status: 'initialized' | 'success';
   ledger_status: 'pending' | 'recorded' | 'failed';
+  /** Which provider took the money. */
+  provider?: 'paystack' | 'opay';
+  /** 'at_source' settled the seller directly; 'remit_by_tradefair' means TradeFair still holds it. */
+  settlement?: 'at_source' | 'remit_by_tradefair';
+}
+
+export interface PaymentChannel {
+  id: string;
+  label: string;
+  blurb: string;
+  settlement: 'at_source' | 'remit_by_tradefair';
 }
 
 export interface PayoutAccount {
@@ -1216,9 +1227,14 @@ class APIService {
 
   // ---- Payments, perks ---------------------------------------------------------
 
-  payOrder(orderId: string) {
-    return this.call<OnlinePayment & { authorization_url: string }>(() =>
-      this.client.post(`/marketplace/orders/${orderId}/pay`),
+  listPaymentChannels(orderId: string) {
+    return this.call<{ items: PaymentChannel[] }>(() =>
+      this.client.get(`/marketplace/orders/${orderId}/payment-channels`),
+    );
+  }
+  payOrder(orderId: string, channel = 'paystack') {
+    return this.call<OnlinePayment & { authorization_url: string; checkout_url?: string }>(() =>
+      this.client.post(`/marketplace/orders/${orderId}/pay`, { channel }),
     );
   }
   orderPayments(orderId: string) {

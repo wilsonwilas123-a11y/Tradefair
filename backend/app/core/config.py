@@ -106,6 +106,15 @@ class Settings(BaseSettings):
     # Paystack (online payments). Unset means the pay routes answer 503, never a half-working flow.
     PAYSTACK_SECRET_KEY: str | None = None
     PAYSTACK_BASE_URL: str = "https://api.paystack.co"
+    # OPay hosted checkout. All three are issued from the OPay merchant dashboard; unset means the
+    # OPay option is absent from the picker rather than half-working. Keys are `Bearer` material and
+    # `PAYMENT`-scoped secrets: never send them to a device.
+    OPAY_MERCHANT_ID: str | None = None
+    OPAY_PUBLIC_KEY: str | None = None
+    OPAY_PRIVATE_KEY: str | None = None
+    OPAY_BASE_URL: str = "https://liveapi.opaycheckout.com/api/v1/international"
+    # How this deployment is reached from the outside, so a provider can redirect a buyer back.
+    PUBLIC_BASE_URL: str = "http://localhost:8000"
     # TradeFair's convenience fee on each online payment: a share of the amount, clamped.
     PLATFORM_FEE_BPS: int = 100
     PLATFORM_FEE_MIN_MINOR: int = 5000       # N50

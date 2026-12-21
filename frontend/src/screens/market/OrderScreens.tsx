@@ -7,7 +7,7 @@ import { colors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { canBookDelivery } from '../../utils/delivery';
 import { apiService } from '../../services/api';
-import type { MarketOrder, OnlinePayment } from '../../services/api';
+import type { MarketOrder, OnlinePayment, PaymentChannel } from '../../services/api';
 import { Button, Chip, Header, STATUS_LABEL, styles } from './common';
 
 const FILTERS = [undefined, 'requested', 'approved', 'shipped', 'completed', 'rejected', 'cancelled'] as const;
@@ -104,13 +104,20 @@ export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) 
   const [paid, setPaid] = useState(PAID[0]);
   const [busy, setBusy] = useState(false);
   const [payments, setPayments] = useState<OnlinePayment[]>([]);
+  const [channels, setChannels] = useState<PaymentChannel[] | null>(null);
+
+  // Channels come from the server: an unconfigured rail is absent rather than a dead button.
+  const loadChannels = useCallback(async () => {
+    const res = await apiService.listPaymentChannels(orderId);
+    if (res.success && res.data) setChannels(res.data.items);
+  }, [orderId]);
 
   const loadPayments = useCallback(async () => {
-    if (side === 'buyer') {
-      const p = await apiService.orderPayments(orderId);
-      if (p.success && p.data) setPayments(p.data);
-    }
-  }, [side, orderId]);
+    if (side !== 'buyer') return;
+    const p = await apiService.orderPayments(orderId);
+    if (p.success && p.data) setPayments(p.data);
+    loadChannels();
+  }, [side, orderId, loadChannels]);
 
   const load = useCallback(async () => {
     loadPayments();
@@ -144,12 +151,15 @@ export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) 
     } else Alert.alert('Could not update the order', res.error ?? 'Try again.');
   };
 
-  const pay = async () => {
+  const pay = async (channel = 'paystack') => {
     setBusy(true);
-    const res = await apiService.payOrder(orderId);
+    const res = await apiService.payOrder(orderId, channel);
     setBusy(false);
     if (res.success && res.data) {
-      Linking.openURL(res.data.authorization_url).catch(() => Alert.alert('Could not open the payment page'));
+      // The provider's own https link. On a phone with that wallet installed, the provider's
+      // universal-link handling opens the app — TradeFair never invents a scheme URL.
+      const url = res.data.checkout_url ?? res.data.authorization_url;
+      Linking.openURL(url).catch(() => Alert.alert('Could not open the payment page'));
       loadPayments();
     } else Alert.alert('Cannot pay online', res.error ?? 'Try again.');
   };
@@ -259,10 +269,34 @@ export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) 
         ) : null}
         {side === 'buyer' && ['approved', 'shipped', 'completed'].includes(s) ? (
           payments.some((p) => p.status === 'success') ? (
-            <Text style={styles.price}>Paid online · {formatNaira(payments.filter((p) => p.status === 'success').reduce((n, p) => n + p.amount_minor, 0) / 100)}</Text>
+            <>
+              <Text style={styles.price}>Paid online · {formatNaira(payments.filter((p) => p.status === 'success').reduce((n, p) => n + p.amount_minor, 0) / 100)}</Text>
+              {/* "Paid" is not the whole truth: on a wallet rail TradeFair still holds the money. */}
+              {payments.some((p) => p.status === 'success' && p.settlement === 'remit_by_tradefair') ? (
+                <Text style={styles.muted}>
+                  TradeFair received this payment and will pay the seller out. Your order is confirmed either way.
+                </Text>
+              ) : null}
+            </>
           ) : (
             <>
-              <Button label="Pay online" onPress={pay} disabled={busy} />
+              <Text style={styles.h2}>Pay online</Text>
+              {(channels ?? []).map((ch) => (
+                <TouchableOpacity
+                  key={ch.id}
+                  style={styles.card}
+                  onPress={() => pay(ch.id)}
+                  disabled={busy}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Pay with ${ch.label}`}
+                >
+                  <Text style={styles.text}>{ch.label}</Text>
+                  <Text style={styles.muted}>{ch.blurb}</Text>
+                </TouchableOpacity>
+              ))}
+              {channels && channels.length === 0 ? (
+                <Text style={styles.muted}>Online payment is not set up yet. Arrange it with the seller directly.</Text>
+              ) : null}
               {payments.some((p) => p.status === 'initialized') ? (
                 <Button label="I've paid, check now" tone="plain" onPress={checkPayment} disabled={busy} />
               ) : null}

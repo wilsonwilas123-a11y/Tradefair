@@ -2,6 +2,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,10 +10,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.deps import BusinessContext, get_current_user, require_admin, require_business_access
 from app.db.session import get_db
 from app.modules.auth.models import User
-from app.modules.payments import paystack, service
+from app.modules.payments import channels, opay, paystack, service
 from app.modules.payments.models import PayoutAccount
 
 router = APIRouter(tags=["Payments"])
+
+
+class PayIn(BaseModel):
+    """Which rail to pay on. Body-less POSTs keep working and stay on Paystack."""
+    model_config = ConfigDict(extra="forbid")
+    channel: str = Field(default="paystack", min_length=2, max_length=20)
 
 
 class PayoutIn(BaseModel):
@@ -47,10 +54,22 @@ async def my_payments(ctx: BusinessContext = Depends(require_business_access("fi
     return await service.business_payments(db, ctx.business.id)
 
 
+@router.get("/marketplace/orders/{order_id}/payment-channels")
+async def payment_channels(order_id: str, _: User = Depends(get_current_user)) -> dict[str, Any]:
+    """What this buyer can actually pay with right now, and where the money goes on each option.
+
+    Unconfigured rails are absent rather than listed-and-broken, and `settlement` is part of the
+    answer because "paid into your bank" and "paid to TradeFair, to be paid out" are not the same
+    promise to a trader waiting for cash.
+    """
+    return {"items": [c.public() for c in channels.available()]}
+
+
 @router.post("/marketplace/orders/{order_id}/pay", status_code=status.HTTP_201_CREATED)
-async def pay(order_id: str, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+async def pay(order_id: str, payload: PayIn | None = None, user: User = Depends(get_current_user),
+              db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Start an online payment. Open `authorization_url` to pay, then call `verify`."""
-    return await service.start_payment(db, user, order_id)
+    return await service.start_payment(db, user, order_id, payload.channel if payload else "paystack")
 
 
 @router.get("/marketplace/orders/{order_id}/payments")
@@ -82,6 +101,77 @@ async def paystack_webhook(request: Request, x_paystack_signature: str = Header(
         data = event.get("data") or {}
         await service.confirm(db, str(data.get("reference", "")), data)
     return {"received": True}
+
+
+@router.post("/webhooks/opay")
+async def opay_webhook(request: Request, authorization: str = Header(default=""),
+                       db: AsyncSession = Depends(get_db)) -> dict[str, bool]:
+    """OPay's asynchronous callback. Fail closed: bad signature, no confirmation.
+
+    The signature is read from the `Authorization: Bearer` header OPay uses on its own API calls, or
+    from a `signature` / `sign` field in the body. I could not confirm from the published docs which
+    header a callback carries, so no header name is invented here: an unrecognised position fails the
+    signature check and returns 401, which credits nothing and is retried. Confirm the real header
+    against the merchant account's onboarding pack and add it in one line.
+    """
+    body = await request.body()
+    if len(body) > 65536:
+        raise HTTPException(413, "Body too large.")
+    try:
+        import json
+        event = json.loads(body)
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid body.") from exc
+    if not isinstance(event, dict):
+        raise HTTPException(422, "Invalid body.")
+    signature = (authorization.removeprefix("Bearer ").strip() if authorization else "") \
+        or str(event.get("signature") or event.get("sign") or "")
+    if not opay.valid_callback_signature(body, signature):
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid signature.")
+    data = event.get("data") if isinstance(event.get("data"), dict) else event
+    amount = data.get("amount")
+    amount_minor = amount.get("total") if isinstance(amount, dict) else amount
+    currency = data.get("currency") or (amount.get("currency") if isinstance(amount, dict) else None)
+    await service.confirm_opay(
+        db, str(data.get("reference", "")), status_text=str(data.get("status", "")),
+        amount_minor=amount_minor if isinstance(amount_minor, int) else None,
+        currency=currency, method=str(data.get("payMethod") or data.get("payType") or "opay_wallet"))
+    # Always 200 once signed, whatever matched: OPay retries on non-2xx and a duplicate is harmless,
+    # while a retry storm for a payment we refused on purpose is not.
+    return {"received": True}
+
+
+_RETURN_PAGE = """<!doctype html><meta name=viewport content="width=device-width,initial-scale=1">
+<title>TradeFair</title><body style="margin:0;background:#FFFFFF;color:#111F14;
+font:16px/1.5 system-ui;display:grid;place-items:center;min-height:100vh">
+<div style="max-width:30rem;padding:2rem;text-align:center">
+<div style="width:52px;height:52px;border-radius:16px;background:#00D96F;margin:0 auto 1rem;
+display:grid;place-items:center;color:#00210B;font-size:24px">&#10003;</div>
+<h1 style="font-size:20px;margin:0 0 .5rem">{title}</h1>
+<p style="margin:0 0 1.5rem;color:#263428">{body}</p>
+<p style="font-size:14px;color:#263428">You can close this page and go back to TradeFair.</p>
+</div>"""
+
+
+@router.get("/checkout/opay/return/{reference}", response_class=HTMLResponse)
+async def opay_return(reference: str) -> str:
+    """Where OPay drops the buyer's browser. Deliberately public and deliberately says nothing.
+
+    A browser redirect carries no session token, so an authenticated page would 401 on a buyer who
+    has just paid — and a page that reads the payment by reference would put someone's purchase in a
+    URL they can screenshot or leak. Neither. TradeFair's own callback, verified by signature, is what
+    confirms the charge; the app asks `verify` when the buyer returns to it.
+    """
+    return _RETURN_PAGE.format(
+        title="Back to TradeFair",
+        body="Your payment is being confirmed. Open TradeFair to see the order — this page does not "
+             "show the result, because a link alone never proves a payment went through.")
+
+
+@router.get("/checkout/opay/cancel/{reference}", response_class=HTMLResponse)
+async def opay_cancel(reference: str) -> str:
+    return _RETURN_PAGE.format(title="Payment cancelled",
+                               body="Nothing was charged. You can pay again from the order page.")
 
 
 @router.get("/admin/payments/summary")
