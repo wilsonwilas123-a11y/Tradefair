@@ -61,6 +61,20 @@ These are **published benchmark figures, not trader reports.** The API's `report
 `confidence` label do not distinguish them, which is exactly why this flag is off by default and why
 `reporter_id` stays NULL. Do not run it against a deployment real traders use.
 
+## Current frontend coverage (read this before expecting a screen)
+
+Verified with `grep` over `frontend/src` and `frontend/App.tsx` on 2026-12-22:
+
+- **`perks`** — consumed. `listPerks` / `clickPerk` → `screens/market/PerksAndPayoutScreens.tsx`.
+- **`partners`** — consumed. `listDeliveryPartners` → `screens/market/DeliveryScreen.tsx`.
+- **`markets` and `market_price_reports`** — **not consumed.** No screen calls `/markets` or
+  `/businesses/{id}/market-intel/*` yet. The routes work and are covered by tests, but the UI layer
+  does not exist, so seeding markets alone changes nothing on a phone. Building that screen is the
+  next step; `test_seeded_prices_reach_the_sourcing_recommendation` in `tests/test_seed.py` shows the
+  exact response the screen should render.
+
+If you are here wondering why a table looks empty in the app after a successful seed, this is why.
+
 ## Undoing sample content
 
 ```sql
