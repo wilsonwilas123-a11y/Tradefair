@@ -12,6 +12,12 @@ from app.db.base import Base
 # the tables it cannot see. (Revisions 04+ were hand-written; without these imports
 # a future `--autogenerate` would emit `drop_table("plans")` and friends.)
 import app.core.throttle  # noqa: F401
+import app.modules.marketplace.models  # noqa: F401
+import app.modules.communication.models  # noqa: F401
+import app.modules.markets.models  # noqa: F401
+import app.modules.partners.models  # noqa: F401
+import app.modules.payments.models  # noqa: F401
+import app.modules.perks.models  # noqa: F401
 import app.modules.auth.models  # noqa: F401
 import app.modules.billing.models  # noqa: F401
 import app.modules.businesses.models  # noqa: F401

@@ -120,7 +120,7 @@ async def test_wrong_token_and_guess_limit(client: AsyncClient) -> None:
     # Five wrong guesses then the issued token is burned as well.
     for _ in range(5):
         res = await client.post(
-            "/api/v1/auth/password/reset/confirm", json={**base, "token": body["reset_token"][:-2] + "xy"}
+            "/api/v1/auth/password/reset/confirm", json={**base, "token": "AAAA-BBBB-CCCC"}
         )
         assert res.status_code == 400
     exhausted = await client.post(

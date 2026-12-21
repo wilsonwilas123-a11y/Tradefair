@@ -1,15 +1,13 @@
 """
 Security middleware and utilities for multi-layer protection.
 """
-from datetime import timedelta
 from functools import lru_cache
 from typing import Callable, Optional
 from urllib.parse import unquote
-import json
 import re
 import time
 
-from fastapi import Request, Response, HTTPException, status
+from fastapi import Request, Response, status
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,7 +17,6 @@ from app.core import throttle
 from app.core.config import Settings, get_settings
 from app.core.rate_limit import RedisGlobalWindow
 from app.core.security import decode_token
-from app.core.time import utc_now
 
 
 class RateLimiter:

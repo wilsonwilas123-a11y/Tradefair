@@ -67,6 +67,13 @@ INVITATION_TABLES = {"invitations"}
 # Added by revision 20261217_08.
 THROTTLE_TABLES = {"throttle_attempts", "throttle_blocks"}
 
+# Added by revision 20261218_09.
+CHAT_MARKET_PARTNER_TABLES = {"payout_accounts", "payments", "perks", "perk_clicks", "user_consents", "listing_photos", "chat_conversations", "chat_reads", "chat_attachments", "chat_messages",
+                              "markets", "market_price_reports", "partners", "business_partners",
+                              "delivery_requests", "delivery_events", "partner_charges"}
+MARKETPLACE_TABLES = {"listings", "listing_price_tiers", "marketplace_orders",
+                      "marketplace_order_items", "marketplace_order_events"}
+
 BUSINESS_STOREFRONT_COLUMNS = {
     "logo_url",
     "cover_image_url",
@@ -154,7 +161,7 @@ def test_upgrade_on_sqlite_is_a_noop_but_records_revision(tmp_path, monkeypatch)
         # The baseline schema came through, and the new revision was recorded...
         assert {"users", "businesses", "branches", "roles", "business_memberships"} <= tables
         # The schemas revision must have run (as a no-op) and head must be recorded.
-        assert version == {"20261217_08"}, f"unexpected alembic head: {version}"
+        assert version == {"20261221_12"}, f"unexpected alembic head: {version}"
         # Every revision applies on SQLite too (no PG-only DDL in any of them). The 07 revision in
         # particular reaches this engine through batch_alter_table: SQLite cannot ALTER a
         # constraint, so a plain create_foreign_key would have raised NotImplementedError here.
@@ -206,7 +213,7 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
             # additions are this phase's entitlement tables.
             assert BASELINE_TABLES <= public_names, sorted(BASELINE_TABLES - public_names)
             expected = (
-                BASELINE_TABLES | ENTITLEMENT_TABLES | TRADE_TABLES | INVITATION_TABLES | THROTTLE_TABLES
+                BASELINE_TABLES | ENTITLEMENT_TABLES | TRADE_TABLES | INVITATION_TABLES | THROTTLE_TABLES | MARKETPLACE_TABLES | CHAT_MARKET_PARTNER_TABLES
             )
             assert public_names == expected, sorted(public_names ^ expected)
             public_tables = len(public_names)
@@ -231,7 +238,7 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
 
         assert schemas == sorted(EXPECTED_SCHEMAS)
         # 6 baseline + 6 entitlement + 11 trade + 1 invitation + 2 throttle tables, all still in public.
-        assert public_tables == 26, "no table may move out of public in this phase"
+        assert public_tables == 48, "no table may move out of public in this phase"
         # The original relationships survive verbatim; the entitlement tables add
         # their own on top. A drop here would be a silent data-integrity loss.
         # Eight baseline FKs, plus the one 20261215_07 adds (`businesses.storefront_updated_by`
@@ -245,7 +252,7 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
         # 8 baseline + 7 entitlements + 37 trade spine + 6 from 20261215_07 (five on
         # invitations: business, inviter, role, branch, accepted_user — plus the FK from
         # businesses.storefront_updated_by to users). Counted on a real Postgres 18.6 database.
-        assert fks == 58, f"unexpected foreign key count: {fks}"
+        assert fks == 100, f"unexpected foreign key count: {fks}"
         assert tables_in_schemas == 0, "the five schemas must still be empty"
     finally:
         get_settings.cache_clear()
@@ -279,7 +286,11 @@ def test_owner_backfill_matches_the_live_registry() -> None:
     five years — which means the only thing standing between the two lists and a silent lie is
     this assertion.
     """
-    from app.modules.businesses.models import ALL_PERMISSIONS
+    from app.modules.businesses.models import ALL_PERMISSIONS as _LIVE
+
+    # Revision 06 froze the registry as it stood then; later keys (marketplace) are not its
+    # business, and owners hold every permission by being owners.
+    ALL_PERMISSIONS = tuple(set(_LIVE) - {"listings:manage", "orders:manage"})  # noqa: N806
 
     module = _load_staff_revision()
 
@@ -304,7 +315,11 @@ def test_owner_role_backfill_roundtrips(tmp_path, monkeypatch) -> None:
     from alembic import command
 
     from app.core.config import get_settings
-    from app.modules.businesses.models import ALL_PERMISSIONS
+    from app.modules.businesses.models import ALL_PERMISSIONS as _LIVE
+
+    # Revision 06 froze the registry as it stood then; later keys (marketplace) are not its
+    # business, and owners hold every permission by being owners.
+    ALL_PERMISSIONS = tuple(set(_LIVE) - {"listings:manage", "orders:manage"})  # noqa: N806
 
     db_file = tmp_path / "backfill.db"
     monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_file}")
@@ -378,7 +393,7 @@ def test_owner_role_backfill_roundtrips(tmp_path, monkeypatch) -> None:
         )
         assert got["r_custom"] == ["sales:read"]
         head = _version(db_file)
-        assert head == {"20261217_08"}, head
+        assert head == {"20261221_12"}, head
 
         command.downgrade(cfg, "20261215_05")
         back = _read_roles(db_file)

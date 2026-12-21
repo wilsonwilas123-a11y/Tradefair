@@ -43,3 +43,16 @@ docker run -d -p 8000:8000 --env-file prod.env \
 Keep `prod.env` out of git. Behind a reverse proxy, add
 `--forwarded-allow-ips=<proxy CIDR>` to the uvicorn command, or every client
 shares the proxy's address for rate limiting.
+
+
+## Migrations
+
+Outside `development`, `test` and `local`, the app no longer creates tables at
+startup. Run `alembic upgrade head` before starting a new version.
+
+## Mobile app
+
+The app reads its API address from `EXPO_PUBLIC_API_URL`, for example
+`EXPO_PUBLIC_API_URL=http://192.168.1.20:8000/api/v1 npx expo start`. Without it,
+debug builds use the Android emulator address and release builds use
+`https://api.tradefair.com/api/v1`.

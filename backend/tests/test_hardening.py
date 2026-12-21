@@ -264,3 +264,24 @@ async def test_code_joined_staff_without_a_verified_phone_open_only_that_workspa
     assert (await client.get(f"{base}/products", headers=mine)).status_code == 200
     elsewhere = await client.get(f"/api/v1/businesses/{other_business['id']}/products", headers=mine)
     assert elsewhere.status_code == 403
+
+async def test_code_joined_staff_can_list_their_businesses(client) -> None:
+    owner, _worker, base, role_id = await _setup(client)
+    res = await client.post(
+        "/api/v1/auth/register",
+        json={"phone": "08035001120", "email": "n2@e.ng", "full_name": "Second Hire",
+              "password": "Str0ngPassw0rd!23"},
+    )
+    hire = res.json()
+    assert (await client.get("/api/v1/businesses", headers=headers(hire["access_token"]))).status_code == 403
+    code = (await _code(client, owner, base, role_id))["token"]
+    assert (await _submit(client, hire, "accept", code)).status_code == 200
+    listed = await client.get("/api/v1/businesses", headers=headers(hire["access_token"]))
+    assert listed.status_code == 200 and len(listed.json()) == 1
+
+
+async def test_reset_code_is_short_enough_to_type(client) -> None:
+    await register_verified(client, phone="08035003350", email="s@e.ng", full_name="Sade")
+    res = await client.post("/api/v1/auth/password/reset",
+                            json={"identifier": "s@e.ng", "identifier_type": "email"})
+    assert len(res.json()["reset_token"]) == 14

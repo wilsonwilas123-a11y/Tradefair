@@ -22,13 +22,19 @@ import { LinkPhoneScreen } from './src/screens/auth';
 import { LoginScreen } from './src/screens/auth';
 import { SignupScreen } from './src/screens/auth';
 import { ForgotPasswordScreen } from './src/screens/auth';
-import { VerificationScreen } from './src/screens/auth';
 import { AppLaunchIntroScreen } from './src/screens/AppLaunchIntroScreen';
 import { HomeWorkspaceScreen } from './src/screens/HomeWorkspaceScreen';
 import { MarketplaceScreen } from './src/screens/MarketplaceScreen';
 import { BuyerProfileSetupScreen } from './src/screens/BuyerProfileSetupScreen';
 import { RecordSaleScreen } from './src/screens/RecordSaleScreen';
 import { BusinessListScreen } from './src/screens/BusinessListScreen';
+import { ChatInboxScreen, ChatThreadScreen } from './src/screens/ChatScreens';
+import { MarketHomeScreen } from './src/screens/market/MarketHomeScreen';
+import { ListingDetailScreen } from './src/screens/market/ListingDetailScreen';
+import { SellerPageScreen } from './src/screens/market/SellerPageScreen';
+import { OrderDetailScreen, OrderListScreen } from './src/screens/market/OrderScreens';
+import { ListingEditorScreen, MyListingsScreen } from './src/screens/market/MyListingsScreen';
+import { PayoutAccountScreen, PerksScreen } from './src/screens/market/PerksAndPayoutScreens';
 import InvitationInboxScreen from './src/screens/InvitationInboxScreen';
 import StorefrontScreen from './src/screens/StorefrontScreen';
 import TeamInviteScreen from './src/screens/TeamInviteScreen';
@@ -81,11 +87,30 @@ function App(): React.JSX.Element {
     SecureStore.setItemAsync('tradefair_join_intent', value ? '1' : '0').catch(() => {});
   };
 
+  // True when the person chose "Buy from businesses": they go to the marketplace, not business setup.
+  const [buyerIntent, setBuyerIntentState] = useState(false);
+  const setBuyerIntent = (value: boolean) => {
+    setBuyerIntentState(value);
+    SecureStore.setItemAsync('tradefair_buyer_intent', value ? '1' : '0').catch(() => {});
+  };
+
   const [fontsLoaded, fontError] = useFonts({
     PlusJakartaSans_400Regular,
     PlusJakartaSans_600SemiBold,
     PlusJakartaSans_700Bold,
   });
+
+  // An owner or member signing in on a new phone (or restarting the app) already has a
+  // business; without this they were sent to business setup again. A 403 only means the
+  // account has no full access yet, which is the same as having no business.
+  const loadBusiness = async (): Promise<{ id: string; name: string } | null> => {
+    const res = await apiService.listMyBusinesses();
+    if (res.success && res.data) {
+      return res.data[0] ? { id: res.data[0].id, name: res.data[0].name } : null;
+    }
+    if (res.status === 403) return null;
+    throw new Error(res.error || 'Could not load your business. Check your connection.');
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -93,13 +118,24 @@ function App(): React.JSX.Element {
       apiService.restoreSession().catch(() => null),
       SecureStore.getItemAsync('tradefair_join_intent').catch(() => null),
       SecureStore.getItemAsync('tradefair_buyer_view').catch(() => null),
-    ]).then(([restoredUser, intent, buyerView]) => {
+      SecureStore.getItemAsync('tradefair_buyer_intent').catch(() => null),
+    ]).then(async ([restoredUser, intent, buyerView, buyer]) => {
       setBuyerModeState(buyerView === '1');
       setJoinIntentState(intent === '1');
+      setBuyerIntentState(buyer === '1');
       if (!mounted) {
         return;
       }
       setBuyerUser(restoredUser);
+      const business =
+        restoredUser !== null ? await loadBusiness().catch(() => null) : null;
+      if (!mounted) {
+        return;
+      }
+      if (business) {
+        setCurrentBusiness(business);
+        setJoinIntentState(false);
+      }
       setIsAuthenticated(restoredUser !== null);
       setPhoneVerified(restoredUser !== null && restoredUser.is_phone_verified === true);
       setIsRestoringSession(false);
@@ -113,6 +149,9 @@ function App(): React.JSX.Element {
     const response = await apiService.login(credentials);
     if (response.success && response.data) {
       setBuyerUser(response.data.user);
+      // A new employee is shown the code screen first; everyone else resumes their business.
+      const business = joinIntent ? null : await loadBusiness().catch(() => null);
+      if (business) setCurrentBusiness(business);
       setIsAuthenticated(true);
       setPhoneVerified(response.data.user.is_phone_verified === true);
     } else {
@@ -147,17 +186,18 @@ function App(): React.JSX.Element {
     }
   };
 
-  const handleVerifyCode = async (code: string, phone?: string) => {
-    const response = await apiService.verifyPhoneOtp(phone || '+2348000000000', code);
+  const handleConfirmReset = async (
+    identifier: string,
+    identifierType: 'phone' | 'email',
+    code: string,
+    newPassword: string,
+    countryCode?: string,
+  ) => {
+    const response = await apiService.confirmPasswordReset(
+      identifier, identifierType, code, newPassword, countryCode,
+    );
     if (!response.success) {
-      throw new Error(response.error || 'Invalid code.');
-    }
-  };
-
-  const handleResendCode = async () => {
-    const response = await apiService.requestPhoneOtp('+2348000000000');
-    if (!response.success) {
-      throw new Error(response.error || 'Could not resend code.');
+      throw new Error(response.error || 'Could not reset the password.');
     }
   };
 
@@ -229,6 +269,7 @@ function App(): React.JSX.Element {
     setShowBuyerBusinessSetup(false);
     setShowBuyerSetup(false);
     setBuyerUser(null);
+    setBuyerIntent(false);
   };
 
   const handlePhoneLinked = () => {
@@ -309,10 +350,14 @@ function App(): React.JSX.Element {
     hasBusiness: currentBusiness !== null,
     joinIntent,
     phoneVerified,
+    buyerIntent,
   });
 
+  // A buyer who was told the marketplace is their destination gets the real market
+  // screens, not the legacy preview; the preview and the profile step stay registered
+  // for accounts that entered buyer mode before that choice was persisted.
   const stage = isAuthenticated && buyerMode && !currentBusiness && !joinIntent && !showBuyerBusinessSetup
-    ? (showBuyerSetup ? 'buyerSetup' : 'buyer') : baseStage;
+    ? (showBuyerSetup ? 'buyerSetup' : baseStage === 'shopping' ? 'shopping' : 'buyer') : baseStage;
 
   // baseStage, not stage: the buyer-mode override must not let someone reach the
   // marketplace or the buyer profile with an unverified number. The code-joining
@@ -330,6 +375,21 @@ function App(): React.JSX.Element {
       </SafeAreaProvider>
     );
   }
+
+  // Screens shared by the buyer-only area and the business workspace.
+  const marketScreens = (onLogout?: () => void) => [
+    <Stack.Screen key="MarketHome" name="MarketHome">
+      {(props) => <MarketHomeScreen {...props} onLogout={onLogout} />}
+    </Stack.Screen>,
+    <Stack.Screen key="ListingDetail" name="ListingDetail" component={ListingDetailScreen as never} />,
+    <Stack.Screen key="SellerPage" name="SellerPage" component={SellerPageScreen as never} />,
+    <Stack.Screen key="MyOrders" name="MyOrders">
+      {(props) => <OrderListScreen {...props} />}
+    </Stack.Screen>,
+    <Stack.Screen key="OrderDetail" name="OrderDetail" component={OrderDetailScreen as never} />,
+    <Stack.Screen key="Messages" name="Messages" component={ChatInboxScreen} />,
+    <Stack.Screen key="ChatThread" name="ChatThread" component={ChatThreadScreen as never} />,
+  ];
 
   return (
     <SafeAreaProvider>
@@ -351,7 +411,11 @@ function App(): React.JSX.Element {
                 {(props) => (
                   <RoleSelectionScreen
                     {...props}
-                    onRoleSelected={(role) => { setJoinIntent(role === 'employee'); setBuyerMode(role === 'buyer'); }}
+                    onRoleSelected={(role) => {
+                      setJoinIntent(role === 'employee');
+                      setBuyerMode(role === 'buyer');
+                      setBuyerIntent(role === 'buyer');
+                    }}
                   />
                 )}
               </Stack.Screen>
@@ -380,15 +444,7 @@ function App(): React.JSX.Element {
                   <ForgotPasswordScreen
                     {...props}
                     onForgotPassword={handleForgotPassword}
-                  />
-                )}
-              </Stack.Screen>
-              <Stack.Screen name="Verification">
-                {(props) => (
-                  <VerificationScreen
-                    {...props}
-                    onVerify={handleVerifyCode}
-                    onResend={handleResendCode}
+                    onConfirmReset={handleConfirmReset}
                   />
                 )}
               </Stack.Screen>
@@ -429,6 +485,8 @@ function App(): React.JSX.Element {
                 <InvitationCodeScreen onJoined={handleJoinedBusiness} onLogout={handleLogout} />
               )}
             </Stack.Screen>
+          ) : stage === 'shopping' ? (
+            <>{marketScreens(handleLogout)}</>
           ) : stage === 'setup' ? (
             <Stack.Screen name="BusinessSetup">
               {(props) => (
@@ -458,10 +516,28 @@ function App(): React.JSX.Element {
                 {(props) => <RecordSaleScreen {...props} businessId={currentBusiness.id} />}
               </Stack.Screen>
               <Stack.Screen name="Inventory">
-                {(props) => <BusinessListScreen {...props} businessId={currentBusiness.id} kind="inventory" />}
+                {(props) => (
+                  <BusinessListScreen {...props} businessId={currentBusiness.id} kind="inventory" />
+                )}
+              </Stack.Screen>
+              {marketScreens()}
+              <Stack.Screen name="Perks" component={PerksScreen as never} />
+              <Stack.Screen name="PayoutAccount">
+                {(props) => <PayoutAccountScreen {...props} businessId={currentBusiness.id} />}
+              </Stack.Screen>
+              <Stack.Screen name="SellerOrders">
+                {(props) => <OrderListScreen {...props} businessId={currentBusiness.id} />}
+              </Stack.Screen>
+              <Stack.Screen name="MyListings">
+                {(props) => <MyListingsScreen {...props} businessId={currentBusiness.id} />}
+              </Stack.Screen>
+              <Stack.Screen name="ListingEditor">
+                {(props) => <ListingEditorScreen navigation={props.navigation} route={props.route as never} businessId={currentBusiness.id} />}
               </Stack.Screen>
               <Stack.Screen name="DebtBook">
-                {(props) => <BusinessListScreen {...props} businessId={currentBusiness.id} kind="debts" />}
+                {(props) => (
+                  <BusinessListScreen {...props} businessId={currentBusiness.id} kind="debts" />
+                )}
               </Stack.Screen>
               <Stack.Screen name="Invitations">
                 {(props) => (

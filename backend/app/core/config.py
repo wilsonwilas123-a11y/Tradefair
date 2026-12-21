@@ -103,6 +103,15 @@ class Settings(BaseSettings):
     OTP_REQUEST_WINDOW_SECONDS: int = 900
 
     # Login identifier rate limiting
+    # Paystack (online payments). Unset means the pay routes answer 503, never a half-working flow.
+    PAYSTACK_SECRET_KEY: str | None = None
+    PAYSTACK_BASE_URL: str = "https://api.paystack.co"
+    # TradeFair's convenience fee on each online payment: a share of the amount, clamped.
+    PLATFORM_FEE_BPS: int = 100
+    PLATFORM_FEE_MIN_MINOR: int = 5000       # N50
+    PLATFORM_FEE_MAX_MINOR: int = 100000     # N1,000
+    # Chat attachments are stored here. In a container, mount a volume at this path.
+    UPLOAD_DIR: str = "./uploads"
     LOGIN_MAX_FAILED_ATTEMPTS: int = 5
     LOGIN_LOCKOUT_SECONDS: int = 900
 

@@ -20,7 +20,11 @@
     },
     "web": {},
     "plugins": [
-      "expo-font"
+      "expo-font",
+      [
+        "expo-audio",
+        { "microphonePermission": "TradeFair uses the microphone to record voice notes for your chats." }
+      ]
     ]
   }
 }

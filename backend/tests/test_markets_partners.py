@@ -1,0 +1,142 @@
+"""Market intelligence from reported prices, and delivery partners with billing."""
+
+import hashlib
+import hmac
+import json
+import time
+
+from app.core.config import get_settings  # noqa: F401
+from tests.test_marketplace import _go_public, _publish, _seller
+from tests.trade_support import headers, register_verified, seed_product
+
+
+async def _user(client, n):
+    return await register_verified(client, phone=f"0803900{n:04d}", email=f"m{n}@e.ng", full_name=f"Trader {n}")
+
+
+async def test_recommendations_use_median_distance_and_say_how_sure_they_are(client) -> None:
+    owner = await _user(client, 1)
+    tok = owner["access_token"]
+    biz = (await client.post("/api/v1/businesses", headers=headers(tok), json={
+        "name": "Ada Stores", "category": "frozen_food", "operating_type": "both", "state": "Lagos", "city": "Ikeja"})).json()
+    base = f"/api/v1/businesses/{biz['id']}"
+    rice = await seed_product(client, tok, biz["id"], name="Rice 50kg", price=5000000, cost=4000000, unit="bag")
+    mile12 = (await client.post("/api/v1/markets", headers=headers(tok), json={
+        "name": "Mile 12", "city": "Lagos", "state": "Lagos", "latitude": 6.6018, "longitude": 3.3992})).json()
+    ojota = (await client.post("/api/v1/markets", headers=headers(tok), json={
+        "name": "Ojota", "city": "Lagos", "state": "Lagos", "latitude": 6.5833, "longitude": 3.3833})).json()
+    dup = await client.post("/api/v1/markets", headers=headers(tok), json={
+        "name": "Mile 12", "city": "Lagos", "state": "Lagos", "latitude": 6.6, "longitude": 3.4})
+    assert dup.status_code == 409
+    for price in (4200000, 4300000, 9900000):                       # one wild report
+        r = await client.post(f"/api/v1/markets/{mile12['id']}/prices", headers=headers(tok),
+                              json={"product_name": "  rice 50KG ", "unit": "bag", "price_minor": price})
+        assert r.status_code == 201, r.text
+    await client.post(f"/api/v1/markets/{ojota['id']}/prices", headers=headers(tok),
+                      json={"product_name": "Rice 50kg", "unit": "bag", "price_minor": 4100000})
+
+    rec = (await client.get(f"{base}/market-intel/recommendations", headers=headers(tok), params={
+        "product_id": rice["id"], "quantity": 10, "origin_lat": 6.6, "origin_lng": 3.35, "cost_per_km_minor": 10000})).json()
+    by = {m["market"]: m for m in rec["markets"]}
+    assert by["Mile 12"]["median_price_minor"] == 4300000 and by["Mile 12"]["reports"] == 3
+    assert by["Mile 12"]["confidence"] == "medium" and by["Ojota"]["confidence"] == "low"
+    assert by["Ojota"]["distance_km"] > 0 and rec["transport_included"] is True
+    assert by["Ojota"]["landed_cost_minor"] == 41000000 + by["Ojota"]["transport_cost_minor"]
+    assert by["Ojota"]["vs_my_cost_pct"] == 2.5                      # 4.1m vs own cost 4.0m
+    assert rec["markets"][0]["landed_cost_minor"] <= rec["markets"][1]["landed_cost_minor"]
+    assert "road_factor" in rec["assumptions"]
+
+    plan = (await client.post(f"{base}/market-intel/shopping-plan", headers=headers(tok), json={
+        "items": [{"product_id": rice["id"], "quantity": 10}], "origin_lat": 6.6, "origin_lng": 3.35,
+        "cost_per_km_minor": 10000})).json()
+    assert plan["items"][0]["market"] == "Ojota" and plan["route"]["stops"][-1]["market"] == "Back to start"
+    assert plan["estimated_total_minor"] == plan["goods_cost_minor"] + plan["route"]["transport_cost_minor"]
+
+    other = await seed_product(client, tok, biz["id"], name="Unpriced oil", price=100, cost=50)
+    none = (await client.post(f"{base}/market-intel/shopping-plan", headers=headers(tok), json={
+        "items": [{"product_id": other["id"], "quantity": 1}], "origin_lat": 6.6, "origin_lng": 3.35})).json()
+    assert none["no_price_data_for"] == ["Unpriced oil"] and none["items"] == []
+    stranger = await _user(client, 2)
+    assert (await client.get(f"{base}/market-intel/recommendations?product=rice",
+                             headers=headers(stranger["access_token"]))).status_code == 404
+
+
+def _sign(secret, body, ts=None):
+    ts = str(int(ts or time.time()))
+    return ts, hmac.new(secret.encode(), ts.encode() + b"." + body, hashlib.sha256).hexdigest()
+
+
+async def _make_admin(session_factory, user_id):
+    from sqlalchemy import update
+
+    from app.modules.auth.models import User
+    async with session_factory() as db:
+        await db.execute(update(User).where(User.id == user_id).values(is_admin=True))
+        await db.commit()
+
+
+async def test_delivery_partner_flow_billing_and_webhook_security(client, session_factory) -> None:
+    tok, biz, base, rice = await _seller(client, phone="08039100001")
+    await _publish(client, tok, base, rice)
+    await _go_public(client, tok, base)
+    listing = (await client.get("/api/v1/marketplace/listings")).json()["items"][0]
+    buyer = await register_verified(client, phone="08039100002", email="pb@e.ng", full_name="Parcel Buyer")
+    admin = await register_verified(client, phone="08039100003", email="pa@e.ng", full_name="Platform Admin")
+    me = (await client.get("/api/v1/auth/me", headers=headers(admin["access_token"]))).json()
+    await _make_admin(session_factory, me["id"])
+    ah, th, bh = headers(admin["access_token"]), headers(tok), headers(buyer["access_token"])
+
+    forbidden = await client.post("/api/v1/admin/partners", headers=th, json={"slug": "swift", "name": "Swift", "kind": "delivery"})
+    assert forbidden.status_code == 403
+    created = await client.post("/api/v1/admin/partners", headers=ah, json={
+        "slug": "swift-go", "name": "Swift Go", "kind": "delivery", "fee_flat_minor": 150000, "fee_bps": 100})
+    assert created.status_code == 201, created.text
+    secret, pid = created.json()["webhook_secret"], created.json()["id"]
+    assert "webhook_secret" not in (await client.get("/api/v1/admin/partners", headers=ah)).text
+
+    order = (await client.post("/api/v1/marketplace/orders", headers=bh,
+                               json={"lines": [{"listing_id": listing["id"], "quantity": 4}]})).json()
+    req = {"order_id": order["id"], "partner_id": pid, "pickup_address": "12 Allen Ave, Ikeja",
+           "dropoff_address": "5 Marina, Lagos Island"}
+    assert (await client.post(f"{base}/deliveries", headers=th, json=req)).status_code == 404   # not enabled
+    assert (await client.put(f"{base}/partners/{pid}", headers=th)).status_code == 204
+    assert (await client.post(f"{base}/deliveries", headers=th, json=req)).status_code == 409   # not approved yet
+    await client.post(f"{base}/orders/{order['id']}/approve", headers=th, json={})
+    delivery = await client.post(f"{base}/deliveries", headers=th, json=req)
+    assert delivery.status_code == 201, delivery.text
+    code = delivery.json()["tracking_code"]
+    assert (await client.post(f"{base}/deliveries", headers=th, json=req)).status_code == 409   # one at a time
+
+    def hook(payload, secret=secret, ts=None, sig=None):
+        body = json.dumps(payload).encode()
+        t, s = _sign(secret, body, ts)
+        return client.post("/api/v1/partners/swift-go/webhook", content=body,
+                           headers={"X-TradeFair-Timestamp": t, "X-TradeFair-Signature": sig or s,
+                                    "Content-Type": "application/json"})
+
+    assert (await hook({"tracking_code": code, "status": "accepted"}, secret="wrong")).status_code == 401
+    assert (await hook({"tracking_code": code, "status": "accepted"}, ts=time.time() - 3600)).status_code == 401
+    assert (await client.post("/api/v1/partners/nobody/webhook", content=b"{}")).status_code == 401
+    assert (await hook({"tracking_code": code, "status": "delivered"})).status_code == 409      # skipped steps
+    assert (await hook({"tracking_code": code, "status": "accepted"})).json()["changed"] is True
+    assert (await hook({"tracking_code": code, "status": "accepted"})).json()["changed"] is False  # replay
+    await hook({"tracking_code": code, "status": "picked_up"})
+    assert (await client.get(f"{base}/orders/{order['id']}", headers=th)).json()["status"] == "shipped"
+    assert (await hook({"tracking_code": code, "status": "delivered"})).json()["changed"] is True
+    await hook({"tracking_code": code, "status": "delivered"})                                   # no second charge
+
+    period = time.strftime("%Y-%m", time.gmtime())
+    mine = (await client.get(f"{base}/partners/billing?period={period}", headers=th)).json()
+    assert mine["total_minor"] == 150000 + 20000000 * 100 // 10000  # flat + 1% of 4 x 50,000 and mine["businesses"][0]["deliveries"] == 1
+    assert (await client.get(f"{base}/partners/billing?period=2026-13", headers=th)).status_code == 422
+    admin_view = (await client.get(f"/api/v1/admin/partners/{pid}/billing?period={period}", headers=ah)).json()
+    assert admin_view["total_minor"] == mine["total_minor"]
+    assert (await client.post(f"/api/v1/admin/partners/{pid}/billing/{period}/settle", headers=ah,
+                              json={"status": "paid"})).json() == {"updated": 0}                 # must be invoiced first
+    assert (await client.post(f"/api/v1/admin/partners/{pid}/billing/{period}/settle", headers=ah,
+                              json={"status": "invoiced"})).json() == {"updated": 1}
+    done = (await client.get(f"{base}/deliveries", headers=th)).json()[0]
+    assert done["status"] == "delivered" and [h["status"] for h in done["history"]][-1] == "delivered"
+    room = (await client.get("/api/v1/chat/conversations", headers=bh)).json()
+    msgs = (await client.get(f"/api/v1/chat/conversations/{room[0]['id']}/messages", headers=bh)).json()
+    assert any("picked up" in (m["body"] or "") for m in msgs)

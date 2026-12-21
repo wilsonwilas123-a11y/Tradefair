@@ -195,6 +195,16 @@ async def require_workspace_access(
         )
         if seat is not None:
             return current_user
+    elif request.method == "GET" and request.url.path.rstrip("/").endswith("/businesses"):
+        # "Which businesses am I in?" only ever lists the caller's own seats.
+        if await db.scalar(
+            select(Invitation.id).where(
+                Invitation.accepted_user_id == current_user.id,
+                Invitation.channel == "code",
+                Invitation.status == "accepted",
+            ).limit(1)
+        ):
+            return current_user
     return await require_full_access(current_user, db)
 
 

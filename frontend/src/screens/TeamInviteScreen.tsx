@@ -247,7 +247,11 @@ export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScree
           invitations.map(item => <View key={item.id} style={styles.row}>
             <View style={{ flex: 1 }}>
               <Text style={styles.rowContact}>{item.contact || 'Code invitation'}</Text>
-              <Text style={styles.rowMeta}>{item.role_name ?? 'No role'} · {item.channel} · {new Date(item.expires_at).toLocaleDateString()}{item.is_expired ? ' · expired' : ''}</Text>
+              <Text style={styles.rowMeta}>
+                {item.role_name ?? 'no role'} · {item.channel} ·{' '}
+                {new Date(item.expires_at).toLocaleDateString()}
+                {item.is_expired ? ' · expired' : ''}
+              </Text>
             </View>
             <TouchableOpacity onPress={() => revoke(item)} accessibilityLabel="Revoke invitation">
               <Ionicons name="close-circle-outline" size={22} color={colors.onSurfaceVariant} />

@@ -12,9 +12,12 @@ import type { BusinessSetupFormData } from '../types/design-system.types';
 // Android emulator: 10.0.2.2 maps to host machine's localhost
 // iOS simulator: localhost works directly
 // Physical device: use your machine's LAN IP (e.g., 192.168.x.x)
-const API_BASE_URL = __DEV__
-  ? 'http://10.0.2.2:8000/api/v1'  // Android emulator
-  : 'https://api.tradefair.com/api/v1'; // Production
+// Set EXPO_PUBLIC_API_URL to reach a backend on your LAN (physical device, iOS simulator).
+const API_BASE_URL =
+  process.env.EXPO_PUBLIC_API_URL ??
+  (__DEV__
+    ? 'http://10.0.2.2:8000/api/v1' // Android emulator
+    : 'https://api.tradefair.com/api/v1'); // Production
 
 // API response types
 export interface APIResponse<T = any> {
@@ -286,6 +289,154 @@ export interface OAuthLoginData {
   fullName?: string;
   email?: string;
   avatarUrl?: string;
+}
+
+export interface OnlinePayment {
+  id: string;
+  reference: string;
+  order_id: string;
+  amount_minor: number;
+  fee_minor: number;
+  status: 'initialized' | 'success';
+  ledger_status: 'pending' | 'recorded' | 'failed';
+}
+
+export interface PayoutAccount {
+  configured: boolean;
+  bank_name?: string;
+  account_last4?: string;
+  account_name?: string | null;
+}
+
+export interface Perk {
+  id: string;
+  title: string;
+  description: string;
+  partner_name: string;
+  category: string;
+  cta: string;
+}
+
+export interface Page<T> {
+  total: number;
+  limit: number;
+  offset: number;
+  items: T[];
+}
+
+export interface PriceTier {
+  min_quantity: number;
+  unit_price_minor: number;
+}
+
+export interface MarketListing {
+  id: string;
+  product_id?: string;
+  name: string;
+  category: string | null;
+  unit: string;
+  description: string | null;
+  photos: { id: string; url: string }[];
+  retail_price_minor: number | null;
+  min_order_quantity: number;
+  wholesale_tiers: PriceTier[];
+  in_stock: boolean;
+  is_published?: boolean;
+  publicly_visible?: boolean;
+  currency: string;
+  seller: { seller_code: string; name: string; city: string | null; state: string | null };
+}
+
+export interface ListingDraft {
+  description: string | null;
+  min_order_quantity: number;
+  is_published: boolean;
+  price_tiers: PriceTier[];
+}
+
+export interface SellerSummary {
+  seller_code: string;
+  name: string;
+  category: string | null;
+  city: string | null;
+  state: string | null;
+  tagline: string | null;
+  listings: number;
+  verified: boolean;
+}
+
+export interface SellerDetail extends SellerSummary {
+  description: string | null;
+  announcement: string | null;
+  contact_whatsapp: string | null;
+  categories: { category: string; listings: number }[];
+}
+
+export interface MarketOrder {
+  id: string;
+  order_number: string;
+  status: 'requested' | 'approved' | 'rejected' | 'cancelled' | 'shipped' | 'completed';
+  currency: string;
+  total_minor: number;
+  buyer_note: string | null;
+  seller_note: string | null;
+  created_at: string;
+  items: { description: string; unit: string; quantity: number; unit_price_minor: number; line_total_minor: number }[];
+  history: { status: string; by: string; note: string | null; at: string }[];
+  seller?: { seller_code: string; name: string };
+  buyer?: { name: string };
+}
+
+export interface Conversation {
+  id: string;
+  side: 'buyer' | 'seller';
+  order_id: string | null;
+  business: { seller_code: string; name: string };
+  buyer: { name: string };
+  unread: number;
+  last_message: string | null;
+  last_message_at: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  conversation_id: string;
+  sender_id: string | null;
+  sender_side: 'buyer' | 'seller' | 'system';
+  kind: 'text' | 'product' | 'file' | 'voice' | 'system';
+  body: string | null;
+  created_at: string;
+  listing: { id: string; name: string; retail_price_minor: number | null } | null;
+  attachment: { id: string; filename: string; content_type: string; size_bytes: number } | null;
+}
+
+export interface Product {
+  id: string;
+  name: string;
+  unit: string;
+  track_stock: boolean;
+  sale_price_minor: number | null;
+  on_hand: number | null;
+  reorder_level: number | null;
+}
+
+export interface SaleBody {
+  lines: { product_id: string; quantity: number; unit_price_minor: number }[];
+  payments: { amount_minor: number; method: 'cash' | 'transfer' | 'card' | 'other' }[];
+  client_reference: string;
+}
+
+export interface DashboardSummary {
+  revenue_minor: number;
+  sales_count: number;
+  products_below_reorder: unknown[];
+}
+
+export interface DebtsSummary {
+  receivables: { customer_id: string; name: string | null; outstanding_minor: number }[];
+  receivables_total_minor: number;
+  payables: { supplier_id: string; name: string | null; outstanding_minor: number }[];
+  payables_total_minor: number;
 }
 
 export interface BusinessProfile {
@@ -566,6 +717,27 @@ class APIService {
   > {
     try {
       const response = await this.client.post('/billing/checkout', { plan_key: planKey });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async confirmPasswordReset(
+    identifier: string,
+    identifierType: 'phone' | 'email',
+    code: string,
+    newPassword: string,
+    countryCode?: string,
+  ): Promise<APIResponse<{ message: string }>> {
+    try {
+      const response = await this.client.post('/auth/password/reset/confirm', {
+        identifier,
+        identifier_type: identifierType,
+        token: code,
+        new_password: newPassword,
+        ...(countryCode ? { country_code: countryCode } : {}),
+      });
       return { success: true, data: response.data };
     } catch (error) {
       return this.handleError(error);
@@ -860,31 +1032,199 @@ class APIService {
   /**
    * Error handler
    */
-  private handleError(error: any): APIResponse {
-    if (axios.isAxiosError(error)) {
-      const axiosError = error as AxiosError;
-      if (axiosError.response) {
-        return {
-          success: false,
-          status: axiosError.response.status,
-          error: (axiosError.response.data as any)?.detail?.message
-            || (typeof (axiosError.response.data as any)?.detail === 'string' ? (axiosError.response.data as any).detail : undefined)
-            || (axiosError.response.data as any)?.message
-            || 'Server error',
-        };
-      } else if (axiosError.request) {
-        return {
-          success: false,
-          error: 'Network error. Please check your connection.',
-        };
-      }
-    }
+  // ---- Marketplace -------------------------------------------------------------
 
+  /** Photos come back as server-relative paths; this makes them loadable. */
+  mediaUrl(path: string): string {
+    return API_BASE_URL.replace(/\/api\/v1\/?$/, '') + path;
+  }
+
+  private async call<T>(run: () => Promise<{ data: T }>): Promise<APIResponse<T>> {
+    try {
+      const response = await run();
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  searchListings(params: Record<string, string | number | boolean | undefined>) {
+    return this.call<Page<MarketListing>>(() => this.client.get('/marketplace/listings', { params }));
+  }
+  getListing(id: string) {
+    return this.call<MarketListing>(() => this.client.get(`/marketplace/listings/${id}`));
+  }
+  listCategories() {
+    return this.call<{ category: string; listings: number }[]>(() => this.client.get('/marketplace/categories'));
+  }
+  searchSellers(params: Record<string, string | number | undefined>) {
+    return this.call<Page<SellerSummary>>(() => this.client.get('/marketplace/sellers', { params }));
+  }
+  getSeller(code: string) {
+    return this.call<SellerDetail>(() => this.client.get(`/marketplace/sellers/${code}`));
+  }
+  placeOrder(body: { lines: { listing_id: string; quantity: number }[]; note?: string; client_reference: string }) {
+    return this.call<MarketOrder>(() => this.client.post('/marketplace/orders', body));
+  }
+  myOrders(status?: string) {
+    return this.call<Page<MarketOrder>>(() => this.client.get('/marketplace/orders', { params: { status } }));
+  }
+  myOrder(id: string) {
+    return this.call<MarketOrder>(() => this.client.get(`/marketplace/orders/${id}`));
+  }
+  buyerOrderAction(id: string, action: 'cancel' | 'received') {
+    return this.call<MarketOrder>(() =>
+      this.client.post(`/marketplace/orders/${id}/${action}`, action === 'cancel' ? {} : undefined),
+    );
+  }
+  startChat(sellerCode: string) {
+    return this.call<Conversation>(() => this.client.post('/chat/conversations', { seller_code: sellerCode }));
+  }
+  sellerOrders(businessId: string, status?: string) {
+    return this.call<Page<MarketOrder>>(() =>
+      this.client.get(`/businesses/${businessId}/orders`, { params: { status } }),
+    );
+  }
+  sellerOrder(businessId: string, id: string) {
+    return this.call<MarketOrder>(() => this.client.get(`/businesses/${businessId}/orders/${id}`));
+  }
+  sellerOrderAction(
+    businessId: string,
+    id: string,
+    action: 'approve' | 'reject' | 'ship' | 'complete' | 'cancel',
+    body: { note?: string; paid_method?: string },
+  ) {
+    return this.call<MarketOrder>(() => this.client.post(`/businesses/${businessId}/orders/${id}/${action}`, body));
+  }
+  myListings(businessId: string) {
+    return this.call<MarketListing[]>(() => this.client.get(`/businesses/${businessId}/listings`));
+  }
+  publishListing(businessId: string, productId: string, body: ListingDraft) {
+    return this.call<MarketListing>(() => this.client.put(`/businesses/${businessId}/listings/${productId}`, body));
+  }
+  unpublishListing(businessId: string, productId: string) {
+    return this.call<unknown>(() => this.client.delete(`/businesses/${businessId}/listings/${productId}`));
+  }
+
+  // ---- Payments, perks ---------------------------------------------------------
+
+  payOrder(orderId: string) {
+    return this.call<OnlinePayment & { authorization_url: string }>(() =>
+      this.client.post(`/marketplace/orders/${orderId}/pay`),
+    );
+  }
+  orderPayments(orderId: string) {
+    return this.call<OnlinePayment[]>(() => this.client.get(`/marketplace/orders/${orderId}/payments`));
+  }
+  verifyPayment(reference: string) {
+    return this.call<OnlinePayment>(() => this.client.post(`/marketplace/payments/${reference}/verify`));
+  }
+  listBanks() {
+    return this.call<{ code: string; name: string }[]>(() => this.client.get('/payments/banks'));
+  }
+  getPayoutAccount(businessId: string) {
+    return this.call<PayoutAccount>(() => this.client.get(`/businesses/${businessId}/payout-account`));
+  }
+  setPayoutAccount(businessId: string, bankCode: string, accountNumber: string) {
+    return this.call<PayoutAccount>(() =>
+      this.client.put(`/businesses/${businessId}/payout-account`, { bank_code: bankCode, account_number: accountNumber }),
+    );
+  }
+  listPerks() {
+    return this.call<{ disclosure: string; items: Perk[] }>(() => this.client.get('/perks'));
+  }
+  clickPerk(id: string) {
+    return this.call<{ url: string }>(() => this.client.post(`/perks/${id}/click`));
+  }
+
+  // ---- Chat -------------------------------------------------------------------
+
+  async listConversations(): Promise<APIResponse<Conversation[]>> {
+    try {
+      const response = await this.client.get('/chat/conversations');
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async listMessages(conversationId: string, after?: string): Promise<APIResponse<ChatMessage[]>> {
+    try {
+      const response = await this.client.get(`/chat/conversations/${conversationId}/messages`, {
+        params: after ? { after } : undefined,
+      });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async sendMessage(
+    conversationId: string,
+    body: string | null,
+    attachmentId?: string,
+  ): Promise<APIResponse<ChatMessage>> {
+    try {
+      const response = await this.client.post(`/chat/conversations/${conversationId}/messages`, {
+        ...(body ? { body } : {}),
+        ...(attachmentId ? { attachment_id: attachmentId } : {}),
+      });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /** Upload a recorded voice note (m4a). The server checks the file's real contents. */
+  async uploadVoiceNote(conversationId: string, uri: string): Promise<APIResponse<{ id: string }>> {
+    try {
+      const form = new FormData();
+      // React Native's FormData takes a file descriptor object rather than a Blob.
+      form.append('file', { uri, name: 'voice-note.m4a', type: 'audio/mp4' } as unknown as Blob);
+      const response = await this.client.post(`/chat/conversations/${conversationId}/attachments`, form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        transformRequest: (data) => data, // keep axios from turning FormData into JSON
+      });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /** Playback source for an attachment: downloads need the sign-in header. */
+  async attachmentSource(attachmentId: string): Promise<{ uri: string; headers: Record<string, string> }> {
+    const token = this.accessToken ?? (await SecureStore.getItemAsync('tradefair_access_token'));
     return {
-      success: false,
-      error: 'An unexpected error occurred.',
+      uri: `${API_BASE_URL}/chat/attachments/${attachmentId}`,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
     };
   }
+
+  async markConversationRead(conversationId: string): Promise<void> {
+    try {
+      await this.client.post(`/chat/conversations/${conversationId}/read`);
+    } catch {
+      // unread badges are a convenience; failing to clear one is not worth an error
+    }
+  }
+
+  /** Live updates. Resolves to a stop function; the token goes in the first frame, not the URL. */
+  async openChatSocket(onMessage: (m: ChatMessage) => void): Promise<() => void> {
+    const token = this.accessToken ?? (await SecureStore.getItemAsync('tradefair_access_token'));
+    if (!token) return () => {};
+    const ws = new WebSocket(`${API_BASE_URL.replace(/^http/, 'ws')}/chat/ws`);
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token }));
+    ws.onmessage = (event) => {
+      try {
+        const data = JSON.parse(String(event.data));
+        if (data.type === 'message') onMessage(data.message);
+      } catch {
+        // ignore malformed frames
+      }
+    };
+    return () => ws.close();
+  }
+
   // ---- Trade: products, sales, dashboard ------------------------------------
 
   async listProducts(businessId: string): Promise<APIResponse<Product[]>> {
@@ -938,6 +1278,31 @@ class APIService {
     }
   }
 
+  private handleError(error: any): APIResponse {
+    if (axios.isAxiosError(error)) {
+      const axiosError = error as AxiosError;
+      if (axiosError.response) {
+        return {
+          success: false,
+          status: axiosError.response.status,
+          error: (axiosError.response.data as any)?.detail?.message
+            || (typeof (axiosError.response.data as any)?.detail === 'string' ? (axiosError.response.data as any).detail : undefined)
+            || (axiosError.response.data as any)?.message
+            || 'Server error',
+        };
+      } else if (axiosError.request) {
+        return {
+          success: false,
+          error: 'Network error. Please check your connection.',
+        };
+      }
+    }
+
+    return {
+      success: false,
+      error: 'An unexpected error occurred.',
+    };
+  }
 
 }
 

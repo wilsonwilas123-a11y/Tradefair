@@ -167,6 +167,7 @@ async def seed_product(
     client: AsyncClient, token: str, business_id: str, *, name: str, price: int,
     cost: int | None = None, unit: str = "pc", sku: str | None = None,
     reorder_level: float | None = None, track_stock: bool = True,
+    category: str | None = None,
 ) -> dict:
     resp = await client.post(
         f"/api/v1/businesses/{business_id}/products",
@@ -179,6 +180,7 @@ async def seed_product(
             "cost_price_minor": cost,
             "reorder_level": reorder_level,
             "track_stock": track_stock,
+            **({"category": category} if category else {}),
         },
     )
     assert resp.status_code == 201, resp.text

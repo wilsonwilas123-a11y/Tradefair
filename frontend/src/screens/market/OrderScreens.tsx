@@ -1,0 +1,266 @@
+/** Order lists and the order page, for the buyer and for the seller's desk. */
+import React, { useCallback, useEffect, useState } from 'react';
+import { Alert, FlatList, Linking, RefreshControl, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import type { NavigationProp, RouteProp } from '@react-navigation/native';
+import { colors } from '@theme';
+import { formatNaira } from '@utils/format';
+import { apiService } from '../../services/api';
+import type { MarketOrder, OnlinePayment } from '../../services/api';
+import { Button, Chip, Header, STATUS_LABEL, styles } from './common';
+
+const FILTERS = [undefined, 'requested', 'approved', 'shipped', 'completed', 'rejected', 'cancelled'] as const;
+
+interface ListProps {
+  navigation: NavigationProp<any>;
+  /** Present for the seller's desk, absent for a buyer's own orders. */
+  businessId?: string;
+}
+
+export const OrderListScreen: React.FC<ListProps> = ({ navigation, businessId }) => {
+  const [status, setStatus] = useState<string | undefined>(businessId ? 'requested' : undefined);
+  const [orders, setOrders] = useState<MarketOrder[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const load = useCallback(async () => {
+    const res = businessId ? await apiService.sellerOrders(businessId, status) : await apiService.myOrders(status);
+    if (res.success && res.data) {
+      setOrders(res.data.items);
+      setError(null);
+    } else setError(res.error ?? 'Could not load orders.');
+  }, [businessId, status]);
+
+  useEffect(() => {
+    load();
+    const unsubscribe = navigation.addListener('focus', load); // refresh after acting on an order
+    return unsubscribe;
+  }, [load, navigation]);
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <Header title={businessId ? 'Order requests' : 'My orders'} onBack={() => navigation.goBack()} />
+      <View style={[styles.body, { paddingBottom: 0 }]}>
+        <View style={styles.wrap}>
+          {FILTERS.map((f) => (
+            <Chip key={f ?? 'all'} label={f ? STATUS_LABEL[f] : 'All'} on={status === f} onPress={() => setStatus(f)} />
+          ))}
+        </View>
+      </View>
+      <FlatList
+        data={orders}
+        keyExtractor={(o) => o.id}
+        contentContainerStyle={styles.body}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={async () => {
+              setRefreshing(true);
+              await load();
+              setRefreshing(false);
+            }}
+          />
+        }
+        ListEmptyComponent={<Text style={styles.empty}>{error ?? 'No orders here.'}</Text>}
+        renderItem={({ item }) => (
+          <TouchableOpacity
+            style={styles.card}
+            onPress={() =>
+              navigation.navigate('OrderDetail', { orderId: item.id, side: businessId ? 'seller' : 'buyer', businessId })
+            }
+          >
+            <Text style={styles.text}>
+              {item.order_number} · {businessId ? item.buyer?.name : item.seller?.name}
+            </Text>
+            <Text style={styles.muted}>
+              {item.items.length} item{item.items.length === 1 ? '' : 's'} · {STATUS_LABEL[item.status]}
+            </Text>
+            <Text style={styles.price}>{formatNaira(item.total_minor / 100)}</Text>
+          </TouchableOpacity>
+        )}
+      />
+    </SafeAreaView>
+  );
+};
+
+type DetailProps = {
+  navigation: NavigationProp<any>;
+  route: RouteProp<{ OrderDetail: { orderId: string; side: 'buyer' | 'seller'; businessId?: string } }, 'OrderDetail'>;
+};
+
+const PAID: { label: string; value?: string }[] = [
+  { label: 'Not paid yet' },
+  { label: 'Paid cash', value: 'cash' },
+  { label: 'Paid by transfer', value: 'transfer' },
+  { label: 'Paid by card', value: 'card' },
+];
+
+export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) => {
+  const { orderId, side, businessId } = route.params;
+  const [order, setOrder] = useState<MarketOrder | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState('');
+  const [paid, setPaid] = useState(PAID[0]);
+  const [busy, setBusy] = useState(false);
+  const [payments, setPayments] = useState<OnlinePayment[]>([]);
+
+  const loadPayments = useCallback(async () => {
+    if (side === 'buyer') {
+      const p = await apiService.orderPayments(orderId);
+      if (p.success && p.data) setPayments(p.data);
+    }
+  }, [side, orderId]);
+
+  const load = useCallback(async () => {
+    loadPayments();
+    const res =
+      side === 'seller' && businessId ? await apiService.sellerOrder(businessId, orderId) : await apiService.myOrder(orderId);
+    if (res.success && res.data) setOrder(res.data);
+    else setError(res.error ?? 'Could not load this order.');
+  }, [side, businessId, orderId, loadPayments]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const act = async (action: 'approve' | 'reject' | 'ship' | 'complete' | 'cancel' | 'received') => {
+    if ((action === 'reject' || (action === 'cancel' && side === 'seller')) && note.trim().length < 3) {
+      Alert.alert('Add a reason', 'Tell the buyer why, in a few words.');
+      return;
+    }
+    setBusy(true);
+    const res =
+      side === 'seller' && businessId
+        ? await apiService.sellerOrderAction(businessId, orderId, action as never, {
+            note: note.trim() || undefined,
+            ...(action === 'complete' && paid.value ? { paid_method: paid.value } : {}),
+          })
+        : await apiService.buyerOrderAction(orderId, action === 'received' ? 'received' : 'cancel');
+    setBusy(false);
+    if (res.success && res.data) {
+      setOrder(res.data);
+      setNote('');
+    } else Alert.alert('Could not update the order', res.error ?? 'Try again.');
+  };
+
+  const pay = async () => {
+    setBusy(true);
+    const res = await apiService.payOrder(orderId);
+    setBusy(false);
+    if (res.success && res.data) {
+      Linking.openURL(res.data.authorization_url).catch(() => Alert.alert('Could not open the payment page'));
+      loadPayments();
+    } else Alert.alert('Cannot pay online', res.error ?? 'Try again.');
+  };
+
+  // Back from the payment page: ask the server (which asks Paystack) rather than trusting the browser.
+  const checkPayment = async () => {
+    const open = payments.find((p) => p.status === 'initialized');
+    if (!open) return;
+    setBusy(true);
+    const res = await apiService.verifyPayment(open.reference);
+    setBusy(false);
+    await loadPayments();
+    if (res.success && res.data?.status !== 'success') Alert.alert('Not paid yet', 'We have not received this payment.');
+  };
+
+  const chat = async () => {
+    const code = order?.seller?.seller_code;
+    if (side === 'buyer' && code) {
+      const res = await apiService.startChat(code);
+      if (res.success && res.data) navigation.navigate('ChatThread', { conversation: res.data });
+    } else navigation.navigate('Messages');
+  };
+
+  if (!order) {
+    return (
+      <SafeAreaView style={styles.safe}>
+        <Header title="Order" onBack={() => navigation.goBack()} />
+        <Text style={styles.empty}>{error ?? 'Loading…'}</Text>
+      </SafeAreaView>
+    );
+  }
+
+  const s = order.status;
+  return (
+    <SafeAreaView style={styles.safe}>
+      <Header title={order.order_number} onBack={() => navigation.goBack()} />
+      <ScrollView contentContainerStyle={styles.body}>
+        <Text style={styles.h1}>{STATUS_LABEL[s]}</Text>
+        <Text style={styles.muted}>{side === 'seller' ? `From ${order.buyer?.name}` : `To ${order.seller?.name}`}</Text>
+        <View style={styles.card}>
+          {order.items.map((i, n) => (
+            <View key={n} style={styles.row}>
+              <Text style={[styles.text, styles.flex]}>
+                {i.quantity} {i.unit} × {i.description}
+              </Text>
+              <Text style={styles.text}>{formatNaira(i.line_total_minor / 100)}</Text>
+            </View>
+          ))}
+          <Text style={styles.price}>Total {formatNaira(order.total_minor / 100)}</Text>
+        </View>
+        {order.buyer_note ? <Text style={styles.text}>Buyer's note: {order.buyer_note}</Text> : null}
+        {order.seller_note ? <Text style={styles.text}>Seller's note: {order.seller_note}</Text> : null}
+
+        <Text style={styles.h2}>Progress</Text>
+        {order.history.map((h, n) => (
+          <Text key={n} style={styles.muted}>
+            {new Date(h.at).toLocaleString()} · {STATUS_LABEL[h.status] ?? h.status}
+            {h.note ? ` — ${h.note}` : ''}
+          </Text>
+        ))}
+
+        {(side === 'seller' && ['requested', 'approved', 'shipped'].includes(s)) ||
+        (side === 'buyer' && s === 'requested') ? (
+          <TextInput
+            style={styles.input}
+            value={note}
+            onChangeText={setNote}
+            placeholder={side === 'seller' ? 'Note or reason' : 'Reason (optional)'}
+            placeholderTextColor={colors.outline}
+            maxLength={500}
+          />
+        ) : null}
+
+        {side === 'seller' && s === 'requested' ? (
+          <>
+            <Button label="Approve" onPress={() => act('approve')} disabled={busy} />
+            <Button label="Decline" tone="danger" onPress={() => act('reject')} disabled={busy} />
+          </>
+        ) : null}
+        {side === 'seller' && s === 'approved' ? <Button label="Mark as shipped" onPress={() => act('ship')} disabled={busy} /> : null}
+        {side === 'seller' && (s === 'approved' || s === 'shipped') ? (
+          <>
+            <Text style={styles.h2}>Finish the order (records the sale)</Text>
+            <View style={styles.wrap}>
+              {PAID.map((p) => (
+                <Chip key={p.label} label={p.label} on={paid.label === p.label} onPress={() => setPaid(p)} />
+              ))}
+            </View>
+            <Button label="Complete and record sale" onPress={() => act('complete')} disabled={busy} />
+            <Button label="Cancel order" tone="danger" onPress={() => act('cancel')} disabled={busy} />
+          </>
+        ) : null}
+        {side === 'buyer' && s === 'requested' ? (
+          <Button label="Cancel request" tone="danger" onPress={() => act('cancel')} disabled={busy} />
+        ) : null}
+        {side === 'buyer' && s === 'shipped' ? (
+          <Button label="I received it" onPress={() => act('received')} disabled={busy} />
+        ) : null}
+        {side === 'buyer' && ['approved', 'shipped', 'completed'].includes(s) ? (
+          payments.some((p) => p.status === 'success') ? (
+            <Text style={styles.price}>Paid online · {formatNaira(payments.filter((p) => p.status === 'success').reduce((n, p) => n + p.amount_minor, 0) / 100)}</Text>
+          ) : (
+            <>
+              <Button label="Pay online" onPress={pay} disabled={busy} />
+              {payments.some((p) => p.status === 'initialized') ? (
+                <Button label="I've paid, check now" tone="plain" onPress={checkPayment} disabled={busy} />
+              ) : null}
+            </>
+          )
+        ) : null}
+        <Button label={side === 'buyer' ? 'Message seller' : 'Open messages'} tone="plain" onPress={chat} />
+      </ScrollView>
+    </SafeAreaView>
+  );
+};

@@ -1,0 +1,163 @@
+import math
+import re
+import statistics
+from datetime import timedelta
+from typing import Any
+
+from fastapi import HTTPException, status
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.time import as_utc, utc_now
+from app.modules.auth.models import User
+from app.modules.markets.models import Market, PriceReport
+from app.modules.trade.common import like_pattern, LIKE_ESCAPE
+from app.modules.trade.models import Product
+
+ROAD_FACTOR = 1.3          # straight line understates road distance; a stated assumption
+MAX_REPORTS_PER_DAY = 100
+
+
+def product_key(name: str) -> str:
+    return re.sub(r"\s+", " ", name.strip().lower())
+
+
+def km_between(a: tuple[float, float], b: tuple[float, float]) -> float:
+    """Straight-line distance (haversine) scaled by ROAD_FACTOR. An estimate, not a route."""
+    la1, lo1, la2, lo2 = map(math.radians, (*a, *b))
+    h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
+    return 2 * 6371.0 * math.asin(math.sqrt(h)) * ROAD_FACTOR
+
+
+async def add_market(db: AsyncSession, user: User, payload: dict[str, Any]) -> Market:
+    m = Market(created_by=user.id, **payload)
+    db.add(m)
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "That market is already listed in this city.") from exc
+    return m
+
+
+async def list_markets(db: AsyncSession, state: str | None, city: str | None) -> list[Market]:
+    stmt = select(Market).where(Market.is_active.is_(True)).order_by(Market.state, Market.city, Market.name)
+    if state:
+        stmt = stmt.where(func.lower(Market.state) == state.strip().lower())
+    if city:
+        stmt = stmt.where(func.lower(Market.city) == city.strip().lower())
+    return list(await db.scalars(stmt.limit(200)))
+
+
+async def report_price(db: AsyncSession, user: User, market_id: str, payload: dict[str, Any]) -> PriceReport:
+    if await db.get(Market, market_id) is None:
+        raise HTTPException(404, "Market not found.")
+    recent = await db.scalar(select(func.count(PriceReport.id)).where(
+        PriceReport.reporter_id == user.id, PriceReport.observed_at > utc_now() - timedelta(days=1)))
+    if (recent or 0) >= MAX_REPORTS_PER_DAY:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Daily price-report limit reached.")
+    r = PriceReport(market_id=market_id, product_key=product_key(payload["product_name"]),
+                    product_name=payload["product_name"].strip(), unit=payload["unit"].strip().lower(),
+                    price_minor=payload["price_minor"], reporter_id=user.id)
+    db.add(r)
+    await db.commit()
+    return r
+
+
+async def prices(db: AsyncSession, market_id: str, product: str | None) -> list[PriceReport]:
+    stmt = select(PriceReport).where(PriceReport.market_id == market_id).order_by(PriceReport.observed_at.desc())
+    if product:
+        stmt = stmt.where(PriceReport.product_key.ilike(like_pattern(product_key(product)), escape=LIKE_ESCAPE))
+    return list(await db.scalars(stmt.limit(100)))
+
+
+async def _market_prices(db: AsyncSession, key: str, unit: str | None, max_age_days: int) -> dict[str, list[PriceReport]]:
+    stmt = select(PriceReport).where(PriceReport.product_key == key,
+                                     PriceReport.observed_at >= utc_now() - timedelta(days=max_age_days))
+    if unit:
+        stmt = stmt.where(PriceReport.unit == unit)
+    by: dict[str, list[PriceReport]] = {}
+    for r in await db.scalars(stmt):
+        by.setdefault(r.market_id, []).append(r)
+    return by
+
+
+def _confidence(n: int) -> str:
+    return "high" if n >= 5 else "medium" if n >= 2 else "low"
+
+
+async def recommend(db: AsyncSession, *, product: str, unit: str | None, quantity: float,
+                    origin: tuple[float, float] | None, cost_per_km_minor: int, max_age_days: int,
+                    own_cost_minor: int | None) -> dict[str, Any]:
+    by = await _market_prices(db, product_key(product), unit, max_age_days)
+    markets = {m.id: m for m in await db.scalars(select(Market).where(Market.id.in_(list(by) or [""]), Market.is_active.is_(True)))}
+    rows = []
+    for mid, reports in by.items():
+        if mid not in markets:
+            continue
+        m = markets[mid]
+        median = int(statistics.median(r.price_minor for r in reports))  # one wild report cannot move it
+        km = km_between(origin, (m.latitude, m.longitude)) if origin else None
+        transport = int(km * cost_per_km_minor * 2) if km is not None else None  # there and back
+        goods = int(median * quantity)
+        rows.append({
+            "market_id": mid, "market": m.name, "city": m.city, "state": m.state,
+            "median_price_minor": median, "lowest_price_minor": min(r.price_minor for r in reports),
+            "reports": len(reports), "confidence": _confidence(len(reports)),
+            "latest_report_at": max(as_utc(r.observed_at) for r in reports),
+            "unit": reports[0].unit,
+            "distance_km": round(km, 1) if km is not None else None,
+            "transport_cost_minor": transport, "goods_cost_minor": goods,
+            "landed_cost_minor": goods + (transport or 0),
+            "vs_my_cost_pct": round((median - own_cost_minor) * 100 / own_cost_minor, 1) if own_cost_minor else None,
+        })
+    rows.sort(key=lambda r: r["landed_cost_minor"])
+    return {"product": product, "quantity": quantity,
+            "transport_included": origin is not None and cost_per_km_minor > 0,
+            "assumptions": {"road_factor": ROAD_FACTOR, "round_trip": True, "max_age_days": max_age_days},
+            "markets": rows}
+
+
+def plan_route(origin: tuple[float, float], stops: list[Market], cost_per_km_minor: int) -> dict[str, Any]:
+    """Nearest-neighbour order from the origin and back. Good for a handful of stops."""
+    remaining, here, order, total = list(stops), origin, [], 0.0
+    while remaining:
+        nxt = min(remaining, key=lambda m: km_between(here, (m.latitude, m.longitude)))
+        leg = km_between(here, (nxt.latitude, nxt.longitude))
+        order.append({"market_id": nxt.id, "market": nxt.name, "city": nxt.city, "leg_km": round(leg, 1)})
+        total += leg
+        here = (nxt.latitude, nxt.longitude)
+        remaining.remove(nxt)
+    if order:
+        back = km_between(here, origin)
+        order.append({"market_id": None, "market": "Back to start", "city": None, "leg_km": round(back, 1)})
+        total += back
+    return {"stops": order, "total_km": round(total, 1), "transport_cost_minor": int(total * cost_per_km_minor)}
+
+
+async def shopping_plan(db: AsyncSession, business_id: str, *, items: list[dict[str, Any]],
+                        origin: tuple[float, float], cost_per_km_minor: int, max_age_days: int) -> dict[str, Any]:
+    products = {p.id: p for p in await db.scalars(select(Product).where(
+        Product.business_id == business_id, Product.id.in_([i["product_id"] for i in items])))}
+    if len(products) != len({i["product_id"] for i in items}):
+        raise HTTPException(404, "Product not found.")
+    chosen: list[dict[str, Any]] = []
+    missing: list[str] = []
+    stop_ids: dict[str, Market] = {}
+    for item in items:
+        p = products[item["product_id"]]
+        rec = await recommend(db, product=p.name, unit=p.unit, quantity=item["quantity"], origin=None,
+                              cost_per_km_minor=0, max_age_days=max_age_days, own_cost_minor=p.avg_cost_minor)
+        if not rec["markets"]:
+            missing.append(p.name)
+            continue
+        best = min(rec["markets"], key=lambda r: r["goods_cost_minor"])
+        chosen.append({"product_id": p.id, "product": p.name, "quantity": item["quantity"], **{
+            k: best[k] for k in ("market_id", "market", "median_price_minor", "goods_cost_minor", "reports", "confidence")}})
+        stop_ids[best["market_id"]] = await db.get(Market, best["market_id"])
+    route = plan_route(origin, list(stop_ids.values()), cost_per_km_minor)
+    goods = sum(c["goods_cost_minor"] for c in chosen)
+    return {"items": chosen, "no_price_data_for": missing, "route": route, "goods_cost_minor": goods,
+            "estimated_total_minor": goods + route["transport_cost_minor"],
+            "note": "Estimates from trader-reported prices; confirm at the stall before buying."}

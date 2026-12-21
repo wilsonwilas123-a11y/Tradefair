@@ -47,6 +47,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import throttle
+from app.core.codes import CODE_LENGTH, generate_code, normalize_code
 from app.core.config import get_settings
 from app.core.deps import BusinessContext
 from app.core.sms import SmsDeliveryError, send_sms

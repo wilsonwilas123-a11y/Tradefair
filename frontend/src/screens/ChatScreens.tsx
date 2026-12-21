@@ -1,0 +1,374 @@
+/** Inbox and thread. Live over a socket, with polling as the safety net. */
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput,
+  TouchableOpacity, View,
+} from 'react-native';
+import {
+  createAudioPlayer, RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync,
+  useAudioRecorder, useAudioRecorderState,
+} from 'expo-audio';
+import type { AudioPlayer } from 'expo-audio';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import type { NavigationProp, RouteProp } from '@react-navigation/native';
+import { colors } from '@theme';
+import { formatNaira } from '@utils/format';
+import { apiService } from '../services/api';
+import { formatDuration, MAX_VOICE_SECONDS, MIN_VOICE_SECONDS } from '../utils/duration';
+import type { ChatMessage, Conversation } from '../services/api';
+
+export const ChatInboxScreen: React.FC<{ navigation: NavigationProp<any> }> = ({ navigation }) => {
+  const [rows, setRows] = useState<Conversation[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const res = await apiService.listConversations();
+    if (res.success && res.data) {
+      setRows(res.data);
+      setError(null);
+    } else {
+      setError(res.error ?? 'Could not load messages.');
+    }
+  }, []);
+
+  useEffect(() => {
+    load();
+    let stop = () => {};
+    apiService.openChatSocket(() => load()).then((close) => (stop = close));
+    const timer = setInterval(load, 15000);
+    return () => {
+      stop();
+      clearInterval(timer);
+    };
+  }, [load]);
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <View style={styles.header}>
+        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityRole="button">
+          <Text style={styles.link}>Back</Text>
+        </TouchableOpacity>
+        <Text style={styles.title}>Messages</Text>
+        <View style={{ width: 40 }} />
+      </View>
+      {error ? (
+        <View style={styles.center}>
+          <Text style={styles.error}>{error}</Text>
+          <TouchableOpacity onPress={load}>
+            <Text style={styles.link}>Try again</Text>
+          </TouchableOpacity>
+        </View>
+      ) : rows === null ? (
+        <View style={styles.center}>
+          <ActivityIndicator color={colors.primary} />
+        </View>
+      ) : (
+        <FlatList
+          data={rows}
+          keyExtractor={(c) => c.id}
+          ListEmptyComponent={<Text style={styles.empty}>No conversations yet.</Text>}
+          renderItem={({ item }) => (
+            <TouchableOpacity
+              style={styles.row}
+              onPress={() => navigation.navigate('ChatThread', { conversation: item })}
+            >
+              <View style={styles.flex}>
+                <Text style={styles.rowTitle}>
+                  {item.side === 'seller' ? item.buyer.name : item.business.name}
+                  {item.order_id ? '  · order' : ''}
+                </Text>
+                <Text style={styles.preview} numberOfLines={1}>
+                  {item.last_message ?? 'No messages yet'}
+                </Text>
+              </View>
+              {item.unread > 0 ? (
+                <View style={styles.badge}>
+                  <Text style={styles.badgeText}>{item.unread}</Text>
+                </View>
+              ) : null}
+            </TouchableOpacity>
+          )}
+        />
+      )}
+    </SafeAreaView>
+  );
+};
+
+/** Plays one voice note. The player is created on first tap, so a long thread loads nothing up front. */
+const VoiceBubble: React.FC<{ attachmentId: string; mine: boolean }> = ({ attachmentId, mine }) => {
+  const player = useRef<AudioPlayer | null>(null);
+  const [playing, setPlaying] = useState(false);
+  const [seconds, setSeconds] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(
+    () => () => {
+      player.current?.remove();
+      player.current = null;
+    },
+    [],
+  );
+
+  const toggle = async () => {
+    try {
+      if (!player.current) {
+        const source = await apiService.attachmentSource(attachmentId);
+        await setAudioModeAsync({ playsInSilentMode: true });
+        const p = createAudioPlayer(source);
+        p.addListener('playbackStatusUpdate', (status) => {
+          setPlaying(status.playing);
+          if (status.duration > 0) setSeconds(status.duration);
+          if (status.didJustFinish) {
+            setPlaying(false);
+            p.seekTo(0);
+          }
+        });
+        player.current = p;
+        p.play();
+        return;
+      }
+      if (player.current.playing) player.current.pause();
+      else player.current.play();
+    } catch {
+      setFailed(true);
+    }
+  };
+
+  return (
+    <TouchableOpacity style={styles.voice} onPress={toggle} accessibilityRole="button" accessibilityLabel="Voice note">
+      <Text style={[styles.voiceIcon, mine && styles.voiceMine]}>{playing ? '❚❚' : '▶'}</Text>
+      <Text style={[styles.bodyText, mine && styles.voiceMine]}>
+        {failed ? 'Could not play' : `Voice note${seconds ? ` · ${formatDuration(seconds)}` : ''}`}
+      </Text>
+    </TouchableOpacity>
+  );
+};
+
+interface ThreadProps {
+  navigation: NavigationProp<any>;
+  route: RouteProp<{ ChatThread: { conversation: Conversation } }, 'ChatThread'>;
+}
+
+export const ChatThreadScreen: React.FC<ThreadProps> = ({ navigation, route }) => {
+  const conversation = route.params.conversation;
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [text, setText] = useState('');
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const seen = useRef(new Set<string>());
+
+  // Voice notes: 64 kbps AAC in an m4a, which both platforms record and the server accepts.
+  const recorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, bitRate: 64000 });
+  const recState = useAudioRecorderState(recorder, 250);
+  const [recording, setRecording] = useState(false);
+  const stopping = useRef(false);
+
+  const merge = useCallback(
+    (incoming: ChatMessage[]) => {
+      const fresh = incoming.filter((m) => !seen.current.has(m.id));
+      if (fresh.length === 0) return;
+      fresh.forEach((m) => seen.current.add(m.id));
+      setMessages((prev) => [...prev, ...fresh].sort((a, b) => a.created_at.localeCompare(b.created_at)));
+      apiService.markConversationRead(conversation.id);
+    },
+    [conversation.id],
+  );
+
+  const poll = useCallback(async () => {
+    const res = await apiService.listMessages(conversation.id);
+    if (res.success && res.data) merge(res.data);
+    else if (!res.success) setError(res.error ?? 'Could not load messages.');
+  }, [conversation.id, merge]);
+
+  useEffect(() => {
+    poll();
+    let stop = () => {};
+    apiService
+      .openChatSocket((m) => m.conversation_id === conversation.id && merge([m]))
+      .then((close) => (stop = close));
+    const timer = setInterval(poll, 8000);
+    return () => {
+      stop();
+      clearInterval(timer);
+    };
+  }, [conversation.id, merge, poll]);
+
+  const send = async () => {
+    const body = text.trim();
+    if (!body || sending) return;
+    setSending(true);
+    const res = await apiService.sendMessage(conversation.id, body);
+    setSending(false);
+    if (res.success && res.data) {
+      setText('');
+      setError(null);
+      merge([res.data]);
+    } else {
+      setError(res.error ?? 'Message not sent.');
+    }
+  };
+
+  const startRecording = async () => {
+    const permission = await requestRecordingPermissionsAsync();
+    if (!permission.granted) {
+      Alert.alert('Microphone needed', 'Allow microphone access in Settings to send voice notes.');
+      return;
+    }
+    try {
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+      await recorder.prepareToRecordAsync();
+      recorder.record();
+      setRecording(true);
+    } catch {
+      Alert.alert('Could not start recording', 'Try again.');
+    }
+  };
+
+  const finishRecording = useCallback(
+    async (sendIt: boolean) => {
+      if (stopping.current) return;
+      stopping.current = true;
+      const seconds = recState.durationMillis / 1000;
+      try {
+        await recorder.stop();
+        await setAudioModeAsync({ allowsRecording: false });
+        const uri = recorder.uri;
+        setRecording(false);
+        if (!sendIt || !uri) return;
+        if (seconds < MIN_VOICE_SECONDS) {
+          Alert.alert('Too short', 'Hold on a little longer to record a voice note.');
+          return;
+        }
+        setSending(true);
+        const up = await apiService.uploadVoiceNote(conversation.id, uri);
+        const sent = up.success && up.data ? await apiService.sendMessage(conversation.id, null, up.data.id) : up;
+        if (sent.success && 'data' in sent && sent.data) {
+          merge([sent.data as ChatMessage]);
+          setError(null);
+        } else setError(sent.error ?? 'Voice note not sent.');
+      } catch {
+        setRecording(false);
+        setError('Voice note not sent.');
+      } finally {
+        setSending(false);
+        stopping.current = false;
+      }
+    },
+    [conversation.id, merge, recorder, recState.durationMillis],
+  );
+
+  // Stop on its own at the limit, so a forgotten recording cannot run on.
+  useEffect(() => {
+    if (recording && recState.durationMillis / 1000 >= MAX_VOICE_SECONDS) finishRecording(true);
+  }, [recording, recState.durationMillis, finishRecording]);
+
+  const title = conversation.side === 'seller' ? conversation.buyer.name : conversation.business.name;
+  return (
+    <SafeAreaView style={styles.safe}>
+      <View style={styles.header}>
+        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityRole="button">
+          <Text style={styles.link}>Back</Text>
+        </TouchableOpacity>
+        <Text style={styles.title}>{title}</Text>
+        <View style={{ width: 40 }} />
+      </View>
+      <FlatList
+        data={messages}
+        keyExtractor={(m) => m.id}
+        contentContainerStyle={styles.thread}
+        renderItem={({ item }) =>
+          item.kind === 'system' ? (
+            <Text style={styles.system}>{item.body}</Text>
+          ) : (
+            <View style={[styles.bubble, item.sender_side === conversation.side ? styles.mine : styles.theirs]}>
+              {item.listing ? (
+                <Text style={styles.product}>
+                  {item.listing.name}
+                  {item.listing.retail_price_minor != null ? ` · ${formatNaira(item.listing.retail_price_minor / 100)}` : ''}
+                </Text>
+              ) : null}
+              {item.kind === 'voice' && item.attachment ? (
+                <VoiceBubble attachmentId={item.attachment.id} mine={item.sender_side === conversation.side} />
+              ) : item.attachment ? (
+                <Text style={styles.product}>Attachment: {item.attachment.filename}</Text>
+              ) : null}
+              {item.body ? <Text style={styles.bodyText}>{item.body}</Text> : null}
+            </View>
+          )
+        }
+      />
+      {error ? <Text style={styles.error}>{error}</Text> : null}
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        {recording ? (
+          <View style={styles.composer}>
+            <Text style={[styles.flex, styles.recording]}>
+              ● Recording {formatDuration(recState.durationMillis / 1000)} / {formatDuration(MAX_VOICE_SECONDS)}
+            </Text>
+            <TouchableOpacity onPress={() => finishRecording(false)} accessibilityRole="button">
+              <Text style={styles.link}>Cancel</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => finishRecording(true)} accessibilityRole="button">
+              <Text style={styles.link}>Send</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
+          <View style={styles.composer}>
+            <TextInput
+              style={[styles.input, styles.flex]}
+              value={text}
+              onChangeText={setText}
+              placeholder="Write a message"
+              placeholderTextColor={colors.outline}
+              maxLength={2000}
+              multiline
+            />
+            {text.trim() ? (
+              <TouchableOpacity onPress={send} disabled={sending} accessibilityRole="button">
+                <Text style={[styles.link, sending && styles.dim]}>Send</Text>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                onPress={startRecording}
+                disabled={sending}
+                accessibilityRole="button"
+                accessibilityLabel="Record a voice note"
+              >
+                <Text style={[styles.link, sending && styles.dim]}>🎤 Voice</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+};
+
+const styles = StyleSheet.create({
+  safe: { flex: 1, backgroundColor: '#FFFFFF' },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16 },
+  title: { fontSize: 18, fontWeight: '700', color: colors.onSurface },
+  link: { color: colors.primary, fontWeight: '600' },
+  dim: { opacity: 0.4 },
+  flex: { flex: 1 },
+  center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
+  row: { flexDirection: 'row', alignItems: 'center', padding: 16, borderBottomWidth: 1, borderBottomColor: colors.outlineVariant },
+  rowTitle: { fontSize: 15, fontWeight: '600', color: colors.onSurface },
+  preview: { fontSize: 13, color: colors.onSurfaceVariant, marginTop: 2 },
+  badge: { backgroundColor: colors.primary, borderRadius: 10, minWidth: 20, paddingHorizontal: 6, alignItems: 'center' },
+  badgeText: { color: colors.onPrimary, fontSize: 12, fontWeight: '700' },
+  empty: { textAlign: 'center', color: colors.onSurfaceVariant, marginTop: 40 },
+  error: { color: '#B91C1C', textAlign: 'center', padding: 8 },
+  thread: { padding: 16, gap: 8 },
+  system: { textAlign: 'center', color: colors.onSurfaceVariant, fontSize: 12 },
+  bubble: { maxWidth: '80%', borderRadius: 14, padding: 10, gap: 4 },
+  mine: { alignSelf: 'flex-end', backgroundColor: colors.primary },
+  theirs: { alignSelf: 'flex-start', backgroundColor: '#F1F3F4' },
+  bodyText: { fontSize: 15, color: colors.onSurface },
+  product: { fontSize: 13, fontWeight: '700', color: colors.onSurface },
+  voice: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  voiceIcon: { fontSize: 16, color: colors.primary },
+  voiceMine: { color: colors.onPrimary },
+  recording: { color: '#B91C1C', fontWeight: '600' },
+  composer: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderTopWidth: 1, borderTopColor: colors.outlineVariant },
+  input: { borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 12, padding: 10, maxHeight: 100, color: colors.onSurface },
+});

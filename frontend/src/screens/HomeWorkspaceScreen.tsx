@@ -18,6 +18,14 @@ const actions: { title: string; icon: IconName; route: string }[] = [
   { title: 'Storefront', icon: 'storefront', route: 'Storefront' },
   { title: 'Debt Ledger', icon: 'account-balance-wallet', route: 'DebtBook' },
   { title: 'Invitations', icon: 'mail-outline', route: 'Invitations' },
+  // The marketplace doors. Registered in App.tsx's workspace stage; without these
+  // tiles the buyer-side screens exist but nothing in the workspace can reach them.
+  { title: 'Order requests', icon: 'shopping-bag', route: 'SellerOrders' },
+  { title: 'Sell on marketplace', icon: 'sell', route: 'MyListings' },
+  { title: 'Browse marketplace', icon: 'explore', route: 'MarketHome' },
+  { title: 'Get paid online', icon: 'account-balance', route: 'PayoutAccount' },
+  { title: 'Tools & perks', icon: 'redeem', route: 'Perks' },
+  { title: 'Messages', icon: 'chat', route: 'Messages' },
 ];
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' });
 

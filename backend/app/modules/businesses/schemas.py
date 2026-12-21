@@ -3,7 +3,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.modules.auth.schemas import _EMAIL_RE, normalize_phone
+from app.modules.auth.schemas import _EMAIL_RE
 
 from app.modules.businesses.models import OperatingType, VerificationStatus
 

@@ -20,6 +20,18 @@ test('owners go to setup and visitors stay signed out', () => {
   expect(rootStage({ ...base, isAuthenticated: false })).toBe('signedOut');
 });
 
+test('a buyer without a business shops; owning a business still wins', () => {
+  expect(rootStage({ ...base, buyerIntent: true })).toBe('shopping');
+  expect(rootStage({ ...base, buyerIntent: true, hasBusiness: true })).toBe('workspace');
+});
+
+test('shopping also waits on verification, but a code joiner may browse', () => {
+  expect(rootStage({ ...base, buyerIntent: true, phoneVerified: false })).toBe('verifying');
+  expect(
+    rootStage({ ...base, buyerIntent: true, joinIntent: true, phoneVerified: false }),
+  ).toBe('joining');
+});
+
 test('an unverified number is verified before business setup', () => {
   expect(rootStage({ ...base, phoneVerified: false })).toBe('verifying');
 });

@@ -23,3 +23,10 @@ The code is a bearer credential: whoever holds it can join with that role.
 
 Staff who joined by code can use that business's workspace without a verified
 phone number. This does not apply to any other business or to creating one.
+
+
+## Reports
+
+Reports need `reports:read` (the customer statement needs `financials:read`).
+They are read-only, exclude voided records and honour a member's branch. Supplier
+bills are business-wide, so payables aging never takes a branch.

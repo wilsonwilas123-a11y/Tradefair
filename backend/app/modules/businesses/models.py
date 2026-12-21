@@ -53,6 +53,9 @@ ALL_PERMISSIONS: tuple[str, ...] = (
     "employees:manage",
     "roles:manage",
     "reports:read",
+    # Marketplace: what the shop publishes, and who may answer buyers' order requests.
+    "listings:manage",
+    "orders:manage",
     "business:manage",
 )
 

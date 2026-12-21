@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core import throttle
 from app.core.config import get_settings
 from app.core.deps import get_current_session_id, get_current_user, require_full_access
-from app.core.rate_limit import login_attempt_limiter, otp_request_limiter
+from app.core.rate_limit import login_attempt_limiter
 from app.core.security_middleware import (
     ip_blocker,
     validate_password_strength,

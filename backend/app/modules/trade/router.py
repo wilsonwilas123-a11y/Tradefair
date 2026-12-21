@@ -16,7 +16,8 @@ Note what has no route: editing a sale, its lines, a payment or a stock movement
 operations do not exist here because they must not exist anywhere.
 """
 
-from datetime import date
+from datetime import date, datetime
+from typing import Literal
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, status
@@ -29,9 +30,10 @@ from app.core.deps import (
     require_business_access,
     require_workspace_access,
 )
+from app.core.time import LAGOS_TZ
 from app.db.session import get_db
 from app.modules.auth.models import User
-from app.modules.trade import catalogue, counterparties, dashboard, ledger, sales
+from app.modules.trade import catalogue, counterparties, dashboard, insights, ledger, reports, sales
 from app.modules.trade.dashboard import window_bounds
 from app.modules.trade.models import AuditEvent, BillStatus, MovementKind, SaleStatus
 from app.modules.trade.schemas import (
@@ -553,3 +555,152 @@ async def list_audit_events(
         stmt = stmt.where(AuditEvent.entity_id == entity_id)
     rows = await db.scalars(stmt.order_by(AuditEvent.created_at.desc()).limit(limit))
     return [AuditEventOut.model_validate(row) for row in rows]
+
+
+# ------------------------------------------------- invoices and reports ----
+
+
+@router.get("/sales/{sale_id}/invoice")
+async def get_invoice(
+    sale_id: str,
+    ctx: BusinessContext = Depends(require_business_access("sales:read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """The sale as a printable invoice: seller, buyer, lines, payments, amount due."""
+    return await reports.invoice(db, ctx.business, sale_id, branch_pin=ctx.branch_pin)
+
+
+@router.get("/customers/{customer_id}/statement")
+async def customer_statement(
+    customer_id: str,
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    ctx: BusinessContext = Depends(require_business_access("financials:read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    start = end = None
+    if date_from or date_to:
+        start, end, _ = window_bounds(date_from or date_to, date_to or date_from)
+    return await reports.customer_statement(db, ctx.business, customer_id, start=start, end=end)
+
+
+def _maybe_csv(name: str, rows: list[dict[str, Any]], fmt: str):
+    return reports.as_csv(f"{name}.csv", rows) if fmt == "csv" else rows
+
+
+@router.get("/reports/sales")
+async def sales_report(
+    group_by: Literal["day", "product", "customer", "payment_method", "branch"] = "day",
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    branch_id: str | None = Query(default=None, max_length=36),
+    format: Literal["json", "csv"] = "json",
+    ctx: BusinessContext = Depends(require_business_access("reports:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    start, end, _ = window_bounds(date_from, date_to)
+    rows = await reports.sales_report(
+        db, ctx.business.id, start=start, end=end, group_by=group_by,
+        branch_id=ctx.scope_branch(branch_id))
+    return _maybe_csv(f"sales-by-{group_by}", rows, format)
+
+
+@router.get("/reports/expenses")
+async def expense_report(
+    group_by: Literal["category", "day"] = "category",
+    date_from: date | None = Query(default=None),
+    date_to: date | None = Query(default=None),
+    branch_id: str | None = Query(default=None, max_length=36),
+    format: Literal["json", "csv"] = "json",
+    ctx: BusinessContext = Depends(require_business_access("reports:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    start, end, _ = window_bounds(date_from, date_to)
+    rows = await reports.expense_report(
+        db, ctx.business.id, start=start, end=end, group_by=group_by,
+        branch_id=ctx.scope_branch(branch_id))
+    return _maybe_csv(f"expenses-by-{group_by}", rows, format)
+
+
+@router.get("/reports/stock")
+async def stock_report(
+    branch_id: str | None = Query(default=None, max_length=36),
+    format: Literal["json", "csv"] = "json",
+    ctx: BusinessContext = Depends(require_business_access("reports:read")),
+    db: AsyncSession = Depends(get_db),
+):
+    """Stock on hand valued at cost and at selling price, with low-stock flags."""
+    result = await reports.stock_valuation(
+        db, ctx.business.id, branch_id=ctx.scope_branch(branch_id))
+    result["currency"] = ctx.business.currency
+    return reports.as_csv("stock.csv", result["products"]) if format == "csv" else result
+
+
+@router.get("/reports/receivables-aging")
+async def receivables_aging(
+    branch_id: str | None = Query(default=None, max_length=36),
+    ctx: BusinessContext = Depends(require_business_access("reports:read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    today = datetime.now(LAGOS_TZ).date()
+    return await reports.receivables_aging(
+        db, ctx.business.id, branch_id=ctx.scope_branch(branch_id), today=today)
+
+
+@router.get("/reports/payables-aging")
+async def payables_aging(
+    ctx: BusinessContext = Depends(require_business_access("reports:read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await reports.payables_aging(
+        db, ctx.business.id, today=datetime.now(LAGOS_TZ).date())
+
+
+# ------------------------------------------------- business intelligence ----
+
+
+@router.get("/insights/demand")
+async def demand_trends(
+    weeks: int = Query(default=8, ge=2, le=26),
+    branch_id: str | None = Query(default=None, max_length=36),
+    ctx: BusinessContext = Depends(require_business_access("reports:read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Weekly units per product, with whether demand is rising, steady or falling."""
+    return await insights.demand_trends(db, ctx.business.id, weeks=weeks, branch_id=ctx.scope_branch(branch_id))
+
+
+@router.get("/insights/stock-forecast")
+async def stock_forecast(
+    days: int = Query(default=28, ge=7, le=180),
+    branch_id: str | None = Query(default=None, max_length=36),
+    ctx: BusinessContext = Depends(require_business_access("reports:read")),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Days of cover and the expected stock-out date, from recent average daily sales."""
+    return await insights.stock_forecast(db, ctx.business.id, days=days, branch_id=ctx.scope_branch(branch_id))
+
+
+@router.get("/insights/profit")
+async def profit_insights(
+    days: int = Query(default=30, ge=7, le=365),
+    branch_id: str | None = Query(default=None, max_length=36),
+    ctx: BusinessContext = Depends(require_business_access("reports:read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await insights.profit_insights(db, ctx.business.id, days=days, branch_id=ctx.scope_branch(branch_id))
+
+
+@router.get("/insights/purchasing")
+async def purchase_recommendations(
+    days: int = Query(default=28, ge=7, le=180),
+    lead_time_days: int = Query(default=7, ge=0, le=60),
+    cover_days: int = Query(default=14, ge=1, le=90),
+    branch_id: str | None = Query(default=None, max_length=36),
+    ctx: BusinessContext = Depends(require_business_access("reports:read")),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """What to buy, how much, and roughly what it costs, with the reasoning for each line."""
+    return await insights.purchase_recommendations(
+        db, ctx.business.id, days=days, lead_time_days=lead_time_days, cover_days=cover_days,
+        branch_id=ctx.scope_branch(branch_id))

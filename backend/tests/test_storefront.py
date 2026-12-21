@@ -29,7 +29,7 @@ MANAGE_ALL = [
     "sales:create", "sales:read", "sales:edit", "sales:delete", "financials:read",
     "inventory:read", "inventory:manage", "stock_transfers:approve", "customers:read",
     "customers:manage", "suppliers:read", "suppliers:manage", "expenses:manage",
-    "employees:read", "employees:manage", "roles:manage", "reports:read", "business:manage",
+    "employees:read", "employees:manage", "roles:manage", "reports:read", "listings:manage", "orders:manage", "business:manage",
 ]
 
 

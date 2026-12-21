@@ -32,6 +32,8 @@ def main() -> int:
             "SMS_PROVIDER_API_KEY": "",
         }
         subprocess.run([sys.executable, "scripts/jwt_keys.py", "rotate"], env=env, check=True)
+        # Production does not create tables itself: migrate as a deployment would.
+        subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], env=env, check=True)
         env["APP_ENV"] = "production"
         server = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "app.main:app", "--port", PORT], env=env

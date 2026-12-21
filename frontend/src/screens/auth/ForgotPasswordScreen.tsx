@@ -17,11 +17,19 @@ import { goBackSafe } from './authBack';
 interface ForgotPasswordScreenProps {
   navigation: NavigationProp<ParamListBase>;
   onForgotPassword: (identifier: string, identifierType: 'phone' | 'email', countryCode?: string) => Promise<void>;
+  onConfirmReset: (
+    identifier: string,
+    identifierType: 'phone' | 'email',
+    code: string,
+    newPassword: string,
+    countryCode?: string,
+  ) => Promise<void>;
 }
 
 export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
   navigation,
   onForgotPassword,
+  onConfirmReset,
 }) => {
   const authTokens = useAuthTokens();
   const styles = makeStyles(authTokens);
@@ -33,6 +41,11 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
   const [dialCode, setDialCode] = useState('234');
   const [countryPickerVisible, setCountryPickerVisible] = useState(false);
   const [loading, setLoading] = useState(false);
+  // Set once a code has been requested; the screen then asks for the code and new password.
+  const [sentTo, setSentTo] = useState<string | null>(null);
+  const [code, setCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmError, setConfirmError] = useState<string | undefined>(undefined);
 
   const handleModeChange = useCallback((nextMode: 'phone' | 'email') => {
     setMode(nextMode);
@@ -102,14 +115,32 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
     setLoading(true);
     try {
       await onForgotPassword(target, mode, countryCode);
-      Alert.alert(
-        'Reset link sent',
-        'Check your phone or email for a password reset link.',
-        [{ text: 'OK', onPress: () => goBackSafe(navigation, 'Login') }],
-      );
+      setSentTo(target);
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : 'Could not send reset link. Please try again.';
+      const message = error instanceof Error ? error.message : 'Could not send the reset code. Please try again.';
       Alert.alert('Failed to send', message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleConfirm = async () => {
+    if (loading || !sentTo) {
+      return;
+    }
+    if (code.trim().length < 8 || newPassword.length < 8) {
+      setConfirmError('Enter the code from your message and a password of at least 8 characters.');
+      return;
+    }
+    setConfirmError(undefined);
+    setLoading(true);
+    try {
+      await onConfirmReset(sentTo, mode, code.trim(), newPassword, countryCode);
+      Alert.alert('Password updated', 'Sign in with your new password.', [
+        { text: 'OK', onPress: () => goBackSafe(navigation, 'Login') },
+      ]);
+    } catch (error: unknown) {
+      setConfirmError(error instanceof Error ? error.message : 'Could not reset the password.');
     } finally {
       setLoading(false);
     }
@@ -130,9 +161,44 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
         showBack
         onBack={() => goBackSafe(navigation, 'Login')}
         title="Reset password"
-        subtitle="Enter your phone or email and we'll send you a link to reset your password."
+        subtitle="Enter your phone or email and we'll send you a code to reset your password."
         footer={footer}
       >
+        {sentTo ? (
+          <View style={styles.form} testID="confirm-form">
+            <AnimatedInput
+              label="Reset code"
+              value={code}
+              onChangeText={(text: string) => {
+                setCode(text.toUpperCase());
+                setConfirmError(undefined);
+              }}
+              placeholder="XXXX-XXXX-XXXX"
+              autoCapitalize="characters"
+              autoCorrect={false}
+            />
+            <AnimatedInput
+              label="New password"
+              value={newPassword}
+              onChangeText={(text: string) => {
+                setNewPassword(text);
+                setConfirmError(undefined);
+              }}
+              secureTextEntry
+              autoCapitalize="none"
+              error={confirmError}
+            />
+            <TouchableOpacity
+              style={[styles.primaryButton, loading && styles.disabled]}
+              onPress={handleConfirm}
+              disabled={loading}
+              activeOpacity={0.82}
+              testID="confirm-reset-button"
+            >
+              <Text style={styles.primaryButtonText}>{loading ? 'Saving…' : 'Set new password'}</Text>
+            </TouchableOpacity>
+          </View>
+        ) : (
         <View style={styles.form} testID="forgot-form">
           <View style={styles.modeRow} accessibilityRole="tablist">
             {(['phone', 'email'] as const).map((option) => {
@@ -217,13 +283,14 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
             testID="reset-button"
           >
             <Text style={styles.primaryButtonText}>
-              {loading ? 'Sending…' : 'Send Reset Link'}
+              {loading ? 'Sending…' : 'Send Reset Code'}
             </Text>
             {!loading && (
               <Ionicons name="arrow-forward" size={scaleFont(16)} color={authTokens.colors.buttonPrimaryText} />
             )}
           </TouchableOpacity>
         </View>
+        )}
       </AuthLayout>
 
       {/* Modal lives outside the form so it can't add an empty gap row */}

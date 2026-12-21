@@ -39,7 +39,7 @@ ALL_BUT_ROLES = [
     "sales:create", "sales:read", "sales:edit", "sales:delete", "financials:read",
     "inventory:read", "inventory:manage", "stock_transfers:approve", "customers:read",
     "customers:manage", "suppliers:read", "suppliers:manage", "expenses:manage",
-    "employees:read", "employees:manage", "business:manage", "reports:read",
+    "employees:read", "employees:manage", "business:manage", "reports:read", "listings:manage", "orders:manage",
 ]
 
 

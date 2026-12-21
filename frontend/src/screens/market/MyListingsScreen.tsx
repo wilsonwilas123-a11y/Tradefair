@@ -1,0 +1,165 @@
+/** The seller's side: choose which products buyers can see, and set wholesale prices. */
+import React, { useCallback, useEffect, useState } from 'react';
+import { Alert, FlatList, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import type { NavigationProp, RouteProp } from '@react-navigation/native';
+import { colors } from '@theme';
+import { formatNaira, parseNaira } from '@utils/format';
+import { apiService } from '../../services/api';
+import type { MarketListing, PriceTier, Product } from '../../services/api';
+import { Button, Header, styles } from './common';
+
+interface Row {
+  product: Product;
+  listing: MarketListing | undefined;
+}
+
+export const MyListingsScreen: React.FC<{ navigation: NavigationProp<any>; businessId: string }> = ({
+  navigation,
+  businessId,
+}) => {
+  const [rows, setRows] = useState<Row[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    const [products, listings] = await Promise.all([apiService.listProducts(businessId), apiService.myListings(businessId)]);
+    if (!products.success || !products.data) return setError(products.error ?? 'Could not load products.');
+    if (listings.status === 403) return setError('You do not have permission to manage listings.');
+    const byProduct = new Map((listings.data ?? []).map((l) => [l.product_id, l]));
+    setRows(products.data.map((p) => ({ product: p, listing: byProduct.get(p.id) })));
+    setError(null);
+  }, [businessId]);
+
+  useEffect(() => {
+    load();
+    return navigation.addListener('focus', load);
+  }, [load, navigation]);
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <Header title="Marketplace listings" onBack={() => navigation.goBack()} />
+      <FlatList
+        data={rows ?? []}
+        keyExtractor={(r) => r.product.id}
+        contentContainerStyle={styles.body}
+        ListEmptyComponent={<Text style={styles.empty}>{error ?? (rows ? 'Add products first.' : 'Loading…')}</Text>}
+        renderItem={({ item }) => (
+          <TouchableOpacity style={styles.card} onPress={() => navigation.navigate('ListingEditor', { product: item.product, listing: item.listing })}>
+            <Text style={styles.text}>{item.product.name}</Text>
+            <Text style={styles.muted}>
+              {item.listing
+                ? item.listing.is_published
+                  ? item.listing.publicly_visible
+                    ? 'Published'
+                    : 'Published, but your storefront is hidden'
+                  : 'Saved, not published'
+                : 'Not listed'}
+              {item.listing?.wholesale_tiers.length ? ` · ${item.listing.wholesale_tiers.length} wholesale tiers` : ''}
+            </Text>
+          </TouchableOpacity>
+        )}
+      />
+    </SafeAreaView>
+  );
+};
+
+type EditorProps = {
+  navigation: NavigationProp<any>;
+  businessId: string;
+  route: RouteProp<{ ListingEditor: { product: Product; listing?: MarketListing } }, 'ListingEditor'>;
+};
+
+export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, businessId, route }) => {
+  const { product, listing } = route.params;
+  const [description, setDescription] = useState(listing?.description ?? '');
+  const [minQty, setMinQty] = useState(String(listing?.min_order_quantity ?? 1));
+  const [published, setPublished] = useState(listing?.is_published ?? true);
+  const [tiers, setTiers] = useState<{ qty: string; price: string }[]>(
+    (listing?.wholesale_tiers ?? []).map((t) => ({ qty: String(t.min_quantity), price: String(t.unit_price_minor / 100) })),
+  );
+  const [busy, setBusy] = useState(false);
+
+  const save = async () => {
+    const price_tiers: PriceTier[] = tiers
+      .filter((t) => t.qty.trim() && t.price.trim())
+      .map((t) => ({ min_quantity: Number(t.qty), unit_price_minor: Math.round(parseNaira(t.price) * 100) }));
+    if (price_tiers.some((t) => !(t.min_quantity > 0) || !(t.unit_price_minor > 0))) {
+      Alert.alert('Check the wholesale prices', 'Each tier needs a quantity and a price above zero.');
+      return;
+    }
+    setBusy(true);
+    const res = await apiService.publishListing(businessId, product.id, {
+      description: description.trim() || null,
+      min_order_quantity: Number(minQty) > 0 ? Number(minQty) : 1,
+      is_published: published,
+      price_tiers,
+    });
+    setBusy(false);
+    if (res.success) navigation.goBack();
+    else Alert.alert('Not saved', res.error ?? 'Try again.');
+  };
+
+  const remove = async () => {
+    setBusy(true);
+    const res = await apiService.unpublishListing(businessId, product.id);
+    setBusy(false);
+    if (res.success) navigation.goBack();
+    else Alert.alert('Could not remove', res.error ?? 'Try again.');
+  };
+
+  return (
+    <SafeAreaView style={styles.safe}>
+      <Header title={product.name} onBack={() => navigation.goBack()} />
+      <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+        <Text style={styles.muted}>
+          Retail price:{' '}
+          {product.sale_price_minor != null ? formatNaira(product.sale_price_minor / 100) : 'not set (add a wholesale tier)'}
+        </Text>
+        <TextInput
+          style={[styles.input, { minHeight: 80 }]}
+          value={description}
+          onChangeText={setDescription}
+          placeholder="Description buyers will see"
+          placeholderTextColor={colors.outline}
+          multiline
+          maxLength={2000}
+        />
+        <Text style={styles.h2}>Minimum order ({product.unit})</Text>
+        <TextInput style={styles.input} value={minQty} onChangeText={setMinQty} keyboardType="decimal-pad" />
+        <Text style={styles.h2}>Wholesale prices</Text>
+        <Text style={styles.muted}>From this quantity, each unit costs this much. Prices must not rise as quantity grows.</Text>
+        {tiers.map((t, i) => (
+          <View key={i} style={styles.row}>
+            <TextInput
+              style={[styles.input, styles.flex]}
+              value={t.qty}
+              keyboardType="decimal-pad"
+              placeholder="From qty"
+              placeholderTextColor={colors.outline}
+              onChangeText={(v) => setTiers(tiers.map((x, j) => (j === i ? { ...x, qty: v } : x)))}
+            />
+            <TextInput
+              style={[styles.input, styles.flex]}
+              value={t.price}
+              keyboardType="decimal-pad"
+              placeholder="Each (₦)"
+              placeholderTextColor={colors.outline}
+              onChangeText={(v) => setTiers(tiers.map((x, j) => (j === i ? { ...x, price: v } : x)))}
+            />
+            <TouchableOpacity onPress={() => setTiers(tiers.filter((_, j) => j !== i))}>
+              <Text style={styles.link}>Remove</Text>
+            </TouchableOpacity>
+          </View>
+        ))}
+        <Button label="Add wholesale tier" tone="plain" onPress={() => setTiers([...tiers, { qty: '', price: '' }])} />
+        <View style={styles.row}>
+          <Text style={[styles.text, styles.flex]}>Visible to buyers</Text>
+          <Switch value={published} onValueChange={setPublished} />
+        </View>
+        <Button label={busy ? 'Saving…' : 'Save'} onPress={save} disabled={busy} />
+        {listing ? <Button label="Remove from marketplace" tone="danger" onPress={remove} disabled={busy} /> : null}
+        <Text style={styles.muted}>Photo upload is not in the app yet.</Text>
+      </ScrollView>
+    </SafeAreaView>
+  );
+};

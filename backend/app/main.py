@@ -3,12 +3,12 @@ from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
 import logging
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 import time
 
-from app.core.config import get_settings, secret_is_dev_default
+from app.core.config import LOCAL_ENVIRONMENTS, get_settings, secret_is_dev_default
 from app.core.keys import KeySetError, get_keyset, refresh_remote_jwks
 from app.core.security_middleware import SecurityMiddleware, rate_limit_middleware
 from app.core.time import lagos_now
@@ -16,6 +16,13 @@ from app.db.base import Base
 from app.db.session import engine
 from app.modules.auth.router import router as auth_router
 from app.modules.billing.router import router as billing_router
+from app.modules.communication.router import router as chat_router
+from app.modules.markets.router import router as markets_router
+from app.modules.partners.router import router as partners_router
+from app.modules.payments.router import router as payments_router
+from app.modules.perks.router import router as perks_router
+from app.modules.marketplace.router import public_router as marketplace_public_router
+from app.modules.marketplace.router import seller_router as marketplace_seller_router
 from app.modules.trade.router import router as trade_router
 from app.modules.businesses.router import router as businesses_router
 from app.modules.invitations.router import (
@@ -27,6 +34,12 @@ from app.modules.system.router import router as system_router
 
 # Ensure all models are registered on Base.metadata
 import app.core.throttle  # noqa: F401
+import app.modules.marketplace.models  # noqa: F401
+import app.modules.communication.models  # noqa: F401
+import app.modules.markets.models  # noqa: F401
+import app.modules.partners.models  # noqa: F401
+import app.modules.payments.models  # noqa: F401
+import app.modules.perks.models  # noqa: F401
 import app.modules.auth.models  # noqa: F401
 import app.modules.billing.models  # noqa: F401  (plans, subscriptions, audit trail)
 import app.modules.trade.models  # noqa: F401  (products, stock, sales, expenses, bills)
@@ -57,10 +70,12 @@ async def _jwks_refresh_loop() -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-
     settings = get_settings()
+    # Outside a local sandbox the schema belongs to Alembic. Creating tables here as well
+    # made the next migration fail with "already exists".
+    if settings.APP_ENV in LOCAL_ENVIRONMENTS:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
     task: asyncio.Task | None = None
     if settings.JWT_JWKS_URL:
         try:
@@ -173,6 +188,13 @@ def create_app() -> FastAPI:
     app.include_router(businesses_router, prefix=settings.API_V1_PREFIX)
     app.include_router(billing_router, prefix=settings.API_V1_PREFIX)
     app.include_router(trade_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(marketplace_public_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(marketplace_seller_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(chat_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(markets_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(partners_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(payments_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(perks_router, prefix=settings.API_V1_PREFIX)
     # Invitations live in their own module but wear three prefixes: the owner surface hangs off
     # /businesses/{id}, the invitee surface is /me/invitations, and the invite link resolves
     # without any authentication. Mounted after the businesses router so the existing

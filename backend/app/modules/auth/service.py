@@ -12,12 +12,11 @@ from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.codes import generate_code, normalize_code
 from app.core.config import LOCAL_ENVIRONMENTS, get_settings
 from app.core.rate_limit import otp_request_limiter
 from app.core.security import (
-    PASSWORD_RESET,
     create_access_token,
-    create_password_reset_token,
     create_refresh_token,
     decode_token,
     hash_secret,
@@ -569,9 +568,11 @@ async def request_password_reset(
         return PasswordResetResponse(message=_RESET_GENERIC_MESSAGE)
 
     ttl = settings.PASSWORD_RESET_TOKEN_TTL_MINUTES
-    reset_token = create_password_reset_token(subject=user.id, ttl_minutes=ttl)
+    # A short code, not a JWT: it travels by SMS and is typed by hand. Safety comes from
+    # the hash at rest, the expiry and the attempt cap, not from the token's length.
+    reset_token = generate_code()
 
-    user.password_reset_hash = hash_secret(reset_token)
+    user.password_reset_hash = hash_secret(normalize_code(reset_token))
     user.password_reset_expires_at = utc_now() + timedelta(minutes=ttl)
     user.password_reset_attempts = 0
     await db.commit()
@@ -647,19 +648,7 @@ async def confirm_password_reset(
             user.password_reset_attempts = 0
         await db.commit()
 
-    try:
-        claims = decode_token(payload.token)
-    except Exception:
-        verify_secret(payload.token, user.password_reset_hash)
-        await _count_failure()
-        raise invalid
-
-    if claims.get("type") != PASSWORD_RESET or claims.get("sub") != user.id:
-        verify_secret(payload.token, user.password_reset_hash)
-        await _count_failure()
-        raise invalid
-
-    if not verify_secret(payload.token, user.password_reset_hash):
+    if not verify_secret(normalize_code(payload.token), user.password_reset_hash):
         await _count_failure()
         raise invalid
 

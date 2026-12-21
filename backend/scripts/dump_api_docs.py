@@ -16,7 +16,6 @@ human and preserved, which is the reason for the markers rather than a full rewr
 
 import argparse
 import asyncio
-import re
 import sys
 from collections import defaultdict
 from pathlib import Path

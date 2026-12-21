@@ -284,7 +284,7 @@ class PasswordResetResponse(BaseModel):
 class PasswordResetConfirm(BaseModel):
     identifier: str = Field(..., min_length=3, max_length=255)
     identifier_type: Literal["phone", "email"]
-    token: str = Field(..., min_length=16, max_length=2048)
+    token: str = Field(..., min_length=8, max_length=64)
     new_password: str = Field(..., min_length=8, max_length=128)
     country_code: str = Field(default="NG", pattern=r"^[A-Za-z]{2}$")
 
