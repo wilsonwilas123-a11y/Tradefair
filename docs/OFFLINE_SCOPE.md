@@ -201,7 +201,7 @@ Pending entries are never dropped to make room. `enqueue` returns `ok: false` wi
 device refuses to write, and the screen says "Sale not saved" instead of "Saved on this device" — a
 queue that lies about storing a sale is worse than no queue.
 
-Two bugs that only the manager tests (`src/services/__tests__/outbox.test.ts`) could have caught,
+Three bugs that only the manager tests (`src/services/__tests__/outbox.test.ts`) could have caught,
 because both live in the wiring rather than in the decision table:
 
 1. **`bumpAll()` was a silent no-op on a cold start.** It marked "everything due now" inside a
@@ -211,6 +211,13 @@ because both live in the wiring rather than in the decision table:
 2. **`resetOutbox(businessId)` deleted the wrong business.** It cleared the mirror first and pruned
    after, so scoping one business's queue away destroyed another business's unsynced sales. Fix:
    prune, then persist what is kept.
+3. **`readThrough`'s 403 guard was a no-op.** Both sides of `if (res.status !== undefined)` returned
+   the same cached value, so the code did the opposite of its own comment: a trader whose access was
+   revoked kept seeing yesterday's product list, and a 404 business looked alive. The file header even
+   claimed "a cached value is only handed back when the network failed" — a claim nothing tested. Fix:
+   a refusal now returns `refused: true` with the fallback, and `src/services/__tests__/cache.test.ts`
+   holds seven assertions for it; reverting that one branch makes the suite fail, which is how I checked
+   the test has teeth rather than merely passing.
 
 Two outcome rules that are easy to get wrong and are covered by tests
 (`src/services/__tests__/outbox.test.ts`):
@@ -222,6 +229,13 @@ Two outcome rules that are easy to get wrong and are covered by tests
   stock refused, trader fixes the basket, records successfully — the strip must stop saying
   "1 unsynced — needs you" about a sale that is already in the books. The unique constraint made the
   stale entry harmless to the money; it was only ever a lie on screen.
+
+Cached reads are deliberately **not** wiped on sign-out: every key is scoped to a business id, and a
+business id only reaches a screen after `listMyBusinesses()` (a live call) hands it out, so a cached
+catalogue cannot be shown to someone the server would not list that business for. `clearBusiness()`
+exists for the case where a trader chooses to leave a business, not for logout hygiene. If a later
+build caches anything whose key is derivable without a server round-trip, that decision has to be
+revisited — it is the only thing keeping this safe.
 
 Sign-out now calls `resetOutbox()` (no argument): the **mirror** is dropped so the next account on
 the handset cannot see or send the previous account's sales under a token that does not own them,
