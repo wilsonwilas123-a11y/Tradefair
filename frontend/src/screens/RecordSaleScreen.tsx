@@ -14,14 +14,16 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
-import type { NavigationProp } from '@react-navigation/native';
+import type { NavigationProp, RouteProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
 import { formatNaira, parseNaira } from '@utils/format';
 import { apiService } from '../services/api';
 import type { Product } from '../services/api';
+import { BusinessCalculator } from '../components/common/BusinessCalculator';
 
 interface Props {
   navigation: NavigationProp<any>;
+  route?: RouteProp<any>;
   businessId: string;
 }
 
@@ -42,13 +44,17 @@ const METHODS: { label: string; method: 'cash' | 'transfer' | 'card' | null }[] 
 const newReference = () =>
   `app-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
-export const RecordSaleScreen: React.FC<Props> = ({ navigation, businessId }) => {
+export const RecordSaleScreen: React.FC<Props> = ({ navigation, route, businessId }) => {
   const colors = useTradeFairColors();
   const styles = makeStyles(colors);
   const [products, setProducts] = useState<Product[]>([]);
   const [name, setName] = useState('');
   const [quantity, setQuantity] = useState('1');
-  const [price, setPrice] = useState('');
+  const [price, setPrice] = useState(() => {
+    const value = route?.params?.calculatorPrice;
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? String(value) : '';
+  });
+  const [cashReceived, setCashReceived] = useState('');
   const [lines, setLines] = useState<Line[]>([]);
   const [method, setMethod] = useState(METHODS[0]);
   const [busy, setBusy] = useState(false);
@@ -66,6 +72,12 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, businessId }) =>
     ? products.filter((p) => p.name.toLowerCase().includes(typed) && p !== match).slice(0, 4)
     : [];
   const total = lines.reduce((sum, l) => sum + l.quantity * l.unitPriceMinor, 0);
+  const draftQuantity = Number(quantity);
+  const draftPrice = parseNaira(price);
+  const draftTotal = Number.isFinite(draftQuantity * draftPrice) && draftQuantity > 0 && draftPrice > 0
+    ? Math.round(draftQuantity * Math.round(draftPrice * 100)) / 100 : null;
+  const receivedMinor = cashReceived.trim() ? Math.round(parseNaira(cashReceived) * 100) : null;
+  const changeMinor = receivedMinor === null ? null : receivedMinor - total;
 
   const pick = (p: Product) => {
     setName(p.name);
@@ -108,6 +120,10 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, businessId }) =>
   const complete = async () => {
     if (lines.length === 0) {
       Alert.alert('Nothing to record', 'Add at least one item.');
+      return;
+    }
+    if (method.method === 'cash' && changeMinor !== null && changeMinor < 0) {
+      Alert.alert('Cash is short', 'Check the amount received or choose another payment method.');
       return;
     }
     setBusy(true);
@@ -170,6 +186,11 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, businessId }) =>
           <TextInput style={[styles.input, styles.flex, { backgroundColor: colors.field, borderColor: colors.divider, color: colors.onSurface }]}
             value={price} onChangeText={setPrice} keyboardType="decimal-pad" placeholder="Unit price (₦)" placeholderTextColor={colors.outline} />
         </View>
+        {draftTotal !== null && <View style={[styles.calculation, { backgroundColor: colors.subtle, borderColor: colors.divider }]}>
+          <Text style={[typography.bodyMd, { color: colors.onSurfaceVariant }]}>{draftQuantity} × {formatNaira(draftPrice, true)}</Text>
+          <Text style={[typography.titleMd, { color: colors.primary }]}>Item total · {formatNaira(draftTotal, true)}</Text>
+        </View>}
+        <BusinessCalculator onApply={value => setPrice(String(Math.round(value * 100) / 100))} />
         <TouchableOpacity style={styles.secondary} onPress={addLine} disabled={busy}>
           <Text style={styles.secondaryText}>Add item</Text>
         </TouchableOpacity>
@@ -182,6 +203,15 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, businessId }) =>
           <TouchableOpacity onPress={() => setLines(lines.filter((_, j) => j !== i))} accessibilityLabel="Remove item">
             <MaterialIcons name="close" size={20} color={colors.error} /></TouchableOpacity>
         </View>)}
+        <Text style={[typography.titleLg, { color: colors.onSurface }]}>Sale total · {formatNaira(total / 100, true)}</Text>
+        {method.method === 'cash' && <View style={{ gap: 7 }}>
+          <Text style={[typography.labelLg, { color: colors.onSurface }]}>Cash received (optional)</Text>
+          <TextInput value={cashReceived} onChangeText={setCashReceived} keyboardType="decimal-pad" placeholder="Amount in ₦"
+            placeholderTextColor={colors.outline} style={[styles.input, { backgroundColor: colors.field, borderColor: colors.divider, color: colors.onSurface }]} />
+          {changeMinor !== null && <Text style={[typography.titleMd, { color: changeMinor < 0 ? colors.error : colors.primary }]}>
+            {changeMinor < 0 ? 'Shortfall' : 'Change to return'} · {formatNaira(Math.abs(changeMinor) / 100, true)}
+          </Text>}
+        </View>}
         <TouchableOpacity style={[styles.primary, { backgroundColor: colors.primaryContainer }, busy && styles.dim]} onPress={complete} disabled={busy}>
           <Text style={[typography.labelLg, { color: colors.onPrimaryContainer }]}>{busy ? 'Saving…' : 'Complete sale'}</Text>
         </TouchableOpacity>
@@ -193,6 +223,7 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, businessId }) =>
 const makeStyles = (colors: ReturnType<typeof useTradeFairColors>) => StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background },
   hero: { padding: 16, borderRadius: 10, gap: 4 },
+  calculation: { padding: 12, borderWidth: 1, borderRadius: 10, gap: 3 },
   method: { flexGrow: 1, minWidth: '43%', padding: 12, borderWidth: 1, borderRadius: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
   lineCard: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 10, padding: 12 },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.outlineVariant },

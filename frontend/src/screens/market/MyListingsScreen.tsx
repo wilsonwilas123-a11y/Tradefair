@@ -8,6 +8,7 @@ import { formatNaira, parseNaira } from '@utils/format';
 import { apiService } from '../../services/api';
 import type { MarketListing, PriceTier, Product } from '../../services/api';
 import { Button, Header, styles } from './common';
+import { BusinessCalculator } from '../../components/common/BusinessCalculator';
 
 interface Row {
   product: Product;
@@ -129,7 +130,8 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
         <Text style={styles.h2}>Wholesale prices</Text>
         <Text style={styles.muted}>From this quantity, each unit costs this much. Prices must not rise as quantity grows.</Text>
         {tiers.map((t, i) => (
-          <View key={i} style={styles.row}>
+          <View key={i}>
+          <View style={styles.row}>
             <TextInput
               style={[styles.input, styles.flex]}
               value={t.qty}
@@ -150,7 +152,12 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
               <Text style={styles.link}>Remove</Text>
             </TouchableOpacity>
           </View>
+          {Number(t.qty) > 0 && parseNaira(t.price) > 0 && <Text style={styles.muted}>
+            {t.qty} × {formatNaira(parseNaira(t.price), true)} = {formatNaira(Number(t.qty) * parseNaira(t.price), true)}
+          </Text>}
+          </View>
         ))}
+        <BusinessCalculator onApply={value => navigation.navigate('RecordSale', { calculatorPrice: value })} />
         <Button label="Add wholesale tier" tone="plain" onPress={() => setTiers([...tiers, { qty: '', price: '' }])} />
         <View style={styles.row}>
           <Text style={[styles.text, styles.flex]}>Visible to buyers</Text>

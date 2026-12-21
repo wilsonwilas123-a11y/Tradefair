@@ -10,10 +10,14 @@ const tabs: { title: MarketTab; icon: React.ComponentProps<typeof MaterialIcons>
   { title: 'Profile', icon: 'person-outline' },
 ];
 
-export function MarketNavigation({ selected, onSelect }: { selected: MarketTab; onSelect: (tab: MarketTab) => void }) {
+export function MarketNavigation({ selected, onSelect, showBusiness = true }: {
+  selected: MarketTab;
+  onSelect: (tab: MarketTab) => void;
+  showBusiness?: boolean;
+}) {
   const c = useTradeFairColors();
   return <View style={[s.bar, { backgroundColor: c.surface, borderColor: c.divider }]}>
-    {tabs.map(({ title, icon }) => {
+    {tabs.filter(({ title }) => showBusiness || title !== 'Business').map(({ title, icon }) => {
       const active = selected === title;
       return <TouchableOpacity key={title} accessibilityRole="tab" accessibilityState={{ selected: active }}
         onPress={() => onSelect(title)} style={s.tab}>

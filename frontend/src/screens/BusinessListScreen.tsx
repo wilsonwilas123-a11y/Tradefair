@@ -6,6 +6,7 @@ import type { NavigationProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
 import { formatNaira, parseNaira } from '@utils/format';
 import { apiService } from '../services/api';
+import { BusinessCalculator } from '../components/common/BusinessCalculator';
 
 interface Row { id: string; title: string; detail: string; amount?: string; warn?: boolean; inStock?: boolean }
 interface Props { navigation: NavigationProp<any>; businessId: string; kind: 'inventory' | 'debts' }
@@ -108,6 +109,7 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
             <View key={label} style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>{label}</Text>
               <TextInput value={value} onChangeText={setter} keyboardType={label.includes('price') ? 'decimal-pad' : 'default'}
                 placeholder={label} placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} /></View>)}
+          <BusinessCalculator onApply={value => setPrice(String(Math.round(value * 100) / 100))} applyLabel="Use as sale price" />
           {!!formError && <Text style={{ color: c.error }}>{formError}</Text>}
           <TouchableOpacity disabled={busy} onPress={add} style={[s.save, { backgroundColor: c.primaryContainer }]}>
             <Text style={[typography.labelLg, { color: c.onPrimaryContainer }]}>{busy ? 'Saving…' : 'Add product'}</Text>
