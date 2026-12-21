@@ -94,6 +94,9 @@ export const AnimatedInput: React.FC<AnimatedInputProps> = ({
         Animated.timing(shakeX, { toValue: 0, duration: authTokens.motion.shakeDuration / 3, useNativeDriver: true }),
       ]),
     ]).start();
+    // Mount-stable on purpose: `authTokens.motion.*` are theme constants, and
+    // depending on them would replay the shake whenever the colour scheme flips.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [borderScale, shakeX]);
 
   useEffect(() => {
@@ -126,6 +129,8 @@ export const AnimatedInput: React.FC<AnimatedInputProps> = ({
         Animated.timing(hintOpacity, { toValue: 1, duration: authTokens.motion.fadeDuration, useNativeDriver: true }),
       ]).start();
     }
+    // Same reasoning as above: the fade durations are theme constants.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [error, startErrorAnimation, errorOpacity, errorTranslateY, hintOpacity]);
 
   const handleFocus = useCallback(() => {
