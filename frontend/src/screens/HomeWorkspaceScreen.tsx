@@ -26,6 +26,8 @@ const actions: { title: string; icon: IconName; route: string }[] = [
   { title: 'Get paid online', icon: 'account-balance', route: 'PayoutAccount' },
   { title: 'Tools & perks', icon: 'redeem', route: 'Perks' },
   { title: 'Messages', icon: 'chat', route: 'Messages' },
+  { title: 'Delivery jobs', icon: 'local-shipping', route: 'Delivery' },
+  { title: 'Business insights', icon: 'insights', route: 'Insights' },
 ];
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' });
 

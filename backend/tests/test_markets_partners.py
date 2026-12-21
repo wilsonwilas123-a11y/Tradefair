@@ -142,3 +142,116 @@ async def test_delivery_partner_flow_billing_and_webhook_security(client, sessio
     room = (await client.get("/api/v1/chat/conversations", headers=bh)).json()
     msgs = (await client.get(f"/api/v1/chat/conversations/{room[0]['id']}/messages", headers=bh)).json()
     assert any("picked up" in (m["body"] or "") for m in msgs)
+
+async def test_partner_consent_and_insight_payloads_match_the_app(client, session_factory) -> None:
+    """Field names the screens read by name.
+
+    `frontend/src/services/api.ts` types these responses and `DeliveryScreen`, `ConsentScreen` and
+    `InsightsScreen` index them directly, so renaming a key on the server has to fail here rather
+    than render an empty card on a trader's phone.
+    """
+    tok, biz, base, rice = await _seller(client, phone="08039200001")
+    await _publish(client, tok, base, rice)
+    await _go_public(client, tok, base)
+    listing = (await client.get("/api/v1/marketplace/listings")).json()["items"][0]
+    buyer = await register_verified(client, phone="08039200002", email="cb@e.ng", full_name="Contract Buyer")
+    admin = await register_verified(client, phone="08039200003", email="ca@e.ng", full_name="Contract Admin")
+    me = (await client.get("/api/v1/auth/me", headers=headers(admin["access_token"]))).json()
+    await _make_admin(session_factory, me["id"])
+    ah, th, bh = headers(admin["access_token"]), headers(tok), headers(buyer["access_token"])
+
+    created = await client.post("/api/v1/admin/partners", headers=ah, json={
+        "slug": "abuja-riders", "name": "Abuja Riders", "kind": "delivery",
+        "fee_flat_minor": 120000, "fee_bps": 150})
+    assert created.status_code == 201, created.text
+    pid = created.json()["id"]
+
+    assert set((await client.get(f"{base}/partners", headers=th)).json()[0]) == {
+        "id", "slug", "name", "kind", "is_active", "fee_flat_minor", "fee_bps", "enabled"}
+    # The list only ever carries active partners, and nothing is enabled until the owner says so.
+    listed = (await client.get(f"{base}/partners", headers=th)).json()[0]
+    assert listed["enabled"] is False and listed["is_active"] is True
+
+    order = (await client.post("/api/v1/marketplace/orders", headers=bh,
+                               json={"lines": [{"listing_id": listing["id"], "quantity": 4}]})).json()
+    await client.put(f"{base}/partners/{pid}", headers=th)
+    await client.post(f"{base}/orders/{order['id']}/approve", headers=th, json={})
+    booked = await client.post(f"{base}/deliveries", headers=th, json={
+        "order_id": order["id"], "partner_id": pid, "pickup_address": "9 Wuse Way, Abuja",
+        "dropoff_address": "2 Garki Road, Abuja", "contact_phone": "08039200001"})
+    assert booked.status_code == 201, booked.text
+    assert set(booked.json()) == {"id", "order_id", "partner", "tracking_code", "status", "pickup_address",
+                                  "dropoff_address", "fee_minor", "created_at", "history"}
+    assert set(booked.json()["history"][0]) == {"status", "note", "at"}
+    # The screen only labels a fee once it exists, so it must still be null mid-flight.
+    assert booked.json()["status"] == "requested" and booked.json()["fee_minor"] is None
+    assert booked.json()["tracking_code"].startswith("TFD-")
+
+    # Run the job to completion the way a partner would, then close the order so a sale exists.
+    secret = created.json()["webhook_secret"]
+    code = booked.json()["tracking_code"]
+
+    def hook(payload):
+        body = json.dumps(payload).encode()
+        ts, sig = _sign(secret, body)
+        return client.post("/api/v1/partners/abuja-riders/webhook", content=body,
+                           headers={"X-TradeFair-Timestamp": ts, "X-TradeFair-Signature": sig,
+                                    "Content-Type": "application/json"})
+
+    for step in ("accepted", "picked_up", "delivered"):
+        assert (await hook({"tracking_code": code, "status": step})).status_code == 200, step
+    settled = (await client.get(f"{base}/deliveries", headers=th)).json()[0]
+    assert settled["status"] == "delivered"
+    # 120,000 flat + 1.5% of 4 x 50,000 naira, floored — the same arithmetic the app previews.
+    assert settled["fee_minor"] == 120000 + 20000000 * 150 // 10000
+    completed = await client.post(f"{base}/orders/{order['id']}/complete", headers=th,
+                                  json={"paid_method": "cash"})
+    assert completed.status_code == 200, completed.text
+
+    consents = (await client.get("/api/v1/me/consents", headers=th)).json()
+    assert set(consents) == {"bandwidth_sharing", "marketing"}
+    assert consents["bandwidth_sharing"] is None          # "no answer yet" is not the same as "no"
+    saved = await client.put("/api/v1/me/consents/bandwidth_sharing", headers=th,
+                             json={"granted": True, "version": "v1"})
+    assert saved.status_code == 200, saved.text
+    assert set(saved.json()) == {"kind", "granted", "version", "at"}
+    assert (await client.get("/api/v1/me/consents", headers=th)).json()["bandwidth_sharing"]["granted"] is True
+    assert (await client.put("/api/v1/me/consents/nope", headers=th,
+                             json={"granted": True, "version": "v1"})).status_code == 404
+
+    # Insights are plain arithmetic over the seller's own ledger and keep these shapes.
+    demand = (await client.get(base + "/insights/demand", headers=th)).json()
+    assert set(demand[0]) == {"product_id", "name", "weekly_units", "total_units",
+                              "avg_weekly_units", "trend", "weekly_change_pct"}
+    cover = (await client.get(base + "/insights/stock-forecast", headers=th)).json()
+    assert set(cover[0]) == {"product_id", "name", "unit", "on_hand", "units_sold", "days_observed",
+                             "avg_daily_units", "days_of_cover", "stockout_date", "status"}
+    profit = (await client.get(base + "/insights/profit", headers=th)).json()
+    assert set(profit) == {"days", "revenue_minor", "cogs_minor", "gross_profit_minor", "gross_margin_pct",
+                           "expenses_minor", "net_profit_minor", "top_products", "weakest_products", "notes"}
+    # A second product with nothing on the shelf is the case worth pinning: an empty shelf must
+    # produce a restocking line, not an empty list the screen would render as "nothing to buy".
+    empties = await seed_product(client, tok, biz["id"], name="Beans 100kg", price=9000000, cost=8000000, unit="bag")
+    assert empties["id"] != rice["id"]
+    bought = await client.post(base + "/stock/receive", headers=th, json={
+        "lines": [{"product_id": empties["id"], "quantity": 2, "unit_price_minor": 8000000}]})
+    assert bought.status_code == 201, bought.text
+    sold_out = await client.post(base + "/sales", headers=th, json={
+        "client_reference": "contract-sale-1",
+        "lines": [{"product_id": empties["id"], "quantity": 2, "unit_price_minor": 9000000}],
+    })
+    assert sold_out.status_code == 201, sold_out.text
+    # The shelf guard the trader depends on: you cannot sell what you do not have.
+    oversell = await client.post(base + "/sales", headers=th, json={
+        "client_reference": "contract-sale-2",
+        "lines": [{"product_id": empties["id"], "quantity": 1, "unit_price_minor": 9000000}],
+    })
+    assert oversell.status_code == 409 and "Not enough stock" in oversell.text
+    plan = (await client.get(base + "/insights/purchasing", headers=th,
+                             params={"days": 28, "lead_time_days": 7, "cover_days": 14})).json()
+    assert set(plan) == {"lead_time_days", "cover_days", "estimated_total_minor", "items"}
+    line = next((i for i in plan["items"] if i["product_id"] == empties["id"]), None)
+    assert line is not None, plan["items"]
+    assert {"product_id", "name", "unit", "on_hand", "avg_daily_units", "suggested_quantity",
+            "estimated_cost_minor", "status", "reason"} == set(line)
+    assert line["status"] == "out_of_stock" and line["suggested_quantity"] > 0

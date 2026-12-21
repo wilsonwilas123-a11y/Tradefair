@@ -5,6 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp } from '@react-navigation/native';
 import { colors } from '@theme';
 import { apiService } from '../../services/api';
+import { setBandwidthConsent } from '../../services/bandwidth';
 import type { Perk } from '../../services/api';
 import { Button, Header, styles } from './common';
 
@@ -12,6 +13,8 @@ export const PerksScreen: React.FC<{ navigation: NavigationProp<any> }> = ({ nav
   const [items, setItems] = useState<Perk[] | null>(null);
   const [disclosure, setDisclosure] = useState('');
   const [error, setError] = useState<string | null>(null);
+  // null while loading, then "the answer the server holds for this user".
+  const [sharing, setSharing] = useState<boolean | null>(null);
 
   useEffect(() => {
     apiService.listPerks().then((r) => {
@@ -19,6 +22,14 @@ export const PerksScreen: React.FC<{ navigation: NavigationProp<any> }> = ({ nav
         setItems(r.data.items);
         setDisclosure(r.data.disclosure);
       } else setError(r.error ?? 'Could not load offers.');
+    });
+    // Read back rather than assume: a choice made on another device must show here too.
+    apiService.getConsents().then((r) => {
+      if (r.success && r.data) {
+        const granted = r.data.bandwidth_sharing?.granted === true;
+        setSharing(granted);
+        setBandwidthConsent(granted);
+      } else setSharing(false);
     });
   }, []);
 
@@ -31,11 +42,28 @@ export const PerksScreen: React.FC<{ navigation: NavigationProp<any> }> = ({ nav
   return (
     <SafeAreaView style={styles.safe}>
       <Header title="Business tools & perks" onBack={() => navigation.goBack()} />
+
       <FlatList
         data={items ?? []}
         keyExtractor={(p) => p.id}
         contentContainerStyle={styles.body}
-        ListHeaderComponent={disclosure ? <Text style={styles.muted}>{disclosure}</Text> : undefined}
+        ListHeaderComponent={
+          <View style={styles.card}>
+            <Text style={styles.text}>Keep TradeFair free</Text>
+            <Text style={styles.muted}>
+              {sharing === null
+                ? 'Checking your choice…'
+                : sharing
+                  ? 'You are sharing unused bandwidth while the app is open. Advanced Business Insights are unlocked.'
+                  : 'You are not sharing bandwidth. Every ledger, marketplace and chat feature works the same either way.'}
+            </Text>
+            <Button label={sharing ? 'Change bandwidth setting' : 'See how it works'} tone="plain" onPress={() => navigation.navigate('Consent')} />
+            {sharing === true && (
+              <Button label="Open Business insights" tone="plain" onPress={() => navigation.navigate('Insights')} />
+            )}
+            {disclosure ? <Text style={styles.muted}>{disclosure}</Text> : null}
+          </View>
+        }
         ListEmptyComponent={<Text style={styles.empty}>{error ?? (items ? 'No offers right now.' : 'Loading…')}</Text>}
         renderItem={({ item }) => (
           <View style={styles.card}>

@@ -317,6 +317,114 @@ export interface Perk {
   cta: string;
 }
 
+export interface DeliveryPartner {
+  id: string;
+  slug: string;
+  name: string;
+  kind: 'delivery' | 'bank';
+  is_active: boolean;
+  fee_flat_minor: number;
+  fee_bps: number;
+  /** Whether this business switched the partner on. Only enabled ones accept a booking. */
+  enabled: boolean;
+}
+
+export interface DeliveryEventOut {
+  status: string;
+  note: string | null;
+  at: string;
+}
+
+export interface DeliveryRequestOut {
+  id: string;
+  order_id: string;
+  partner: string;
+  tracking_code: string;
+  status: string;
+  pickup_address: string;
+  dropoff_address: string;
+  /** Set when the job is delivered, which is when the partner is charged. Null until then. */
+  fee_minor: number | null;
+  created_at: string;
+  history: DeliveryEventOut[];
+}
+
+export interface ConsentRecord {
+  granted: boolean;
+  version: string;
+  at: string;
+}
+
+export interface Consents {
+  bandwidth_sharing: ConsentRecord | null;
+  marketing: ConsentRecord | null;
+}
+
+export interface DemandTrendRow {
+  product_id: string;
+  name: string;
+  weekly_units: number[];
+  total_units: number;
+  avg_weekly_units: number;
+  trend: 'rising' | 'falling' | 'steady';
+  weekly_change_pct: number;
+}
+
+export interface StockForecastRow {
+  product_id: string;
+  name: string;
+  unit: string;
+  on_hand: number;
+  units_sold: number;
+  days_observed: number;
+  avg_daily_units: number;
+  days_of_cover: number | null;
+  stockout_date: string | null;
+  status: 'out_of_stock' | 'critical' | 'low' | 'healthy' | 'no_recent_sales';
+}
+
+export interface ProfitProductRow {
+  name: string;
+  product_id?: string;
+  units: number;
+  revenue_minor: number;
+  cogs_minor: number;
+  gross_profit_minor: number;
+  margin_pct: number | null;
+}
+
+export interface ProfitInsights {
+  days: number;
+  revenue_minor: number;
+  cogs_minor: number;
+  gross_profit_minor: number;
+  gross_margin_pct: number | null;
+  expenses_minor: number;
+  net_profit_minor: number;
+  top_products: ProfitProductRow[];
+  weakest_products: ProfitProductRow[];
+  notes: string[];
+}
+
+export interface PurchaseRow {
+  product_id: string;
+  name: string;
+  unit: string;
+  on_hand: number;
+  avg_daily_units: number;
+  suggested_quantity: number;
+  estimated_cost_minor: number;
+  status: string;
+  reason: string;
+}
+
+export interface PurchasePlan {
+  lead_time_days: number;
+  cover_days: number;
+  estimated_total_minor: number;
+  items: PurchaseRow[];
+}
+
 export interface Page<T> {
   total: number;
   limit: number;
@@ -1135,6 +1243,67 @@ class APIService {
   }
   clickPerk(id: string) {
     return this.call<{ url: string }>(() => this.client.post(`/perks/${id}/click`));
+  }
+
+  // ---- Delivery partners ------------------------------------------------------
+
+  listDeliveryPartners(businessId: string) {
+    return this.call<DeliveryPartner[]>(() => this.client.get(`/businesses/${businessId}/partners`));
+  }
+  setDeliveryPartner(businessId: string, partnerId: string, enabled: boolean) {
+    return this.call<void>(() =>
+      enabled
+        ? this.client.put(`/businesses/${businessId}/partners/${partnerId}`)
+        : this.client.delete(`/businesses/${businessId}/partners/${partnerId}`),
+    );
+  }
+  requestDelivery(
+    businessId: string,
+    body: {
+      order_id: string;
+      partner_id: string;
+      pickup_address: string;
+      dropoff_address: string;
+      contact_phone?: string;
+    },
+  ) {
+    return this.call<DeliveryRequestOut>(() => this.client.post(`/businesses/${businessId}/deliveries`, body));
+  }
+  listDeliveries(businessId: string) {
+    return this.call<DeliveryRequestOut[]>(() => this.client.get(`/businesses/${businessId}/deliveries`));
+  }
+
+  // ---- Consent (bandwidth sharing / marketing) --------------------------------
+
+  getConsents() {
+    return this.call<Consents>(() => this.client.get('/me/consents'));
+  }
+  setConsent(kind: 'bandwidth_sharing' | 'marketing', granted: boolean, version: string) {
+    return this.call<ConsentRecord>(() => this.client.put(`/me/consents/${kind}`, { granted, version }));
+  }
+
+  // ---- Advanced business insights (consent-gated in the UI) -------------------
+
+  // The trade router is mounted under /businesses/{business_id} and needs the id in the path.
+  demandTrends(businessId: string, weeks = 8) {
+    return this.call<DemandTrendRow[]>(() =>
+      this.client.get(`/businesses/${businessId}/insights/demand`, { params: { weeks } }),
+    );
+  }
+  stockForecast(businessId: string, days = 28) {
+    return this.call<StockForecastRow[]>(() =>
+      this.client.get(`/businesses/${businessId}/insights/stock-forecast`, { params: { days } }),
+    );
+  }
+  profitInsights(businessId: string, days = 30) {
+    return this.call<ProfitInsights>(() => this.client.get(`/businesses/${businessId}/insights/profit`, { params: { days } }));
+  }
+  purchaseRecommendations(businessId: string, days = 28, leadTimeDays = 7, coverDays = 14) {
+    return this.call<PurchasePlan>(() =>
+      this.client.get(`/businesses/${businessId}/insights/purchasing`, {
+        params: { days, lead_time_days: leadTimeDays, cover_days: coverDays },
+      }),
+    );
   }
 
   // ---- Chat -------------------------------------------------------------------

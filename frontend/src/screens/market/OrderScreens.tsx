@@ -5,6 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
 import { colors } from '@theme';
 import { formatNaira } from '@utils/format';
+import { canBookDelivery } from '../../utils/delivery';
 import { apiService } from '../../services/api';
 import type { MarketOrder, OnlinePayment } from '../../services/api';
 import { Button, Chip, Header, STATUS_LABEL, styles } from './common';
@@ -229,6 +230,15 @@ export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) 
           </>
         ) : null}
         {side === 'seller' && s === 'approved' ? <Button label="Mark as shipped" onPress={() => act('ship')} disabled={busy} /> : null}
+        {/* The server books from approved or shipped and refuses the rest, so the button matches. */}
+        {side === 'seller' && businessId && canBookDelivery(s) ? (
+          <Button
+            label="Arrange delivery"
+            tone="plain"
+            disabled={busy}
+            onPress={() => navigation.navigate('Delivery', { orderId, orderTotalMinor: order.total_minor })}
+          />
+        ) : null}
         {side === 'seller' && (s === 'approved' || s === 'shipped') ? (
           <>
             <Text style={styles.h2}>Finish the order (records the sale)</Text>

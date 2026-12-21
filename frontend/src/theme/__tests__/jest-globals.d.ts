@@ -1,5 +1,8 @@
 // Jest global type declarations for type-checking test files
 declare const test: (name: string, fn: () => void | Promise<void>) => void;
+declare const it: (name: string, fn: () => void | Promise<void>) => void;
+declare const describe: (name: string, fn: () => void) => void;
+declare const beforeEach: (fn: () => void) => void;
 
 declare const expect: {
   <T>(actual: T): {

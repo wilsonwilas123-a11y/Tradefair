@@ -4,10 +4,10 @@
 
 import React, { useRef, useState, useEffect } from 'react';
 import { NavigationContainer } from '@react-navigation/native';
-import type { NavigationContainerRef, ParamListBase } from '@react-navigation/native';
+import type { NavigationContainerRef, NavigationProp, ParamListBase } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { ActivityIndicator, Alert, StatusBar, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, StatusBar, StyleSheet, View } from 'react-native';
 import { darkColors, useTradeFairColors } from './src/theme';
 import { useFonts } from 'expo-font';
 import * as SecureStore from 'expo-secure-store';
@@ -40,6 +40,10 @@ import StorefrontScreen from './src/screens/StorefrontScreen';
 import TeamInviteScreen from './src/screens/TeamInviteScreen';
 import InvitationCodeScreen from './src/screens/InvitationCodeScreen';
 import { rootStage } from './src/navigation/rootStage';
+import { ConsentScreen } from './src/screens/ConsentScreen';
+import { DeliveryScreen } from './src/screens/market/DeliveryScreen';
+import { InsightsScreen } from './src/screens/market/InsightsScreen';
+import { setBandwidthForeground } from './src/services/bandwidth';
 import { apiService } from './src/services/api';
 import type { BusinessSetupFormData } from './src/types/design-system.types';
 import type { LoginCredentials, SignupData, User } from './src/services/api';
@@ -111,6 +115,17 @@ function App(): React.JSX.Element {
     if (res.status === 403) return null;
     throw new Error(res.error || 'Could not load your business. Check your connection.');
   };
+
+  // Foreground-only rule for bandwidth sharing: React Navigation cannot stop the service, so the
+  // app state does. Backgrounding the app calls provider.stop() immediately.
+  useEffect(() => {
+    const sync = () => setBandwidthForeground(AppState.currentState === 'active');
+    const sub = AppState.addEventListener('change', (state) => {
+      setBandwidthForeground(state === 'active');
+    });
+    sync();
+    return () => sub.remove();
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -522,6 +537,26 @@ function App(): React.JSX.Element {
               </Stack.Screen>
               {marketScreens()}
               <Stack.Screen name="Perks" component={PerksScreen as never} />
+              <Stack.Screen name="Consent" component={ConsentScreen as never} />
+              <Stack.Screen name="Insights">
+                {(props) => <InsightsScreen {...props} businessId={currentBusiness.id} />}
+              </Stack.Screen>
+              <Stack.Screen name="Delivery">
+                {({
+                  navigation,
+                  params,
+                }: {
+                  navigation: NavigationProp<any>;
+                  params?: { orderId?: string; orderTotalMinor?: number };
+                }) => (
+                  <DeliveryScreen
+                    navigation={navigation}
+                    businessId={currentBusiness.id}
+                    orderId={params?.orderId}
+                    orderTotalMinor={params?.orderTotalMinor ?? 0}
+                  />
+                )}
+              </Stack.Screen>
               <Stack.Screen name="PayoutAccount">
                 {(props) => <PayoutAccountScreen {...props} businessId={currentBusiness.id} />}
               </Stack.Screen>
