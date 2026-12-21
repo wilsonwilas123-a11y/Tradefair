@@ -2,8 +2,9 @@
  * TradeFair Mobile App Entry Point
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import { NavigationContainer } from '@react-navigation/native';
+import type { NavigationContainerRef, ParamListBase } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ActivityIndicator, Alert, StatusBar, StyleSheet, View } from 'react-native';
@@ -52,7 +53,9 @@ function App(): React.JSX.Element {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isRestoringSession, setIsRestoringSession] = useState(true);
   const [hasCompletedLaunchIntro, setHasCompletedLaunchIntro] = useState(false);
-  const [needsPhoneLink, setNeedsPhoneLink] = useState(false);
+  // Driven by the server's `is_phone_verified`, not by a local "we showed the
+  // screen" flag, so a cold start lands here again until the number is confirmed.
+  const [phoneVerified, setPhoneVerified] = useState(false);
   const [currentBusiness, setCurrentBusiness] = useState<{
     id: string;
     name: string;
@@ -98,7 +101,7 @@ function App(): React.JSX.Element {
       }
       setBuyerUser(restoredUser);
       setIsAuthenticated(restoredUser !== null);
-      setNeedsPhoneLink(restoredUser !== null && restoredUser.phone === null);
+      setPhoneVerified(restoredUser !== null && restoredUser.is_phone_verified === true);
       setIsRestoringSession(false);
     });
     return () => {
@@ -111,7 +114,7 @@ function App(): React.JSX.Element {
     if (response.success && response.data) {
       setBuyerUser(response.data.user);
       setIsAuthenticated(true);
-      setNeedsPhoneLink(response.data.user.phone === null);
+      setPhoneVerified(response.data.user.is_phone_verified === true);
     } else {
       throw new Error(response.error || 'Login failed');
     }
@@ -131,7 +134,7 @@ function App(): React.JSX.Element {
       setBuyerUser(response.data.user);
       if (buyerMode) setShowBuyerSetup(true);
       setIsAuthenticated(true);
-      setNeedsPhoneLink(response.data.user.phone === null);
+      setPhoneVerified(response.data.user.is_phone_verified === true);
     } else {
       throw new Error(response.error || 'Signup failed');
     }
@@ -219,7 +222,7 @@ function App(): React.JSX.Element {
   const handleLogout = async () => {
     await apiService.logout();
     setIsAuthenticated(false);
-    setNeedsPhoneLink(false);
+    setPhoneVerified(false);
     setCurrentBusiness(null);
     setJoinIntent(false);
     setBuyerMode(false);
@@ -229,8 +232,56 @@ function App(): React.JSX.Element {
   };
 
   const handlePhoneLinked = () => {
-    setNeedsPhoneLink(false);
+    setPhoneVerified(true);
+    // The tier flips server-side with the verification, so re-read the profile
+    // rather than guessing what the session can now do.
+    apiService
+      .restoreSession()
+      .then((fresh) => {
+        if (fresh) {
+          setBuyerUser(fresh);
+        }
+      })
+      .catch(() => {});
   };
+
+  // "Already have an account? Sign in" on the verification gate: sign out, then
+  // land on Login instead of the marketplace preview the signed-out stage opens
+  // with. The container has to be mounted and its screens registered before
+  // navigate() does anything, hence the bounded retry.
+  const navRef = useRef<NavigationContainerRef<ParamListBase> | null>(null);
+  const [openLoginAfterSignOut, setOpenLoginAfterSignOut] = useState(false);
+
+  const handleSignInInstead = async () => {
+    setOpenLoginAfterSignOut(true);
+    await handleLogout();
+  };
+
+  useEffect(() => {
+    if (!openLoginAfterSignOut || isAuthenticated) {
+      return;
+    }
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const tryNavigate = () => {
+      const nav = navRef.current;
+      if (nav?.isReady()) {
+        if (nav.getCurrentRoute()?.name === 'Login') {
+          setOpenLoginAfterSignOut(false);
+          return;
+        }
+        nav.navigate('Login');
+      }
+      attempts += 1;
+      if (attempts < 20) {
+        timer = setTimeout(tryNavigate, 50);
+      } else {
+        setOpenLoginAfterSignOut(false);
+      }
+    };
+    timer = setTimeout(tryNavigate, 0);
+    return () => clearTimeout(timer);
+  }, [openLoginAfterSignOut, isAuthenticated]);
 
   // Block only while fonts are still loading (fall back to system font on error)
   const isLoading =
@@ -257,20 +308,33 @@ function App(): React.JSX.Element {
     isAuthenticated,
     hasBusiness: currentBusiness !== null,
     joinIntent,
+    phoneVerified,
   });
 
   const stage = isAuthenticated && buyerMode && !currentBusiness && !joinIntent && !showBuyerBusinessSetup
     ? (showBuyerSetup ? 'buyerSetup' : 'buyer') : baseStage;
 
-  // Joining by code must not depend on SMS, so employees skip the phone gate.
-  if (needsPhoneLink && !joinIntent) {
-    return <LinkPhoneScreen onLinked={handlePhoneLinked} onLogout={handleLogout} />;
+  // baseStage, not stage: the buyer-mode override must not let someone reach the
+  // marketplace or the buyer profile with an unverified number. The code-joining
+  // exemption already lives inside rootStage, so employees still skip this gate.
+  if (baseStage === 'verifying') {
+    return (
+      <SafeAreaProvider>
+        <TradeFairStatusBar />
+        <LinkPhoneScreen
+          onLinked={handlePhoneLinked}
+          onLogout={handleLogout}
+          onSignIn={handleSignInInstead}
+          initialPhone={buyerUser?.phone}
+        />
+      </SafeAreaProvider>
+    );
   }
 
   return (
     <SafeAreaProvider>
       <TradeFairStatusBar />
-      <NavigationContainer>
+      <NavigationContainer ref={navRef}>
         <Stack.Navigator
           screenOptions={{
             headerShown: false,

@@ -42,6 +42,8 @@ export interface AuthLayoutProps {
   headerAction?: { label: string; onPress: () => void };
   introBadge?: string;
   signupSteps?: boolean;
+  /** Which of the three steps this screen is. Defaults to 2 (the signup form). */
+  signupStep?: number;
 }
 
 export const AuthLayout: React.FC<AuthLayoutProps> = ({
@@ -54,11 +56,13 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
   headerAction,
   introBadge,
   signupSteps = false,
+  signupStep,
 }) => {
   const c = useTradeFairColors();
   const authTokens = useAuthTokens();
   const styles = makeStyles(authTokens, c);
   const { scaleFont } = useResponsive();
+  const stepNumber = signupStep ?? 2;
   const [keyboardVisible, setKeyboardVisible] = useState(false);
 
   const entranceAnim = useRef(new Animated.Value(0)).current;
@@ -77,6 +81,10 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
         useNativeDriver: true,
       }),
     ]).start();
+    // Mount-only on purpose: `authTokens.motion.*` is a theme constant, and
+    // listing it as a dependency would replay the entrance animation every
+    // time the colour scheme flips.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [entranceAnim, fadeAnim]);
 
   // Hide the sticky footer while typing so it never squeezes the form
@@ -125,7 +133,7 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
               <Ionicons name="arrow-back" size={scaleFont(20)} color={authTokens.colors.textPrimary} />
             </TouchableOpacity>
           )}
-          {signupSteps ? <Text style={styles.stepLabel}>Step 2 of 3</Text> : <View style={styles.brandRow}>
+          {signupSteps ? <Text style={styles.stepLabel}>Step {stepNumber} of 3</Text> : <View style={styles.brandRow}>
             <TradeFairMark size={40} />
             <Text style={styles.brandText} maxFontSizeMultiplier={1.15}>
               TradeFair
@@ -140,8 +148,8 @@ export const AuthLayout: React.FC<AuthLayoutProps> = ({
           <View style={styles.region}><Text style={styles.regionText}>Lagos &amp; Global</Text></View>
         )}
       </Animated.View>
-      {signupSteps && <View style={styles.progressRow} accessibilityLabel="Step 2 of 3">
-        {[0, 1, 2].map((i) => <View key={i} style={[styles.progressSegment, { backgroundColor: i < 2 ? c.primaryContainer : c.divider }]} />)}
+      {signupSteps && <View style={styles.progressRow} accessibilityLabel={`Step ${stepNumber} of 3`}>
+        {[0, 1, 2].map((i) => <View key={i} style={[styles.progressSegment, { backgroundColor: i < stepNumber ? c.primaryContainer : c.divider }]} />)}
       </View>}
 
       <KeyboardAvoidingView

@@ -1,9 +1,12 @@
 /**
  * TradeFair Link Phone Screen
  *
- * Interstitial for accounts that signed in without a phone number
- * (legacy email-only and OAuth users). The session is restricted until the
- * number is verified with a one-time code.
+ * The phone verification gate, shown as step one of getting started: right
+ * after an account is created, and again on any cold start where `/auth/me`
+ * still reports the number unverified (so force-closing the app mid-signup
+ * resumes here rather than at business setup). It also serves accounts that
+ * signed in with no number at all -- legacy email-only and OAuth users.
+ * The session stays restricted until the number is confirmed by one-time code.
  *
  * Now uses the same building blocks as the other auth screens
  * (AuthLayout, AnimatedInput, OtpInput) so it is pure white, has the same
@@ -27,22 +30,44 @@ import { OtpInput } from './OtpInput';
 
 const OTP_LENGTH = 6;
 
+/** Show the national number when the account already carries an E.164 one. */
+function stripDialCode(value: string | null | undefined, dial: string): string {
+  if (!value) {
+    return '';
+  }
+  const compact = value.replace(/[\s\-()]/g, '');
+  if (!compact.startsWith('+')) {
+    return compact;
+  }
+  const national = compact.slice(1);
+  return national.startsWith(dial) ? national.slice(dial.length) : compact;
+}
+
 interface LinkPhoneScreenProps {
   onLinked: () => void;
   onLogout: () => void;
+  /** The number the account was created with, shown pre-filled. */
+  initialPhone?: string | null;
+  /** "Already have an account? Sign in" -- sign out and open the login screen. */
+  onSignIn?: () => void;
 }
 
 type Step = 'phone' | 'otp';
 
-export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({ onLinked, onLogout }) => {
+export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({
+  onLinked,
+  onLogout,
+  initialPhone,
+  onSignIn,
+}) => {
   const authTokens = useAuthTokens();
   const styles = makeStyles(authTokens);
   const { scaleFont } = useResponsive();
   const [step, setStep] = useState<Step>('phone');
-  const [phone, setPhone] = useState('');
-  const [normalizedPhone, setNormalizedPhone] = useState('');
   const [countryCode, setCountryCode] = useState<CountryCode>('NG');
   const [dialCode, setDialCode] = useState('234');
+  const [phone, setPhone] = useState(() => stripDialCode(initialPhone, '234'));
+  const [normalizedPhone, setNormalizedPhone] = useState('');
   const [countryPickerVisible, setCountryPickerVisible] = useState(false);
   const [otp, setOtp] = useState('');
   const [loading, setLoading] = useState(false);
@@ -151,9 +176,13 @@ export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({ onLinked, onLo
 
   const footer = (
     <>
-      <Text style={styles.footerText}>Wrong account? </Text>
-      <TouchableOpacity onPress={onLogout} activeOpacity={0.6} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
-        <Text style={styles.footerLink}>Sign out</Text>
+      <Text style={styles.footerText}>Already have an account? </Text>
+      <TouchableOpacity
+        onPress={onSignIn ?? onLogout}
+        activeOpacity={0.6}
+        hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+      >
+        <Text style={styles.footerLink}>Sign in</Text>
       </TouchableOpacity>
     </>
   );
@@ -162,13 +191,16 @@ export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({ onLinked, onLo
     <>
       <AuthLayout
         // No back button on the phone step: this session is restricted until the
-        // number is linked. On the code step, back returns to the phone step.
+        // number is verified. On the code step, back returns to the phone step.
         showBack={step === 'otp'}
         onBack={handleChangeNumber}
-        title={step === 'phone' ? 'Link your phone number' : 'Enter the code'}
+        signupSteps
+        signupStep={step === 'phone' ? 1 : 2}
+        introBadge="SMS Verification"
+        title={step === 'phone' ? 'Verify your phone' : 'Enter the code'}
         subtitle={
           step === 'phone'
-            ? 'TradeFair needs a phone number to secure your account and unlock the full app.'
+            ? 'Enter your Nigerian mobile number to receive a 6-digit verification code.'
             : `We sent a 6-digit code to ${normalizedPhone}.`
         }
         footer={footer}
@@ -210,12 +242,19 @@ export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({ onLinked, onLo
               activeOpacity={0.82}
             >
               <Text style={styles.primaryButtonText}>
-                {loading ? 'Sending…' : 'Send Verification Code'}
+                {loading ? 'Sending…' : 'Send Code'}
               </Text>
               {!loading && (
                 <Ionicons name="arrow-forward" size={scaleFont(16)} color={authTokens.colors.buttonPrimaryText} />
               )}
             </TouchableOpacity>
+
+            <View style={styles.noteRow}>
+              <Ionicons name="shield-checkmark-outline" size={scaleFont(16)} color={authTokens.colors.green} />
+              <Text style={styles.noteText}>
+                Your number protects your TradeFair wallet, buyer chats, and escrow payouts.
+              </Text>
+            </View>
           </View>
         ) : (
           <View style={styles.form}>
@@ -324,4 +363,21 @@ const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
   linkMuted: { color: authTokens.colors.textSecondary },
   footerText: { color: authTokens.colors.textSecondary, fontSize: 14 },
   footerLink: { color: authTokens.colors.textPrimary, fontSize: 15, fontWeight: '700' },
+  noteRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+    backgroundColor: authTokens.colors.field,
+    borderWidth: 1,
+    borderColor: authTokens.colors.dividerLine,
+  },
+  noteText: {
+    flex: 1,
+    color: authTokens.colors.textSecondary,
+    fontSize: 13,
+    lineHeight: 18,
+  },
 });
