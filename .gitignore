@@ -53,3 +53,10 @@ backend/uploads/
 keys/
 backend/keys/
 *.pem.bak
+
+# Shell-typo captures. A `git log`/`git show` with a mistyped redirect leaves a file named after
+# whatever followed it - this repo picked up "h origin main", "et --soft HEAD~1" and
+# "and business categories" that way, each 15 KB of ANSI-coloured git output. `my-app.txt` was a
+# 1.9 MB full-source dump. None are source, all are regenerable, and a blob that size on every clone
+# is paid for by everyone who pulls the repo.
+my-app.txt
