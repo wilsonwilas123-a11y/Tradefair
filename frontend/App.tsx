@@ -43,6 +43,8 @@ import { rootStage } from './src/navigation/rootStage';
 import { ConsentScreen } from './src/screens/ConsentScreen';
 import { DeliveryScreen } from './src/screens/market/DeliveryScreen';
 import { InsightsScreen } from './src/screens/market/InsightsScreen';
+import { MarketIntelScreen } from './src/screens/market/MarketIntelScreen';
+import { CalculatorScreen } from './src/screens/CalculatorScreen';
 import { setBandwidthForeground } from './src/services/bandwidth';
 import { flush, listOps, resetOutbox } from './src/services/outbox';
 import { countUnsynced } from './src/utils/outbox';
@@ -585,6 +587,10 @@ function App(): React.JSX.Element {
               <Stack.Screen name="Insights">
                 {(props) => <InsightsScreen {...props} businessId={currentBusiness.id} />}
               </Stack.Screen>
+              <Stack.Screen name="MarketIntel">
+                {(props) => <MarketIntelScreen {...props} businessId={currentBusiness.id} />}
+              </Stack.Screen>
+              <Stack.Screen name="Calculator" component={CalculatorScreen as never} />
               <Stack.Screen name="Delivery">
                 {({
                   navigation,

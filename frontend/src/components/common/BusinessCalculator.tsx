@@ -7,13 +7,15 @@ import { typography, useTradeFairColors } from '@theme';
 
 import { type CalculatorState, type Key, type Operator, finish, grouped, initial, keypad, money, operators, pressKey, quickCalculation } from '../../utils/calculator';
 
-export function BusinessCalculator({ onApply, applyLabel = 'Use in Sale' }: {
+export function BusinessCalculator({ onApply, applyLabel = 'Use in Sale', initiallyOpen = false }: {
   onApply?: (value: number) => void;
   applyLabel?: string;
+  /** For a dedicated calculator screen: open the pad on mount instead of showing the trigger row. */
+  initiallyOpen?: boolean;
 }) {
   const c = useTradeFairColors();
   const { height } = useWindowDimensions();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initiallyOpen);
   const [state, setState] = useState<CalculatorState>(initial);
   const [feedback, setFeedback] = useState('');
   const resolved = finish(state);

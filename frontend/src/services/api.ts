@@ -346,6 +346,66 @@ export interface Perk {
   cta: string;
 }
 
+/**
+ * Market intelligence. Mirrors `app/modules/markets/router.py` exactly: prices travel in **minor
+ * units** (kobo), and the recommendation endpoint states its own assumptions rather than presenting
+ * an estimate as a quotation.
+ */
+export interface MarketRow {
+  id: string;
+  name: string;
+  city: string;
+  state: string;
+  latitude: number;
+  longitude: number;
+}
+
+export interface MarketPriceRow {
+  product: string;
+  unit: string;
+  price_minor: number;
+  observed_at: string;
+}
+
+export interface MarketIntelRow {
+  market_id: string;
+  market: string;
+  city: string;
+  state: string;
+  /** Median of the reports, so one wild figure cannot move the ranking. */
+  median_price_minor: number;
+  lowest_price_minor: number;
+  reports: number;
+  confidence: 'high' | 'medium' | 'low';
+  latest_report_at: string;
+  unit: string;
+  /** null unless the trader supplied a shop location - never an assumed one. */
+  distance_km: number | null;
+  transport_cost_minor: number | null;
+  goods_cost_minor: number;
+  landed_cost_minor: number;
+  /** Set only when a `product_id` was sent, so the backend could use the ledger's own avg cost. */
+  vs_my_cost_pct: number | null;
+}
+
+export interface MarketIntelResult {
+  product: string;
+  quantity: number;
+  transport_included: boolean;
+  assumptions: { road_factor: number; round_trip: boolean; max_age_days: number };
+  markets: MarketIntelRow[];
+}
+
+export interface MarketIntelQuery {
+  product?: string;
+  product_id?: string;
+  quantity: number;
+  origin_lat?: number;
+  origin_lng?: number;
+  cost_per_km_minor?: number;
+  max_age_days?: number;
+}
+
 export interface DeliveryPartner {
   id: string;
   slug: string;
@@ -1308,6 +1368,36 @@ class APIService {
   }
   clickPerk(id: string) {
     return this.call<{ url: string }>(() => this.client.post(`/perks/${id}/click`));
+  }
+
+  // ---- Market intelligence ----------------------------------------------------
+
+  listMarkets(params?: { state?: string; city?: string }) {
+    return this.call<MarketRow[]>(() => this.client.get('/markets', { params }));
+  }
+  marketPrices(marketId: string, product?: string) {
+    return this.call<MarketPriceRow[]>(() =>
+      this.client.get(`/markets/${marketId}/prices`, { params: product ? { product } : undefined }));
+  }
+  /**
+   * A trader's own price report. Live-only: `utils/outbox.ts` queues the four money-bearing kinds
+   * (sale, expense, bill, order) and a price report is not one of them, so the screen says plainly
+   * when it could not send rather than promising a sync that will not happen.
+   */
+  reportMarketPrice(marketId: string, body: { product_name: string; unit: string; price_minor: number }) {
+    return this.call<{ id: string } & MarketPriceRow>(() =>
+      this.client.post(`/markets/${marketId}/prices`, body));
+  }
+  marketRecommendations(businessId: string, params: MarketIntelQuery) {
+    return this.call<MarketIntelResult>(() =>
+      this.client.get(`/businesses/${businessId}/market-intel/recommendations`, { params }));
+  }
+  /** The ranked list, from the server if possible and from this device if not. */
+  cachedMarketIntel(businessId: string, params: MarketIntelQuery) {
+    const scope = `${businessId}:${params.product_id ?? params.product}:${params.quantity}:${
+      params.origin_lat !== undefined ? 'route' : 'prices'}`;
+    return readThrough('market-intel', scope, null as MarketIntelResult | null, () =>
+      this.marketRecommendations(businessId, params));
   }
 
   // ---- Delivery partners ------------------------------------------------------

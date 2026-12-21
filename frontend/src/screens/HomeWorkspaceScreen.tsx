@@ -30,6 +30,9 @@ const actions: { title: string; icon: IconName; route: string }[] = [
   { title: 'Messages', icon: 'chat', route: 'Messages' },
   { title: 'Delivery jobs', icon: 'local-shipping', route: 'Delivery' },
   { title: 'Business insights', icon: 'insights', route: 'Insights' },
+  { title: 'Where to buy', icon: 'location-searching', route: 'MarketIntel' },
+  // One tap to the calculator pad, rather than scrolling the workspace to the embedded panel.
+  { title: 'Calculator', icon: 'calculate', route: 'Calculator' },
 ];
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' });
 

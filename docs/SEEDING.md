@@ -61,19 +61,31 @@ These are **published benchmark figures, not trader reports.** The API's `report
 `confidence` label do not distinguish them, which is exactly why this flag is off by default and why
 `reporter_id` stays NULL. Do not run it against a deployment real traders use.
 
-## Current frontend coverage (read this before expecting a screen)
+## Current frontend coverage
 
-Verified with `grep` over `frontend/src` and `frontend/App.tsx` on 2026-12-22:
+Re-checked on 2026-12-22 after the market-intelligence screen landed (`frontend/src/screens/market/MarketIntelScreen.tsx`,
+routes `MarketIntel` and `Calculator` in `App.tsx`):
 
+- **`markets`** — consumed. `GET /markets` fills the area filter and the "N markets listed" line;
+  `GET /businesses/{id}/market-intel/recommendations` fills the ranked list. Reached from the dashboard's
+  **Where to buy** tile.
+- **`market_price_reports`** — consumed, two ways: the ranking's median and `reports` count, and the
+  per-market **See reported prices** expansion (`GET /markets/{id}/prices`).
 - **`perks`** — consumed. `listPerks` / `clickPerk` → `screens/market/PerksAndPayoutScreens.tsx`.
 - **`partners`** — consumed. `listDeliveryPartners` → `screens/market/DeliveryScreen.tsx`.
-- **`markets` and `market_price_reports`** — **not consumed.** No screen calls `/markets` or
-  `/businesses/{id}/market-intel/*` yet. The routes work and are covered by tests, but the UI layer
-  does not exist, so seeding markets alone changes nothing on a phone. Building that screen is the
-  next step; `test_seeded_prices_reach_the_sourcing_recommendation` in `tests/test_seed.py` shows the
-  exact response the screen should render.
 
-If you are here wondering why a table looks empty in the app after a successful seed, this is why.
+Two consequences for whoever edits the seed:
+
+1. **A market with no price reports is invisible on the ranked list.** `recommend()` groups by
+   `product_key`, so a market appears only if someone reported that product. Seeding 18 markets without
+   `--demo-prices` therefore shows an empty screen and the empty-state copy says why ("No trader has
+   reported … Be the first").
+2. **`state` must be spelled the way `frontend/src/constants/business-data.ts` lists it.** The area filter
+   chips are built from the markets the API returns, so an unusual spelling ("Enugu State") surfaces as a
+   chip that no business profile can match. `MarketSeed` rejects off-vocabulary states at import for this
+   reason.
+
+The endpoints themselves are unchanged by the screen; `dump_api_docs.py --check` still passes.
 
 ## Undoing sample content
 
