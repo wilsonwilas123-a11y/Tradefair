@@ -44,7 +44,7 @@ export function BuyerProfileSetupScreen({ user, onComplete, onBusiness, onNameCh
     <View style={[s.header, { borderColor: c.divider }]}>
       <TouchableOpacity onPress={ready ? () => setReady(false) : onComplete} accessibilityLabel="Go back">
         <MaterialIcons name="arrow-back" size={24} color={c.onSurface} /></TouchableOpacity>
-      <Text style={[typography.labelLg, s.flex, { color: c.onSurface }]}>{ready ? 'Step 3 of 3 · Ready' : 'Step 2 of 3'}</Text>
+      <Text style={[typography.labelLg, s.flex, { color: c.onSurface }]}>{ready ? 'Workspace ready' : 'Final step'}</Text>
       {!ready && <TouchableOpacity onPress={() => setReady(true)}><Text style={[typography.labelMd, { color: c.primary }]}>Skip</Text></TouchableOpacity>}
     </View>
     {ready ? <View style={s.ready}>

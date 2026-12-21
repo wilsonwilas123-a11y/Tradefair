@@ -127,7 +127,9 @@ async def test_delivery_partner_flow_billing_and_webhook_security(client, sessio
 
     period = time.strftime("%Y-%m", time.gmtime())
     mine = (await client.get(f"{base}/partners/billing?period={period}", headers=th)).json()
-    assert mine["total_minor"] == 150000 + 20000000 * 100 // 10000  # flat + 1% of 4 x 50,000 and mine["businesses"][0]["deliveries"] == 1
+    # flat fee + 1% of 4 x 50,000
+    assert mine["total_minor"] == 150000 + 20000000 * 100 // 10000
+    assert mine["businesses"][0]["deliveries"] == 1
     assert (await client.get(f"{base}/partners/billing?period=2026-13", headers=th)).status_code == 422
     admin_view = (await client.get(f"/api/v1/admin/partners/{pid}/billing?period={period}", headers=ah)).json()
     assert admin_view["total_minor"] == mine["total_minor"]

@@ -195,7 +195,7 @@ export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({
         showBack={step === 'otp'}
         onBack={handleChangeNumber}
         signupSteps
-        signupStep={step === 'phone' ? 1 : 2}
+        signupStep={3}
         introBadge="SMS Verification"
         title={step === 'phone' ? 'Verify your phone' : 'Enter the code'}
         subtitle={

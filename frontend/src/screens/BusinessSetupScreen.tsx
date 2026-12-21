@@ -48,7 +48,7 @@ export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, o
         <MaterialIcons name="arrow-back" size={22} color={c.onSurface} />
       </TouchableOpacity>
       <TradeFairMark size={30} />
-      <Text style={[typography.labelLg, s.flex, { color: c.onSurface }]}>{ready ? 'Workspace ready' : 'Step 2 of 3 · Merchant'}</Text>
+      <Text style={[typography.labelLg, s.flex, { color: c.onSurface }]}>{ready ? 'Workspace ready' : 'Final step · Merchant'}</Text>
       {!ready && <TouchableOpacity onPress={onSkip}><Text style={[typography.labelMd, { color: c.primary }]}>Skip</Text></TouchableOpacity>}
     </View>
     {ready ? <View style={s.ready}>
