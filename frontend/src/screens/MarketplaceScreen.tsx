@@ -133,7 +133,7 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
         {saved.length ? <View style={s.grid}>{saved.map(i => ({ ...examples[i], i })).map(card)}</View>
           : <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>Save a sample product from its details to see it here.</Text>}
       </ScrollView>
-      <MarketNavigation selected="Profile" onSelect={chooseTab} />
+      <MarketNavigation selected="Profile" onSelect={chooseTab} showBusiness={workspace} />
     </> : <>
       {tab === 'Profile' && buyer ? <View style={[s.header, { borderColor: c.divider, backgroundColor: c.surface }]}>
         <Text style={[typography.titleLg, s.flex, text()]}>Profile</Text>
@@ -233,7 +233,7 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
           <TouchableOpacity style={[s.outline, { borderColor: c.divider }]} onPress={onEditProfile}>
             <MaterialIcons name="settings" size={22} color={c.primary} /><Text style={[typography.labelLg, text()]}>Account & Settings</Text></TouchableOpacity>
           <TouchableOpacity style={[s.cta, { backgroundColor: c.primaryContainer }]} onPress={onBusiness}>
-            <Text style={[typography.labelLg, text(c.onPrimaryContainer)]}>Switch to Merchant Mode</Text></TouchableOpacity>
+            <Text style={[typography.labelLg, text(c.onPrimaryContainer)]}>Become a merchant</Text></TouchableOpacity>
           <TouchableOpacity onPress={onLogout}><Text style={[typography.labelLg, text(c.primary)]}>Sign out</Text></TouchableOpacity>
         </> : <>
           <MaterialIcons name="person-outline" size={34} color={c.primary} />
@@ -243,7 +243,7 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
           <TouchableOpacity onPress={() => navigation.navigate('RoleSelection')}><Text style={[typography.labelLg, text(c.primary)]}>Create account</Text></TouchableOpacity>
         </>}
       </View>}
-      <MarketNavigation selected={tab} onSelect={chooseTab} />
+      <MarketNavigation selected={tab} onSelect={chooseTab} showBusiness={workspace} />
       <Modal transparent visible={sheet !== null} animationType="fade" onRequestClose={() => setSheet(null)}>
         <View style={s.modalBackdrop}>
           <View style={[s.sheet, { backgroundColor: c.surface }]}>

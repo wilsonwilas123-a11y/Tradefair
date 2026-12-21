@@ -1,0 +1,184 @@
+[33mcommit 53435f57c102beb84085326a69f1ceb90c747774[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m)[m
+Author: wilsongit <241728640+wilsonwilas123-a11y@users.noreply.github.com>
+Date:   Sun Dec 20 21:42:43 2026 +0100
+
+    Update TradeFair screens and business categories
+
+ .gitignore                                         |   2 [32m+[m
+ backend/app/modules/invitations/service.py         |  50 [32m+[m[31m-[m
+ frontend/App.tsx                                   |  94 [32m+++[m[31m-[m
+ .../src/assets/marketplace-preview/product_2.jpg   | Bin [31m0[m -> [32m23895[m bytes
+ .../src/assets/marketplace-preview/product_3.jpg   | Bin [31m0[m -> [32m41183[m bytes
+ .../src/assets/marketplace-preview/product_4.jpg   | Bin [31m0[m -> [32m28402[m bytes
+ .../src/assets/marketplace-preview/product_5.jpg   | Bin [31m0[m -> [32m27844[m bytes
+ frontend/src/components/common/AnimatedInput.tsx   |  33 [32m+[m[31m-[m
+ frontend/src/constants/business-data.ts            |  11 [32m+[m
+ frontend/src/screens/AppLaunchIntroScreen.tsx      | 209 [32m++[m[31m-------[m
+ frontend/src/screens/BusinessListScreen.tsx        | 133 [32m++++++[m
+ frontend/src/screens/BusinessSetupScreen.tsx       | 476 [32m++++[m[31m---------------[m
+ frontend/src/screens/BuyerProfileSetupScreen.tsx   |  91 [32m++++[m
+ frontend/src/screens/HomeWorkspaceScreen.tsx       | 513 [32m++++[m[31m-----------------[m
+ frontend/src/screens/InvitationCodeScreen.tsx      | 151 [32m+++++[m[31m-[m
+ frontend/src/screens/InvitationInboxScreen.tsx     |  13 [32m+[m[31m-[m
+ frontend/src/screens/MarketNavigation.tsx          |  34 [32m++[m
+ frontend/src/screens/MarketplaceProductPreview.tsx | 130 [32m++++++[m
+ frontend/src/screens/MarketplaceScreen.tsx         | 298 [32m++++++++++++[m
+ frontend/src/screens/RecordSaleScreen.tsx          | 483 [32m++++++++[m[31m-----------[m
+ frontend/src/screens/RoleSelectionScreen.tsx       | 436 [32m+++[m[31m--------------[m
+ frontend/src/screens/StorefrontPreview.tsx         |  72 [32m+++[m
+ frontend/src/screens/StorefrontScreen.tsx          |  27 [32m+[m[31m-[m
+ frontend/src/screens/TeamInviteScreen.tsx          |  58 [32m++[m[31m-[m
+ frontend/src/screens/auth/AuthLayout.tsx           |  87 [32m+++[m[31m-[m
+ frontend/src/screens/auth/AuthShared.tsx           |  21 [32m+[m[31m-[m
+ frontend/src/screens/auth/ForgotPasswordScreen.tsx |  13 [32m+[m[31m-[m
+ frontend/src/screens/auth/LinkPhoneScreen.tsx      |  11 [32m+[m[31m-[m
+ frontend/src/screens/auth/LoginScreen.tsx          | 107 [32m++[m[31m---[m
+ frontend/src/screens/auth/OtpInput.tsx             |   9 [32m+[m[31m-[m
+ frontend/src/screens/auth/SignupScreen.tsx         | 178 [32m++++++[m[31m-[m
+ frontend/src/screens/auth/VerificationScreen.tsx   |   8 [32m+[m[31m-[m
+ frontend/src/services/api.ts                       |  84 [32m++++[m
+ frontend/src/theme/auth-tokens.ts                  |  58 [32m++[m[31m-[m
+ frontend/src/theme/colors.ts                       |  93 [32m++[m[31m--[m
+ frontend/src/theme/index.ts                        |   4 [32m+[m[31m-[m
+ frontend/src/theme/motion.ts                       |   5 [32m+[m[31m-[m
+ frontend/src/theme/radius.ts                       |   4 [32m+[m[31m-[m
+ frontend/src/theme/spacing.ts                      |   8 [32m+[m[31m-[m
+ frontend/src/theme/typography.ts                   | 157 [32m++[m[31m-----[m
+ .../1._tradefair_splash_intro/code.html            | 227 [32m+++++++++[m
+ .../1._tradefair_splash_intro_white/code.html      | 227 [32m+++++++++[m
+ .../10._you_re_all_set_dark/code.html              | 215 [32m+++++++++[m
+ .../10._you_re_all_set_white/code.html             | 215 [32m+++++++++[m
+ .../11._business_setup_dark/code.html              | 254 [32m++++++++++[m
+ .../11._business_setup_white/code.html             | 254 [32m++++++++++[m
+ .../12._inventory_stock_dark/code.html             | 263 [32m+++++++++++[m
+ .../12._inventory_stock_dark/images/image_1.png    | Bin [31m0[m -> [32m1186961[m bytes
+ .../12._inventory_stock_dark/images/image_2.png    | Bin [31m0[m -> [32m1190839[m bytes
+ .../12._inventory_stock_dark/images/image_3.png    | Bin [31m0[m -> [32m1156432[m bytes
+ .../12._inventory_stock_white/code.html            | 263 [32m+++++++++++[m
+ .../12._inventory_stock_white/images/image_1.png   | Bin [31m0[m -> [32m1186961[m bytes
+ .../12._inventory_stock_white/images/image_2.png   | Bin [31m0[m -> [32m1190839[m bytes
+ .../12._inventory_stock_white/images/image_3.png   | Bin [31m0[m -> [32m1156432[m bytes
+ .../13._sales_invoices_pos_dark/code.html          | 260 [32m+++++++++++[m
+ .../13._sales_invoices_pos_white/code.html         | 260 [32m+++++++++++[m
+ .../14._ask_ai_business_hub_dark/code.html         | 222 [32m+++++++++[m
+ .../14._ask_ai_business_hub_white/code.html        | 222 [32m+++++++++[m
+ .../15._employee_join_via_code_dark/code.html      | 250 [32m++++++++++[m
+ .../15._employee_join_via_code_white/code.html     | 250 [32m++++++++++[m
+ .../16._buyer_profile_dark/code.html               | 412 [32m+++++++++++++++++[m
+ .../16._buyer_profile_dark/images/image_1.png      | Bin [31m0[m -> [32m1446639[m bytes
+ .../16._buyer_profile_dark/images/image_2.png      | Bin [31m0[m -> [32m986411[m bytes
+ .../16._buyer_profile_dark/images/image_3.png      | Bin [31m0[m -> [32m1186961[m bytes
+ .../16._buyer_profile_dark/images/image_4.png      | Bin [31m0[m -> [32m1190839[m bytes
+ .../16._buyer_profile_dark/images/image_5.png      | Bin [31m0[m -> [32m883754[m bytes
+ .../16._buyer_profile_white/code.html              | 412 [32m+++++++++++++++++[m
+ .../16._buyer_profile_white/images/image_1.png     | Bin [31m0[m -> [32m1446639[m bytes
+ .../16._buyer_profile_white/images/image_2.png     | Bin [31m0[m -> [32m986411[m bytes
+ .../16._buyer_profile_white/images/image_3.png     | Bin [31m0[m -> [32m1186961[m bytes
+ .../16._buyer_profile_white/images/image_4.png     | Bin [31m0[m -> [32m1190839[m bytes
+ .../16._buyer_profile_white/images/image_5.png     | Bin [31m0[m -> [32m883754[m bytes
+ .../17._buyer_settings_dark/code.html              | 303 [32m++++++++++++[m
+ .../17._buyer_settings_dark/images/image_1.png     | Bin [31m0[m -> [32m1446639[m bytes
+ .../17._buyer_settings_white/code.html             | 303 [32m++++++++++++[m
+ .../17._buyer_settings_white/images/image_1.png    | Bin [31m0[m -> [32m1446639[m bytes
+ .../18._public_business_storefront_dark/code.html  | 354 [32m++++++++++++++[m
+ .../images/image_1.png                             | Bin [31m0[m -> [32m1763550[m bytes
+ .../images/image_2.png                             | Bin [31m0[m -> [32m986411[m bytes
+ .../images/image_3.png                             | Bin [31m0[m -> [32m883754[m bytes
+ .../images/image_4.png                             | Bin [31m0[m -> [32m1186961[m bytes
+ .../images/image_5.png                             | Bin [31m0[m -> [32m1156432[m bytes
+ .../18._public_business_storefront_white/code.html | 354 [32m++++++++++++++[m
+ .../images/image_1.png                             | Bin [31m0[m -> [32m1763550[m bytes
+ .../images/image_2.png                             | Bin [31m0[m -> [32m986411[m bytes
+ .../images/image_3.png                             | Bin [31m0[m -> [32m883754[m bytes
+ .../images/image_4.png                             | Bin [31m0[m -> [32m1186961[m bytes
+ .../images/image_5.png                             | Bin [31m0[m -> [32m1156432[m bytes
+ .../19._team_access_staff_dark/code.html           | 308 [32m+++++++++++++[m
+ .../19._team_access_staff_dark/images/image_1.png  | Bin [31m0[m -> [32m1446639[m bytes
+ .../19._team_access_staff_white/code.html          | 308 [32m+++++++++++++[m
+ .../19._team_access_staff_white/images/image_1.png | Bin [31m0[m -> [32m1446639[m bytes
+ .../2._marketplace_home_feed/code.html             | 399 [32m++++++++++++++++[m
+ .../2._marketplace_home_feed/images/image_1.png    | Bin [31m0[m -> [32m1446639[m bytes
+ .../2._marketplace_home_feed/images/image_2.png    | Bin [31m0[m -> [32m1186961[m bytes
+ .../2._marketplace_home_feed/images/image_3.png    | Bin [31m0[m -> [32m1190839[m bytes
+ .../2._marketplace_home_feed/images/image_4.png    | Bin [31m0[m -> [32m1156432[m bytes
+ .../2._marketplace_home_feed/images/image_5.png    | Bin [31m0[m -> [32m1763550[m bytes
+ .../2._marketplace_home_feed/images/image_6.png    | Bin [31m0[m -> [32m883754[m bytes
+ .../2._marketplace_home_feed_white/code.html       | 399 [32m++++++++++++++++[m
+ .../images/image_1.png                             | Bin [31m0[m -> [32m1446639[m bytes
+ .../images/image_2.png                             | Bin [31m0[m -> [32m986411[m bytes
+ .../images/image_3.png                             | Bin [31m0[m -> [32m1186961[m bytes
+ .../images/image_4.png                             | Bin [31m0[m -> [32m1190839[m bytes
+ .../images/image_5.png                             | Bin [31m0[m -> [32m1156432[m bytes
+ .../images/image_6.png                             | Bin [31m0[m -> [32m1763550[m bytes
+ .../20._order_checkout_payment_dark/code.html      | 461 [32m++++++++++++++++++[m
+ .../20._order_checkout_payment_white/code.html     | 461 [32m++++++++++++++++++[m
+ .../21._order_tracking_delivery_dark/code.html     | 314 [32m+++++++++++++[m
+ .../21._order_tracking_delivery_white/code.html    | 314 [32m+++++++++++++[m
+ .../22._seller_orders_dispatch_dark/code.html      | 309 [32m+++++++++++++[m
+ .../images/image_1.png                             | Bin [31m0[m -> [32m1186961[m bytes
+ .../images/image_2.png                             | Bin [31m0[m -> [32m1190839[m bytes
+ .../22._seller_orders_dispatch_white/code.html     | 309 [32m+++++++++++++[m
+ .../images/image_1.png                             | Bin [31m0[m -> [32m1186961[m bytes
+ .../images/image_2.png                             | Bin [31m0[m -> [32m1190839[m bytes
+ .../23._escrow_wallet_payouts_dark/code.html       | 280 [32m+++++++++++[m
+ .../23._escrow_wallet_payouts_white/code.html      | 280 [32m+++++++++++[m
+ .../24._add_product_wholesale_tiers_dark/code.html | 319 [32m+++++++++++++[m
+ .../code.html                                      | 319 [32m+++++++++++++[m
+ .../25._notifications_price_alerts_dark/code.html  | 280 [32m+++++++++++[m
+ .../25._notifications_price_alerts_white/code.html | 280 [32m+++++++++++[m
+ .../26._saved_price_watchlist_dark/code.html       | 389 [32m++++++++++++++++[m
+ .../images/image_1.png                             | Bin [31m0[m -> [32m986411[m bytes
+ .../images/image_2.png                             | Bin [31m0[m -> [32m1190839[m bytes
+ .../images/image_3.png                             | Bin [31m0[m -> [32m1186961[m bytes
+ .../images/image_4.png                             | Bin [31m0[m -> [32m883754[m bytes
+ .../26._saved_price_watchlist_white/code.html      | 389 [32m++++++++++++++++[m
+ .../images/image_1.png                             | Bin [31m0[m -> [32m986411[m bytes
+ .../images/image_2.png                             | Bin [31m0[m -> [32m1190839[m bytes
+ .../images/image_3.png                             | Bin [31m0[m -> [32m1186961[m bytes
+ .../images/image_4.png                             | Bin [31m0[m -> [32m883754[m bytes
+ .../27._customer_debt_ledger_dark/code.html        | 316 [32m+++++++++++++[m
+ .../27._customer_debt_ledger_white/code.html       | 316 [32m+++++++++++++[m
+ .../code.html                                      | 313 [32m+++++++++++++[m
+ .../code.html                                      | 313 [32m+++++++++++++[m
+ .../29._branch_storefront_analytics_dark/code.html | 297 [32m++++++++++++[m
+ .../code.html                                      | 297 [32m++++++++++++[m
+ .../3._discover_suppliers/code.html                | 320 [32m+++++++++++++[m
+ .../3._discover_suppliers/images/image_1.png       | Bin [31m0[m -> [32m1446639[m bytes
+ .../3._discover_suppliers/images/image_2.png       | Bin [31m0[m -> [32m1301114[m bytes
+ .../3._discover_suppliers/images/image_3.png       | Bin [31m0[m -> [32m1763550[m bytes
+ .../3._discover_suppliers_white/code.html          | 320 [32m+++++++++++++[m
+ .../3._discover_suppliers_white/images/image_1.png | Bin [31m0[m -> [32m1446639[m bytes
+ .../3._discover_suppliers_white/images/image_2.png | Bin [31m0[m -> [32m1301114[m bytes
+ .../3._discover_suppliers_white/images/image_3.png | Bin [31m0[m -> [32m1763550[m bytes
+ .../30._business_verification_kyc_dark/code.html   | 261 [32m+++++++++++[m
+ .../30._business_verification_kyc_white/code.html  | 261 [32m+++++++++++[m
+ .../31._wholesale_promo_flash_deal_dark/code.html  | 412 [32m+++++++++++++++++[m
+ .../images/image_1.png                             | Bin [31m0[m -> [32m986411[m bytes
+ .../images/image_2.png                             | Bin [31m0[m -> [32m1156432[m bytes
+ .../31._wholesale_promo_flash_deal_white/code.html | 412 [32m+++++++++++++++++[m
+ .../images/image_1.png                             | Bin [31m0[m -> [32m986411[m bytes
+ .../images/image_2.png                             | Bin [31m0[m -> [32m1156432[m bytes
+ .../code.html                                      | 330 [32m+++++++++++++[m
+ .../code.html                                      | 330 [32m+++++++++++++[m
+ .../code.html                                      | 306 [32m++++++++++++[m
+ .../images/image_1.png                             | Bin [31m0[m -> [32m1186961[m bytes
+ .../code.html                                      | 306 [32m++++++++++++[m
+ .../images/image_1.png                             | Bin [31m0[m -> [32m1186961[m bytes
+ .../4._product_details/code.html                   | 246 [32m++++++++++[m
+ .../4._product_details/images/image_1.png          | Bin [31m0[m -> [32m986411[m bytes
+ .../4._product_details_white/code.html             | 246 [32m++++++++++[m
+ .../4._product_details_white/images/image_1.png    | Bin [31m0[m -> [32m986411[m bytes
+ .../5._business_dashboard/code.html                | 339 [32m++++++++++++++[m
+ .../5._business_dashboard_white/code.html          | 339 [32m++++++++++++++[m
+ .../6._tradefair_chat/code.html                    | 242 [32m++++++++++[m
+ .../6._tradefair_chat/images/image_1.png           | Bin [31m0[m -> [32m986411[m bytes
+ .../6._tradefair_chat_white/code.html              | 242 [32m++++++++++[m
+ .../6._tradefair_chat_white/images/image_1.png     | Bin [31m0[m -> [32m986411[m bytes
+ .../7._sign_in_dark/code.html                      | 257 [32m+++++++++++[m
+ .../7._sign_in_white/code.html                     | 257 [32m+++++++++++[m
+ .../8._choose_account_type_dark/code.html          | 266 [32m+++++++++++[m
+ .../8._choose_account_type_white/code.html         | 264 [32m+++++++++++[m
+ .../9._profile_location_setup_dark/code.html       | 238 [32m++++++++++[m
+ .../9._profile_location_setup_white/code.html      | 238 [32m++++++++++[m
+ .../tradefair_design_system.md                     | 252 [32m++++++++++[m
+ 177 files changed, 22275 insertions(+), 2060 deletions(-)

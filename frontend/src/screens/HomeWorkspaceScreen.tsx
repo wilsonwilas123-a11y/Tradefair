@@ -8,6 +8,7 @@ import { typography, useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { apiService } from '../services/api';
 import { MarketNavigation, type MarketTab } from './MarketNavigation';
+import { BusinessCalculator } from '../components/common/BusinessCalculator';
 
 interface Props { navigation: NavigationProp<any>; businessName: string; businessId: string }
 type IconName = React.ComponentProps<typeof MaterialIcons>['name'];
@@ -109,6 +110,7 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
           </TouchableOpacity>)}
         </View>
       </View>
+      <View style={s.section}><BusinessCalculator onApply={value => navigation.navigate('RecordSale', { calculatorPrice: value })} /></View>
       <View style={s.section}>
         <Text style={[typography.titleLg, { color: c.onSurface }]}>Sales & invoices</Text>
         <TouchableOpacity onPress={() => go('RecordSale')} style={[s.saleRow, { borderColor: c.divider, backgroundColor: c.subtle }]}>
