@@ -618,9 +618,20 @@ export interface DebtsSummary {
 }
 
 
+/**
+ * The outbox scope for a buyer's own purchases. A free function so a screen can name the queue it is
+ * showing without reading service internals, which is what lets React dependencies on it be exact (a
+ * stable string) rather than object identity.
+ */
+export function buyerScopeFor(userId: string | null | undefined): string {
+  return userId ? `buyer:${userId}` : 'buyer:anonymous';
+}
+
 class APIService {
   private client: AxiosInstance;
   private accessToken: string | null = null;
+  /** Whose purchases the outbox is holding. Set by App from the session user. */
+  private actorId: string | null = null;
 
   private async saveAuth(response: AuthResponse): Promise<void> {
     this.accessToken = response.access_token;
@@ -655,7 +666,13 @@ class APIService {
 
     // Response interceptor for error handling
     this.client.interceptors.response.use(
-      (response) => response,
+      (response) => {
+        // A response of any kind - 200 or 409 - means the network works. Clearing the offline hint
+        // here rather than only in handleError is the difference between "the shop has signal again"
+        // and an app that keeps queueing sales for minutes because the last thing it saw was a blip.
+        noteNetworkSuccess();
+        return response;
+      },
       (error: AxiosError) => {
         if (error.response) {
           // Server responded with error
@@ -752,6 +769,20 @@ class APIService {
       SecureStore.deleteItemAsync('tradefair_refresh_token'),
       SecureStore.deleteItemAsync('tradefair_session_id'),
     ]);
+  }
+
+  /**
+   * Remember who is signed in, so queued buyer writes can be attributed. Called by App whenever the
+   * session user changes. Without this the scope falls back to 'buyer:anonymous', which is still a
+   * stable key the flusher knows to drain - the queue is never silently unreachable.
+   */
+  setActor(user: { id?: string } | null): void {
+    this.actorId = user?.id ?? null;
+  }
+
+  /** The outbox scope for this account's own purchases. */
+  buyerScope(): string {
+    return buyerScopeFor(this.actorId);
   }
 
   async restoreSession(): Promise<User | null> {
@@ -1461,7 +1492,10 @@ class APIService {
 
   /** Place a marketplace order. Same offline rule; the seller sees it when it syncs. */
   submitOrder(body: { lines: { listing_id: string; quantity: number }[]; note?: string; client_reference: string }, label: string): Promise<RecordOutcome> {
-    return recordOfflineFirst('order', '', body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+    // A buyer's queue is scoped to the buyer, not to a business: there is no business on an order,
+    // and the server attributes it from the session token. Scoping it to '' meant a queued order
+    // matched no scope at all and sat on the device forever while the screen promised it would go up.
+    return recordOfflineFirst('order', this.buyerScope(), body as unknown as Record<string, unknown>, label, body.client_reference, () =>
       this.placeOrder(body),
     );
   }

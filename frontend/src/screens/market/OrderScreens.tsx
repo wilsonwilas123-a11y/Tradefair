@@ -6,6 +6,7 @@ import type { NavigationProp, RouteProp } from '@react-navigation/native';
 import { colors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { canBookDelivery } from '../../utils/delivery';
+import { SyncStrip } from '../../components/SyncStrip';
 import { apiService } from '../../services/api';
 import type { MarketOrder, OnlinePayment, PaymentChannel } from '../../services/api';
 import { Button, Chip, Header, STATUS_LABEL, styles } from './common';
@@ -41,6 +42,7 @@ export const OrderListScreen: React.FC<ListProps> = ({ navigation, businessId })
   return (
     <SafeAreaView style={styles.safe}>
       <Header title={businessId ? 'Order requests' : 'My orders'} onBack={() => navigation.goBack()} />
+      {!businessId && <SyncStrip scope={apiService.buyerScope()} onSynced={load} />}
       <View style={[styles.body, { paddingBottom: 0 }]}>
         <View style={styles.wrap}>
           {FILTERS.map((f) => (

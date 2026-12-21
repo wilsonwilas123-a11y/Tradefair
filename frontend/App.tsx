@@ -54,7 +54,7 @@ const OUTBOX_POLL_MS = 60_000;
 function flushOutbox(businessId?: string): Promise<unknown> {
   return flush(businessId).catch(() => undefined);
 }
-import { apiService } from './src/services/api';
+import { apiService, buyerScopeFor } from './src/services/api';
 import type { BusinessSetupFormData } from './src/types/design-system.types';
 import type { LoginCredentials, SignupData, User } from './src/services/api';
 
@@ -126,6 +126,11 @@ function App(): React.JSX.Element {
     throw new Error(res.error || 'Could not load your business. Check your connection.');
   };
 
+  // A plain string, so the effects below depend on the scope itself rather than on a user object that
+  // is rebuilt on every render - the difference between a listener that re-subscribes once per sign-in
+  // and one that re-subscribes 40 times a minute.
+  const buyerScope = buyerUser ? buyerScopeFor(buyerUser.id) : null;
+
   // Foreground-only rule for bandwidth sharing: React Navigation cannot stop the service, so the
   // app state does. Backgrounding the app calls provider.stop() immediately.
   useEffect(() => {
@@ -133,26 +138,35 @@ function App(): React.JSX.Element {
     const sub = AppState.addEventListener('change', (state) => {
       setBandwidthForeground(state === 'active');
       // Coming back to the app is the moment a trader expects their sales to have gone up already.
-      if (state === 'active') flushOutbox(currentBusiness?.id);
+      if (state === 'active') {
+        flushOutbox(currentBusiness?.id);
+        if (buyerScope) flushOutbox(buyerScope);
+      }
     });
     sync();
     return () => sub.remove();
-  }, [currentBusiness?.id]);
+  }, [currentBusiness?.id, buyerScope]);
 
-  // Outbox replay, scoped to the business the trader is standing in: a shared handset must never
-  // send one trader's queue under another's token. Entries for a business that is not signed in stay
-  // untouched on the device until that trader returns.
+  // The outbox holds two kinds of entry under two different owners: a shop's own writes are scoped
+  // to its business id, a buyer's orders to the account. Both must be drained, or a queued order is
+  // unreachable forever; neither may be drained under the wrong session.
   useEffect(() => {
-    const id = currentBusiness?.id;
-    if (!id) return undefined;
-    flushOutbox(id);
+    apiService.setActor(buyerUser);
+  }, [buyerUser]);
+
+  useEffect(() => {
+    // 'buyer:anonymous' is drained alongside the real scope: if a purchase was queued in the window
+    // before the session user was known, it must not be stranded under a key nobody reads.
+    const scopes = [currentBusiness?.id, buyerScope, buyerScope ? 'buyer:anonymous' : null].filter(Boolean) as string[];
+    if (!scopes.length) return undefined;
+    scopes.forEach(flushOutbox);
     const timer = setInterval(() => {
-      listOps(id).then((ops) => {
-        if (countUnsynced(ops).pending > 0) flushOutbox(id);
+      Promise.all(scopes.map((scope) => listOps(scope))).then((lists) => {
+        if (lists.some((ops) => countUnsynced(ops).pending > 0)) scopes.forEach(flushOutbox);
       });
     }, OUTBOX_POLL_MS);
     return () => clearInterval(timer);
-  }, [currentBusiness?.id]);
+  }, [currentBusiness?.id, buyerScope]);
 
   useEffect(() => {
     let mounted = true;

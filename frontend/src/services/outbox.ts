@@ -14,7 +14,7 @@
  * Of those four, this build registers senders for `sale` and `order` only: no screen in this app
  * posts an expense or a bill. `OpKind` allows them so the queue does not have to change when they arrive.
  */
-import { readJson, removeKeys, writeJson } from './storage';
+import { currentStore, readJson, removeKeys, writeJson } from './storage';
 import {
   type Decision,
   type OpKind,
@@ -53,6 +53,10 @@ export interface ReplayReport {
   storageFailed: boolean;
 }
 
+/** How long a transport failure suppresses the next live attempt. Long enough to skip a dead-zone
+ * burst of taps, short enough that signal coming back is felt on the next sale. */
+export const OFFLINE_HINT_MS = 20_000;
+
 const INDEX_KEY = 'tf:outbox:index';
 const opKey = (id: string) => `tf:outbox:op:${id}`;
 
@@ -64,6 +68,8 @@ let loading: Promise<OutboxOp[]> | null = null;
 let running = false;
 let lastSyncAt: number | null = null;
 let transportFailing = false;
+/** When the last request got no answer. The hint is time-bounded so it cannot outlive the outage. */
+let transportFailedAt = 0;
 
 export function registerSender(kind: OpKind, sender: Sender): void {
   senders.set(kind, sender);
@@ -73,9 +79,17 @@ export function hasSender(kind: OpKind): boolean {
   return senders.has(kind);
 }
 
-/** True after a request failed at the transport level, until one succeeds. A hint, never a gate. */
-export function isLikelyOffline(): boolean {
-  return transportFailing;
+/**
+ * True for a short window after a request got no answer at all.
+ *
+ * Time-bounded on purpose. Without a window, one blip during a dead-zone walk would keep
+ * `recordOfflineFirst` skipping the network until some other request happened to succeed - and on a
+ * screen with no other traffic that means sales get queued behind "saved on this device" while the
+ * trader is standing in a spot with three bars. After the window the next Save tries the network
+ * again; if it still gets no answer, the flag resets and the queueing behaviour returns.
+ */
+export function isLikelyOffline(windowMs = OFFLINE_HINT_MS): boolean {
+  return transportFailing && Date.now() - transportFailedAt < windowMs;
 }
 
 export function lastSyncTimestamp(): number | null {
@@ -91,22 +105,84 @@ function notify(): void {
   for (const listener of Array.from(listeners)) listener();
 }
 
+/** An entry whose JSON could not be read. Kept so it stays visible, never sent, never deleted. */
+function placeholder(id: string, raw: string | null): OutboxOp {
+  // The id is `<kind>-<time>-<rand>`, created by enqueue below, so the kind can be recovered even
+  // when the body cannot. The body cannot be guessed, so this stays held until a person sees it.
+  const kind = (['sale', 'order', 'expense', 'bill'] as OpKind[]).find((k) => id.startsWith(`${k}-`));
+  // A truncated write loses the tail, not the head: `enqueue` stringifies in field order, so id,
+  // kind, businessId and clientReference are all ahead of the (much larger) body. Reading them out
+  // of the damaged text is what lets the strip still show this entry to the shop that made it,
+  // instead of an unattributable row no scoped read would ever surface.
+  const field = (name: string) => {
+    const m = raw ? new RegExp(`"${name}":"([^"]*)"`).exec(raw) : null;
+    return m ? m[1] : null;
+  };
+  return {
+    id,
+    kind: kind ?? 'sale',
+    businessId: field('businessId') ?? '',
+    clientReference: field('clientReference') ?? id,
+    body: { unrecoverable: raw?.slice(0, 400) ?? null },
+    label: field('label') ?? 'An entry on this device could not be read',
+    createdAt: 0,
+    occurredAt: new Date(0).toISOString(),
+    attempts: 0,
+    nextAttemptAt: Infinity,
+    state: 'held',
+    lastError: 'This record is damaged on the device. It has not been sent, and it was not deleted.',
+  };
+}
+
 async function load(): Promise<OutboxOp[]> {
   if (memory) return memory;
   if (loading) return loading;
   loading = (async () => {
-    const { value: ids } = await readJson<string[]>(INDEX_KEY, []);
+    const { value: ids, failed } = await readJson<string[]>(INDEX_KEY, []);
+    let working = ids;
+    if (failed) {
+      // The index is the map to every entry. Reading it as "[]" and carrying on would let the next
+      // write persist an empty queue and orphan every sale on the device, so recover from the keys
+      // themselves instead: the entries are still there, only the list of them is unreadable.
+      working = await recoverIdsFromKeys();
+    }
     const ops: OutboxOp[] = [];
-    for (const id of ids) {
-      const { value, failed } = await readJson<OutboxOp | null>(opKey(id), null);
+    for (const id of working) {
+      const { value, failed: entryFailed } = await readJson<OutboxOp | null>(opKey(id), null);
       if (value && typeof value === 'object' && value.id && value.kind) ops.push(value);
-      else if (failed) ops.push(...([] as OutboxOp[])); // corrupt entry: skip it, keep the rest
+      else if (entryFailed) {
+        const { raw } = await readRaw(opKey(id));
+        ops.push(placeholder(id, raw));
+      }
+      // A missing (null, not corrupt) entry is genuinely gone: dropping its id is the repair.
     }
     memory = ops;
     loading = null;
     return ops;
   })();
   return loading;
+}
+
+/** Read a key without parsing it, so a corrupt entry can be kept rather than discarded. */
+async function readRaw(key: string): Promise<{ raw: string | null }> {
+  try {
+    return { raw: await currentStore().getItem(key) };
+  } catch {
+    return { raw: null };
+  }
+}
+
+async function recoverIdsFromKeys(): Promise<string[]> {
+  const listKeys = currentStore().listKeys;
+  if (!listKeys) return [];
+  try {
+    const keys = await listKeys.call(currentStore());
+    return keys
+      .filter((k: string) => k.startsWith('tf:outbox:op:'))
+      .map((k: string) => k.slice('tf:outbox:op:'.length));
+  } catch {
+    return [];
+  }
 }
 
 async function persist(ops: OutboxOp[]): Promise<boolean> {
@@ -351,12 +427,14 @@ export async function resetOutbox(businessId?: string): Promise<void> {
   notify();
 }
 
-/** Called after ANY successful request: a request that got through means the network is back. */
+/** Called after ANY request that got a response, good or bad: the server answered, so the network works. */
 export function noteNetworkSuccess(): void {
   transportFailing = false;
+  transportFailedAt = 0;
   lastSyncAt = Date.now();
 }
 
 export function noteTransportFailure(): void {
   transportFailing = true;
+  transportFailedAt = Date.now();
 }

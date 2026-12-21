@@ -266,3 +266,54 @@ with no sender is held with a visible reason rather than dropped.
    The moment two devices record sales for one business, two unsynced queues can oversell the same
    stock and neither sees the other's ledger — that needs a server-side `client_reference` for the
    stock routes (v2) plus a per-business sync cursor, not a change to this queue.
+
+## Bug sweep after v1
+
+Re-audited the chunk with working code in hand. Five defects, all in the queue's reach rather than
+its decision table, all now covered by tests:
+
+1. **A queued buyer order could never be sent.** `submitOrder` stored `businessId: ''`, and every
+   read, count and replay is scoped to an owner — so the order matched no scope, and the app had
+   promised "sent automatically once you are back online". Orders are scoped to the **account**
+   (`buyerScopeFor`, `src/services/api.ts`) and the app now drains both owner kinds. A queued order
+   for a shop that is not signed in stays untouched, which is the point of scoping.
+   *Tests: `src/services/__tests__/api-offline.test.ts` — "queues the order under the account that
+   made it", "moves the order to the signed-in account".*
+2. **The offline hint could stick.** Only error responses cleared `transportFailing` — a 200 OK did
+   not. One dead-zone blip therefore made the app skip the network and queue every later sale, on a
+   phone with three bars, until some *other* request happened to fail. Fixed at the seam that sees
+   every response (the axios response interceptor) and bounded in time: `isLikelyOffline(windowMs)`
+   is only true for 20 s after a failure, so the next Save probes the network again regardless.
+3. **Corrupt storage silently destroyed records.** A queue entry whose JSON could not be read (a
+   battery dying mid-write, in a shop, offline — exactly when the queue matters) was skipped by
+   `load()`, and the next `persist()` rewrote the index without it. Worse, an unreadable *index*
+   became `[]`, so the next write orphaned the entire queue. Now: a damaged entry is kept as a
+   visible `held` placeholder and never deleted; a damaged index is recovered by scanning
+   `tf:outbox:op:*` keys. The placeholder salvages `businessId`/`clientReference`/`label` from the
+   surviving head of the JSON — `enqueue` stringifies in field order, so the large `body` is what gets
+   truncated, not the identity fields — which is what lets the entry still appear on the right shop's
+   strip instead of being unattributable.
+   Also: `AsyncStorage.getAllKeys` is not named `listKeys`, so assigning AsyncStorage to the seam
+   directly would have left recovery dead on every device and alive in every test. It is now adapted
+   in `services/storage.ts`.
+4. **Two React dependency lies** (flagged as eslint errors, not warnings): effects read `buyerUser`
+   while declaring `buyerUser?.id`. Fixed by deriving a plain scope string in the render body, which
+   is both honest and stable — depending on the object itself would re-subscribe the app-state
+   listener on every render.
+5. **An entry stored before the session id was known** could be stranded under `buyer:anonymous`. The
+   flush drains that key alongside the real one while a buyer is signed in.
+
+Checked and found **not** to be bugs, recorded so the next reader does not re-litigate them:
+
+- The three `.data!` non-null assertions in `DeliveryScreen.tsx:40,78` and `MarketHomeScreen.tsx:57`
+  are each guarded by a preceding `success && data` check. Loud, but safe.
+- Seven duplicate interface declarations in `api.ts` (`Product`, `SaleBody`, `DashboardSummary`,
+  `DebtsSummary`, `EntitlementView`, `PlanView`, `SignupData`) are **byte-identical**, so TypeScript
+  declaration merging yields the same type. Duplication, not a defect; left alone rather than churn a
+  1,600-line file.
+- `buyerOrderAction` and `sellerOrderAction` interpolate `${action}` into a URL, which no static route
+  match can confirm. Their parameter types (`'cancel' | 'received'`,
+  `'approve' | 'reject' | 'ship' | 'complete' | 'cancel'`) are exactly the verbs the backend registers —
+  checked against the live OpenAPI table (172 routes), not from memory.
+- Every `navigation.navigate('X')` target in the app exists in the navigator tree, including the
+  `MyOrders` redirect added for queued orders.

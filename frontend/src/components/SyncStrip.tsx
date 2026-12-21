@@ -12,9 +12,20 @@ import { typography, useTradeFairColors } from '@theme';
 import { countUnsynced, stalenessLabel, type OutboxOp } from '../utils/outbox';
 import { flush, listOps, subscribe } from '../services/outbox';
 
-interface Props { businessId?: string; /** Called when a replay finishes, to refresh the parent screen. */ onSynced?: () => void }
+interface Props {
+  /** The business whose queue to show. Omit in buyer mode and pass `scope` instead. */
+  businessId?: string;
+  /**
+   * Explicit queue owner, for entries that belong to an account rather than a shop - a buyer's
+   * orders have no business id. Defaults to `businessId`.
+   */
+  scope?: string;
+  /** Called when a replay finishes, to refresh the parent screen. */
+  onSynced?: () => void;
+}
 
-export const SyncStrip: React.FC<Props> = ({ businessId, onSynced }) => {
+export const SyncStrip: React.FC<Props> = ({ businessId, scope, onSynced }) => {
+  const owner = scope ?? businessId;
   const colors = useTradeFairColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const [ops, setOps] = useState<OutboxOp[]>([]);
@@ -23,7 +34,7 @@ export const SyncStrip: React.FC<Props> = ({ businessId, onSynced }) => {
   useEffect(() => {
     let mounted = true;
     const refresh = () => {
-      listOps(businessId).then((queued) => {
+      listOps(owner).then((queued) => {
         if (mounted) setOps(queued);
       });
     };
@@ -33,7 +44,7 @@ export const SyncStrip: React.FC<Props> = ({ businessId, onSynced }) => {
       mounted = false;
       off();
     };
-  }, [businessId]);
+  }, [owner]);
 
   const counts = countUnsynced(ops);
   const waiting = counts.pending ? ` · oldest ${stalenessLabel(counts.oldestAt, Date.now()) ?? 'now'}` : '';
@@ -41,7 +52,7 @@ export const SyncStrip: React.FC<Props> = ({ businessId, onSynced }) => {
 
   const syncNow = async () => {
     setBusy(true);
-    const report = await flush(businessId);
+    const report = await flush(owner);
     setBusy(false);
     if (report.synced && onSynced) onSynced();
   };

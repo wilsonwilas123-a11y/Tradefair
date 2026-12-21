@@ -10,6 +10,7 @@ import { setKeyValueStore } from '../storage';
 import { type OutboxOp, countUnsynced } from '../../utils/outbox';
 import {
   enqueue,
+  isLikelyOffline,
   forget,
   listOps,
   queuedOpFor,
@@ -18,6 +19,8 @@ import {
   replay,
   resetOutbox,
   resolveHeld,
+  noteTransportFailure,
+  noteNetworkSuccess,
   supersede,
 } from '../outbox';
 import type { AttemptResult, Sender } from '../outbox';
@@ -25,6 +28,10 @@ import type { AttemptResult, Sender } from '../outbox';
 class FakeStore {
   data = new Map<string, string>();
   failNext = false;
+
+  async listKeys(): Promise<string[]> {
+    return [...this.data.keys()];
+  }
 
   async getItem(key: string): Promise<string | null> {
     if (this.failNext) throw new Error('disk full');
@@ -202,6 +209,67 @@ describe('outbox replay', () => {
     // Nothing to supersede a second time.
     expect(await supersede('ref-fix')).toBe(false);
     expect(await queuedOpFor('ref-fix')).toBe(undefined);
+  });
+
+  it('suppresses live attempts only briefly after a dead network, and a response ends it', async () => {
+    // The bug this pins: only error responses used to clear the offline hint, so a single blip made
+    // every later sale skip the network and queue instead - "saved on this device" with three bars.
+    expect(isLikelyOffline()).toBe(false);
+    noteTransportFailure();
+    expect(isLikelyOffline()).toBe(true);
+    expect(isLikelyOffline(0)).toBe(false); // the window is what bounds it, not a permanent latch
+
+    noteNetworkSuccess();
+    expect(isLikelyOffline()).toBe(false);
+  });
+
+  it('keeps a damaged entry visible instead of deleting it on the next write', async () => {
+    // The scenario is a phone that dies mid-write in a shop with no signal - precisely when the
+    // queue matters. A corrupt entry used to be skipped by load(), and the next persist() rewrote
+    // the index without it, orphaning a sale the trader believed was saved.
+    registerSender('sale', responding({ success: true }));
+    await enqueue(base({ clientReference: 'ref-good' }));
+    await enqueue(base({ clientReference: 'ref-bad' }));
+    const ops = await listOps();
+    const bad = ops.find((o) => o.clientReference === 'ref-bad') as OutboxOp;
+    // A write interrupted mid-value: the head of the JSON survives, the body does not.
+    const intact = store.data.get(`tf:outbox:op:${bad.id}`) as string;
+    store.data.set(`tf:outbox:op:${bad.id}`, intact.slice(0, Math.floor(intact.length / 2)));
+
+    await resetOutbox(); // force a re-read from the device
+    const after = await listOps();
+    expect(after.length).toBe(2);
+    const kept = after.find((o) => o.id === bad.id) as OutboxOp;
+    expect(kept.state).toBe('held');
+    // Salvaged from the surviving head of the JSON, so the entry still belongs to the shop that made
+    // it and shows up on that shop's strip rather than being an unattributable row.
+    expect(kept.businessId).toBe('biz-1');
+    expect((await listOps('biz-1')).some((o) => o.id === bad.id)).toBe(true);
+
+    // A later successful write must not drop it from the index.
+    registerSender('sale', responding({ success: true }));
+    await enqueue(base({ clientReference: 'ref-later' }));
+    const stored = JSON.parse(store.data.get('tf:outbox:index') as string) as string[];
+    expect(stored).toContain(bad.id);
+    // And it must never be sent: there is no body to send.
+    const report = await replay();
+    expect(report.held).toBeGreaterThanOrEqual(0);
+    expect((await listOps()).some((o) => o.id === bad.id)).toBe(true);
+  });
+
+  it('recovers the whole queue when only the index is unreadable', async () => {
+    // Reading a broken index as "empty" and carrying on is the worst version of this bug: the next
+    // persist writes an empty index and every unsynced sale on the device becomes unreachable.
+    await enqueue(base({ clientReference: 'ref-1' }));
+    await enqueue(base({ clientReference: 'ref-2' }));
+    const before = await listOps();
+    expect(before.length).toBe(2);
+
+    store.data.set('tf:outbox:index', 'not json at all');
+    await resetOutbox();
+    const recovered = await listOps();
+    expect(recovered.length).toBe(2);
+    expect(recovered.map((o) => o.clientReference).sort()).toEqual(['ref-1', 'ref-2']);
   });
 
   it('discards one business only when a person asks for it, leaving the other intact', async () => {
