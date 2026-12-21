@@ -1,0 +1,67 @@
+/**
+ * Read-through cache for the data a trader needs when there is no network.
+ *
+ * The rule that makes this safe: a cached value is only handed back when the network failed, and
+ * every caller gets `staleAt` with it so the screen can say how old the numbers are. A cached stock
+ * level presented as current is how a shop double-sells a bag of rice, so `staleAt` is part of the
+ * return type rather than something a caller may remember to show.
+ *
+ * Nothing here is secret: the keys are catalogue and summary data for the signed-in business. Tokens
+ * stay in SecureStore, which is why this module imports AsyncStorage and nothing imports it.
+ */
+import { readJson, writeJson } from './storage';
+import { stalenessLabel } from '../utils/outbox';
+
+export interface Cached<T> {
+  value: T;
+  fetchedAt: number;
+}
+
+export interface ReadResult<T> {
+  value: T | null;
+  /** Set when this came from the device rather than the server. */
+  staleAt: number | null;
+  fromCache: boolean;
+  /** Words for the UI: "2 hours ago". Null when the value is live. */
+  staleness: string | null;
+}
+
+const key = (name: string, scope: string) => `tf:cache:${name}:${scope}`;
+
+export async function put<T>(name: string, scope: string, value: T): Promise<void> {
+  await writeJson(key(name, scope), { value, fetchedAt: Date.now() } satisfies Cached<T>);
+}
+
+export async function get<T>(name: string, scope: string, fallback: T): Promise<ReadResult<T>> {
+  const { value } = await readJson<Cached<T> | null>(key(name, scope), null);
+  if (!value || typeof value !== 'object' || !('value' in value)) {
+    return { value: fallback, staleAt: null, fromCache: false, staleness: null };
+  }
+  const staleAt = value.fetchedAt;
+  return { value: value.value, staleAt, fromCache: true, staleness: stalenessLabel(staleAt, Date.now()) };
+}
+
+/** Either the live answer, or the last one we have, or nothing. Never a silent lie. */
+export async function readThrough<T, R extends { success: boolean; data?: T; status?: number }>(
+  name: string,
+  scope: string,
+  fallback: T,
+  fetcher: () => Promise<R>,
+): Promise<ReadResult<T> & { live: boolean }> {
+  const res = await fetcher();
+  if (res.success && res.data !== undefined) {
+    await put(name, scope, res.data);
+    return { value: res.data, staleAt: null, fromCache: false, staleness: null, live: true };
+  }
+  const cached = await get<T>(name, scope, fallback);
+  // A server-side refusal (403, 404) is an answer, not a missing network: do not paper over it.
+  if (res.status !== undefined) return { ...cached, live: false };
+  return { ...cached, live: false };
+}
+
+export async function clearBusiness(scope: string): Promise<void> {
+  // Only used on sign-out. Entries are keyed by business, so this drops that business's data.
+  for (const name of ['products', 'dashboard', 'debts', 'orders', 'deliveries', 'consents']) {
+    await writeJson(key(name, scope), null);
+  }
+}

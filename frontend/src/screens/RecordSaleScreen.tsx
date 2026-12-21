@@ -17,6 +17,10 @@ import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
 import { formatNaira, parseNaira } from '@utils/format';
+import { newReference as makeReference } from '../utils/reference';
+import { countUnsynced } from '../utils/outbox';
+import { listOps } from '../services/outbox';
+import { put as putCache } from '../services/cache';
 import { apiService } from '../services/api';
 import type { Product } from '../services/api';
 
@@ -39,8 +43,8 @@ const METHODS: { label: string; method: 'cash' | 'transfer' | 'card' | null }[] 
   { label: 'Credit', method: null }, // sold now, paid later: no payment row
 ];
 
-const newReference = () =>
-  `app-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+// The reference must survive retries of the same basket, so it lives in a ref, not a local.
+const newReference = () => makeReference('sale');
 
 export const RecordSaleScreen: React.FC<Props> = ({ navigation, businessId }) => {
   const colors = useTradeFairColors();
@@ -52,11 +56,15 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, businessId }) =>
   const [lines, setLines] = useState<Line[]>([]);
   const [method, setMethod] = useState(METHODS[0]);
   const [busy, setBusy] = useState(false);
+  const [cacheNote, setCacheNote] = useState<string | null>(null);
   const reference = useRef(newReference());
 
   useEffect(() => {
-    apiService.listProducts(businessId).then((res) => {
-      if (res.success && res.data) setProducts(res.data);
+    apiService.cachedProducts(businessId).then((res) => {
+      // Offline this is the only way a trader can pick items at all, so it is used - but the screen
+      // says where the numbers came from rather than pretending they are live.
+      if (res.value) setProducts(res.value);
+      if (res.fromCache) setCacheNote(`Product list from ${res.staleness ?? 'earlier'} on this device.`);
     });
   }, [businessId]);
 
@@ -94,6 +102,7 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, businessId }) =>
       }
       product = created.data;
       setProducts((prev) => [...prev, created.data as Product]);
+      putCache('products', businessId, [...products, created.data as Product]);
     }
     setLines((prev) => [
       ...prev,
@@ -111,7 +120,7 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, businessId }) =>
       return;
     }
     setBusy(true);
-    const res = await apiService.createSale(businessId, {
+    const body = {
       lines: lines.map((l) => ({
         product_id: l.productId,
         quantity: l.quantity,
@@ -119,17 +128,32 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, businessId }) =>
       })),
       payments: method.method ? [{ amount_minor: total, method: method.method }] : [],
       client_reference: reference.current,
-    });
+    };
+    const outcome = await apiService.recordSale(businessId, body, `${lines[0].name}${lines.length > 1 ? ` +${lines.length - 1} more` : ''} · ${formatNaira(total / 100)}`);
     setBusy(false);
-    // 409 with the same reference means an earlier attempt already saved this sale.
-    if (res.success || (res.status === 409 && /already|duplicate/i.test(res.error ?? ''))) {
+
+    if (outcome.state === 'synced' || outcome.state === 'already') {
+      // A live 409 whose detail names an existing row is the same outcome as a success: the ledger
+      // has this sale once, which is the only thing the trader cares about.
       reference.current = newReference();
-      Alert.alert('Sale recorded', formatNaira(total / 100), [
-        { text: 'OK', onPress: () => navigation.goBack() },
-      ]);
-    } else {
-      Alert.alert('Sale not saved', res.error ?? 'Try again.');
+      Alert.alert('Sale recorded', formatNaira(total / 100), [{ text: 'OK', onPress: () => navigation.goBack() }]);
+      return;
     }
+    if (outcome.state === 'queued') {
+      // Kept on the device. The reference travels with it, so the replay cannot create a second copy.
+      const counts = countUnsynced(await listOps(businessId));
+      reference.current = newReference();
+      Alert.alert(
+        'Saved on this device',
+        `${formatNaira(total / 100)} will be added to your books automatically when you are back online.` +
+          (counts.pending > 1 ? ` (${counts.pending} unsynced.)` : ''),
+        [{ text: 'OK', onPress: () => navigation.goBack() }],
+      );
+      return;
+    }
+    // Rejected means the server answered and refused. Retrying would produce the same answer, so the
+    // trader sees the reason now: not enough stock, wrong product, a limit. Fixable at the counter.
+    Alert.alert('Sale not saved', outcome.error);
   };
 
   return (
@@ -159,6 +183,11 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, businessId }) =>
           </TouchableOpacity>)}
         </View>
         <Text style={[typography.titleLg, { color: colors.onSurface }]}>Add sale items</Text>
+        {cacheNote ? (
+          <Text accessibilityLiveRegion="polite" style={[typography.bodySm, { color: colors.onSurfaceVariant }]}>
+            {cacheNote}
+          </Text>
+        ) : null}
         <TextInput style={[styles.input, { backgroundColor: colors.field, borderColor: colors.divider, color: colors.onSurface }]}
           value={name} onChangeText={setName} placeholder="Search or enter product" placeholderTextColor={colors.outline} />
         {suggestions.map(p => <TouchableOpacity key={p.id} onPress={() => pick(p)}>

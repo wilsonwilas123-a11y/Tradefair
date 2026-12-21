@@ -44,6 +44,16 @@ import { ConsentScreen } from './src/screens/ConsentScreen';
 import { DeliveryScreen } from './src/screens/market/DeliveryScreen';
 import { InsightsScreen } from './src/screens/market/InsightsScreen';
 import { setBandwidthForeground } from './src/services/bandwidth';
+import { flush, listOps, resetOutbox } from './src/services/outbox';
+import { countUnsynced } from './src/utils/outbox';
+
+/** How often to retry while something is unsynced. Backoff inside the queue does the fine-grained timing. */
+const OUTBOX_POLL_MS = 60_000;
+
+/** Bump past backoff and send, scoped to one business. Never throws: a failed flush just retries. */
+function flushOutbox(businessId?: string): Promise<unknown> {
+  return flush(businessId).catch(() => undefined);
+}
 import { apiService } from './src/services/api';
 import type { BusinessSetupFormData } from './src/types/design-system.types';
 import type { LoginCredentials, SignupData, User } from './src/services/api';
@@ -122,10 +132,27 @@ function App(): React.JSX.Element {
     const sync = () => setBandwidthForeground(AppState.currentState === 'active');
     const sub = AppState.addEventListener('change', (state) => {
       setBandwidthForeground(state === 'active');
+      // Coming back to the app is the moment a trader expects their sales to have gone up already.
+      if (state === 'active') flushOutbox(currentBusiness?.id);
     });
     sync();
     return () => sub.remove();
-  }, []);
+  }, [currentBusiness?.id]);
+
+  // Outbox replay, scoped to the business the trader is standing in: a shared handset must never
+  // send one trader's queue under another's token. Entries for a business that is not signed in stay
+  // untouched on the device until that trader returns.
+  useEffect(() => {
+    const id = currentBusiness?.id;
+    if (!id) return undefined;
+    flushOutbox(id);
+    const timer = setInterval(() => {
+      listOps(id).then((ops) => {
+        if (countUnsynced(ops).pending > 0) flushOutbox(id);
+      });
+    }, OUTBOX_POLL_MS);
+    return () => clearInterval(timer);
+  }, [currentBusiness?.id]);
 
   useEffect(() => {
     let mounted = true;
@@ -275,6 +302,9 @@ function App(): React.JSX.Element {
   };
 
   const handleLogout = async () => {
+    // Drop the in-memory queue mirror before anything else. The entries stay on the device for the
+    // trader who recorded them, but this session must not be able to send them.
+    await resetOutbox();
     await apiService.logout();
     setIsAuthenticated(false);
     setPhoneVerified(false);

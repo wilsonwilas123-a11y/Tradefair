@@ -10,6 +10,12 @@ declare const expect: {
     toBeGreaterThanOrEqual(n: number): void;
     toBeGreaterThan(n: number): void;
     toBeLessThan(n: number): void;
+    toBeLessThanOrEqual(n: number): void;
     toHaveProperty(key: string): void;
+    toEqual(expected: unknown): void;
+    toContain(expected: unknown): void;
+    toBeNull(): void;
+    toBeTruthy(): void;
+    toBeFalsy(): void;
   };
 };

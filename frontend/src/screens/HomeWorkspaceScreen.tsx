@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
+import { SyncStrip } from '../components/SyncStrip';
 import type { NavigationProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
@@ -35,14 +36,24 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
   const c = useTradeFairColors();
   const { width } = useWindowDimensions();
   const [refreshing, setRefreshing] = useState(false);
-  const [stats, setStats] = useState<{ revenue: number | null; sales: number | null; low: number | null; debts: number | null }>({
-    revenue: null, sales: null, low: null, debts: null,
+  const [stats, setStats] = useState<{ revenue: number | null; sales: number | null; low: number | null; debts: number | null; stale: string | null }>({
+    revenue: null, sales: null, low: null, debts: null, stale: null,
   });
+  // Cached reads: opening the app in a shop with no signal should still show today's numbers, with
+  // the age stated rather than hidden.
   const load = useCallback(async () => {
-    const [dash, debts] = await Promise.all([apiService.getDashboard(businessId, today()), apiService.getDebts(businessId)]);
-    setStats({ revenue: dash.data ? dash.data.revenue_minor / 100 : null,
-      sales: dash.data?.sales_count ?? null, low: dash.data?.products_below_reorder.length ?? null,
-      debts: debts.data ? debts.data.receivables_total_minor / 100 : null });
+    const [dash, debts] = await Promise.all([
+      apiService.cachedDashboard(businessId, today()),
+      apiService.cachedDebts(businessId),
+    ]);
+    const d = dash.value;
+    setStats({
+      revenue: d ? d.revenue_minor / 100 : null,
+      sales: d?.sales_count ?? null,
+      low: d?.products_below_reorder.length ?? null,
+      debts: debts.value ? debts.value.receivables_total_minor / 100 : null,
+      stale: dash.staleness ?? debts.staleness ?? null,
+    });
   }, [businessId]);
   useEffect(() => { load(); }, [load]);
   const refresh = async () => { setRefreshing(true); try { await load(); } finally { setRefreshing(false); } };
@@ -50,6 +61,7 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
   const selectTab = (tab: MarketTab) => {
     if (tab !== 'Business') navigation.navigate('WorkspaceMarket', { tab });
   };
+  const staleNote = stats.stale ? `Numbers from ${stats.stale} on this device` : null;
   const metrics = [
     ['Revenue today', stats.revenue === null ? '—' : formatNaira(stats.revenue), 'Home'],
     ['Sales today', stats.sales === null ? '—' : String(stats.sales), 'RecordSale'],
@@ -57,6 +69,7 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
     ['Debts due', stats.debts === null ? '—' : formatNaira(stats.debts), 'DebtBook'],
   ];
   return <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
+    <SyncStrip businessId={businessId} onSynced={load} />
     <ScrollView refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={c.primary} />}
       showsVerticalScrollIndicator={false}>
       <View style={[s.hero, { backgroundColor: c.primaryContainer }]}>
@@ -77,6 +90,9 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
             <Text style={[typography.titleLg, s.numbers, { color: '#00210B' }]}>{value}</Text>
           </TouchableOpacity>)}
         </View>
+        {staleNote ? (
+          <Text accessibilityLiveRegion="polite" style={[typography.bodySm, { color: c.onSurfaceVariant }]}>{staleNote}</Text>
+        ) : null}
       </View>
       {!!stats.low && <TouchableOpacity onPress={() => go('Inventory')} style={[s.alert, { backgroundColor: c.tertiaryContainer }]}>
         <MaterialIcons name="warning" size={23} color="#370E00" />

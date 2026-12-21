@@ -51,18 +51,36 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
   const order = async () => {
     if (!valid || unit === null) return;
     setBusy(true);
-    const res = await apiService.placeOrder({
+    const body = {
       lines: [{ listing_id: listing.id, quantity }],
       note: note.trim() || undefined,
       client_reference: reference.current,
-    });
+    };
+    const outcome = await apiService.submitOrder(body, `${listing.name} x${quantity}`);
     setBusy(false);
-    if (res.success && res.data) {
+    if (outcome.state === 'synced') {
       reference.current = newReference();
-      navigation.navigate('OrderDetail', { orderId: res.data.id, side: 'buyer' });
-    } else if (res.status === 409 && /already/i.test(res.error ?? '')) {
+      const created = outcome.order as { id?: string } | undefined;
+      if (created?.id) navigation.navigate('OrderDetail', { orderId: created.id, side: 'buyer' });
+      else navigation.navigate('MyOrders');
+      return;
+    }
+    if (outcome.state === 'already') {
+      // Our reference already produced an order; do not create a second one.
+      reference.current = newReference();
       navigation.navigate('MyOrders');
-    } else Alert.alert('Order not sent', res.error ?? 'Try again.');
+      return;
+    }
+    if (outcome.state === 'queued') {
+      // There is no server-side order to open yet, so send them to the list and say what is happening
+      // rather than to a detail page for a row that does not exist.
+      reference.current = newReference();
+      Alert.alert('Saved on this device', 'Your order will be sent to the seller automatically once you are back online.', [
+        { text: 'OK', onPress: () => navigation.navigate('MyOrders') },
+      ]);
+      return;
+    }
+    if (outcome.state === 'rejected') Alert.alert('Order not sent', outcome.error);
   };
 
   const message = async () => {

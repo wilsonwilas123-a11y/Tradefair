@@ -7,6 +7,18 @@
 import axios, { AxiosInstance, AxiosError } from 'axios';
 import * as SecureStore from 'expo-secure-store';
 import type { BusinessSetupFormData } from '../types/design-system.types';
+import {
+  enqueue,
+  isLikelyOffline,
+  noteNetworkSuccess,
+  noteTransportFailure,
+  queuedOpFor,
+  registerSender,
+  supersede,
+  type AttemptResult,
+} from './outbox';
+import { readThrough } from './cache';
+import { clampOccurredAt, type OpKind, type OutboxOp } from '../utils/outbox';
 
 // API configuration
 // Android emulator: 10.0.2.2 maps to host machine's localhost
@@ -26,6 +38,12 @@ export interface APIResponse<T = any> {
   error?: string;
   message?: string;
   status?: number;
+  /**
+   * The server's structured `detail`, kept intact. On a retried money route the answer is
+   * `409 {"message": "...", "expense_id": "..."}` and that id is how the outbox learns the row
+   * already exists. Before this, only the prose survived and the app had to regex-match it.
+   */
+  detail?: unknown;
 }
 
 export interface AuthResponse {
@@ -1434,6 +1452,33 @@ class APIService {
   }
 
   /** `client_reference` makes a retried upload return 409 instead of a second invoice. */
+  /** Record a sale. Queues on the device if the network cannot be reached. */
+  recordSale(businessId: string, body: SaleBody, label: string): Promise<RecordOutcome> {
+    return recordOfflineFirst('sale', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+      this.createSale(businessId, body),
+    );
+  }
+
+  /** Place a marketplace order. Same offline rule; the seller sees it when it syncs. */
+  submitOrder(body: { lines: { listing_id: string; quantity: number }[]; note?: string; client_reference: string }, label: string): Promise<RecordOutcome> {
+    return recordOfflineFirst('order', '', body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+      this.placeOrder(body),
+    );
+  }
+
+  /** Products, from the server if possible and from the device if not. */
+  cachedProducts(businessId: string) {
+    return readThrough('products', businessId, [] as Product[], () => this.listProducts(businessId));
+  }
+
+  cachedDashboard(businessId: string, day: string) {
+    return readThrough('dashboard', `${businessId}:${day}`, null as DashboardSummary | null, () => this.getDashboard(businessId, day));
+  }
+
+  cachedDebts(businessId: string) {
+    return readThrough('debts', businessId, null as DebtsSummary | null, () => this.getDebts(businessId));
+  }
+
   async createSale(businessId: string, body: SaleBody): Promise<APIResponse<{ id: string; total_minor: number }>> {
     try {
       const response = await this.client.post(`/businesses/${businessId}/sales`, body);
@@ -1467,15 +1512,21 @@ class APIService {
     if (axios.isAxiosError(error)) {
       const axiosError = error as AxiosError;
       if (axiosError.response) {
+        // The server answered: whatever the status, the network works.
+        noteNetworkSuccess();
+        const detail = (axiosError.response.data as any)?.detail;
         return {
           success: false,
           status: axiosError.response.status,
-          error: (axiosError.response.data as any)?.detail?.message
-            || (typeof (axiosError.response.data as any)?.detail === 'string' ? (axiosError.response.data as any).detail : undefined)
+          error: detail?.message
+            || (typeof detail === 'string' ? detail : undefined)
             || (axiosError.response.data as any)?.message
             || 'Server error',
+          detail,
         };
       } else if (axiosError.request) {
+        // No response at all: the only honest offline signal this app needs.
+        noteTransportFailure();
         return {
           success: false,
           error: 'Network error. Please check your connection.',
@@ -1491,6 +1542,118 @@ class APIService {
 
 }
 
+/**
+ * What a record attempt ended as. `queued` is the point of the whole module: the trader's sale is
+ * safe on the device and will reach the ledger on its own.
+ */
+export type RecordOutcome =
+  | { state: 'synced'; sale?: unknown; order?: unknown }
+  /** Held on the device with no network answer yet. */
+  | { state: 'queued'; opId: string }
+  /** The server already has this exact record (same client_reference). */
+  | { state: 'already' }
+  /** The server answered and refused. Not queued: retrying a live refusal just delays the same 409. */
+  | { state: 'rejected'; error: string };
+
+/**
+ * Record a sale, offline-first.
+ *
+ * Ordering matters. We always try the network first, because a live answer is better than a queue
+ * entry: the server can say "not enough stock" now, while the trader is standing there, rather than
+ * four hours later after the shelf has been sold again. Only a request that got no answer (or a
+ * transient one) becomes an outbox entry.
+ */
+async function recordOfflineFirst(
+  kind: OpKind,
+  businessId: string,
+  body: Record<string, unknown>,
+  label: string,
+  clientReference: string,
+  send: () => Promise<APIResponse<unknown>>,
+): Promise<RecordOutcome> {
+  // Known-offline (a previous request got no answer at all): skip the attempt entirely. With the
+  // 30s axios timeout, "tapping Save and waiting half a minute" is itself a failure a trader feels.
+  // The queue's own replay is what retries, and the first successful one clears the flag.
+  if (isLikelyOffline()) {
+    const queued = await enqueue({
+      kind,
+      businessId,
+      clientReference,
+      body,
+      label,
+      occurredAt: clampOccurredAt(new Date().toISOString(), Date.now()),
+    });
+    if (queued.ok && queued.op) return { state: 'queued', opId: queued.op.id };
+    const waiting = await queuedOpFor(clientReference, businessId);
+    if (waiting) {
+      // This exact basket is already waiting. That is a success for the trader, not a failure - the
+      // sale is on the device and will go up. Saying "not saved" here teaches them to record it twice.
+      return { state: 'queued', opId: waiting.id };
+    }
+    return { state: 'rejected', error: queued.reason ?? 'Could not save on this device. Try again.' };
+  }
+
+  const res = await send();
+  if (res.success) {
+    await supersede(clientReference, businessId);
+    return { state: 'synced', ...(kind === 'sale' ? { sale: res.data } : { order: res.data }) };
+  }
+
+  const gotAnswer = res.status !== undefined;
+  if (!gotAnswer) {
+    const queued = await enqueue({
+      kind,
+      businessId,
+      clientReference,
+      body,
+      label,
+      occurredAt: clampOccurredAt(new Date().toISOString(), Date.now()),
+    });
+    if (!queued.ok || !queued.op) {
+      const waiting = await queuedOpFor(clientReference, businessId);
+      if (waiting) return { state: 'queued', opId: waiting.id };
+      // Could not store it either. Say so plainly rather than claiming a save that never happened.
+      return { state: 'rejected', error: `${res.error ?? 'No connection'} ${queued.reason ?? 'Could not save on this device.'}`.trim() };
+    }
+    return { state: 'queued', opId: queued.op.id };
+  }
+
+  // A live 409 whose detail carries an id means our row exists already: treat it as recorded.
+  const detail = res.detail as Record<string, unknown> | undefined;
+  const already = Boolean(detail && ['sale_id', 'expense_id', 'bill_id', 'order_id'].some((k) => typeof detail[k] === 'string'));
+  if (res.status === 409 && (already || /already|duplicate/i.test(res.error ?? ''))) {
+    await supersede(clientReference, businessId);
+    return { state: 'already' };
+  }
+  return { state: 'rejected', error: res.error ?? 'The server refused this sale.' };
+}
+
 // Export singleton instance
 export const apiService = new APIService();
 export default apiService;
+
+/**
+ * How the outbox replays an entry it stored earlier. Registered here rather than inside
+ * `services/outbox.ts` so that module never imports this one: the dependency only points at the
+ * queue, never back at the client, which keeps it importable from anywhere.
+ *
+ * The body is posted verbatim with the reference it was created with, which is what makes a replay
+ * idempotent against the unique constraint on (business_id, client_reference).
+ */
+function installSenders(): void {
+  const attempt = (op: OutboxOp): Promise<AttemptResult> => {
+    const res =
+      op.kind === 'order'
+        ? apiService.placeOrder(op.body as unknown as { lines: { listing_id: string; quantity: number }[]; note?: string; client_reference: string })
+        : apiService.createSale(op.businessId, op.body as unknown as SaleBody);
+    return res.then((r) => ({ success: r.success, status: r.status, error: r.error, detail: r.detail }));
+  };
+  registerSender('sale', attempt);
+  registerSender('order', attempt);
+}
+
+// Coverage note: senders exist only for the kinds this build can actually make. `OpKind` also allows
+// 'expense' and 'bill' — the backend dedupes both — but this frontend has no screen that posts either
+// (grep finds them only in comments and in the insights read-model), so there is nothing to send.
+// Queueing a kind with no sender is not silent either: replay() holds it and says so.
+installSenders();
