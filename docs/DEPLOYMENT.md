@@ -50,6 +50,14 @@ shares the proxy's address for rate limiting.
 Outside `development`, `test` and `local`, the app no longer creates tables at
 startup. Run `alembic upgrade head` before starting a new version.
 
+## Reference data
+
+`python scripts/seed.py` (in `backend/`) loads the markets the price-comparison screens need. It is
+idempotent and refuses a non-local `DATABASE_URL` unless `--allow-remote` is passed. Run it plain:
+the `--sample-content` and `--demo-prices` flags write partner, perk and price rows that are claims
+about commercial agreements and about what traders reported, and belong on a demo device only.
+See `docs/SEEDING.md`.
+
 ## Mobile app
 
 The app reads its API address from `EXPO_PUBLIC_API_URL`, for example
