@@ -15,6 +15,7 @@ from app.modules.businesses.schemas import (
     BranchCreate,
     BranchOut,
     BusinessCreate,
+    BusinessAccessOut,
     BusinessOut,
     BusinessUpdate,
     EmployeeCreate,
@@ -27,6 +28,7 @@ from app.modules.businesses.schemas import (
     RoleUpdate,
 )
 from app.modules.businesses.staff import (
+    _grants,
     add_employee,
     create_role,
     delete_role,
@@ -78,6 +80,30 @@ async def get_business_detail(
 ) -> BusinessOut:
     return BusinessOut.model_validate(ctx.business)
 
+
+@router.get("/{business_id}/access", response_model=BusinessAccessOut)
+async def get_my_access(ctx: BusinessContext = Depends(require_business_access())) -> BusinessAccessOut:
+    """Who the caller is inside this business, decided here rather than inferred by the client.
+
+    Read-only, membership-gated, and deliberately the *only* way to ask this: it returns the resolved
+    permission set (so an owner sees the whole registry, matching what the gates actually enforce), the
+    branch the caller is pinned to, and the shop's timezone so "today" is the shop's day.
+
+    The AI assistant service is the first consumer. It must be able to refuse a question because the token
+    behind it has no `financials:read`, instead of forwarding the request and paraphrasing a 403.
+    """
+    membership = ctx.membership
+    return BusinessAccessOut(
+        business_id=ctx.business.id,
+        business_name=ctx.business.name,
+        user_id=membership.user_id,
+        role_name=membership.role.name if membership.role else "Member",
+        is_owner=membership.is_owner,
+        permissions=sorted(_grants(ctx)),
+        branch_id=membership.branch_id,
+        branch_pin=ctx.branch_pin,
+        timezone=ctx.business.timezone,
+    )
 
 @router.patch("/{business_id}", response_model=BusinessOut)
 async def patch_business(

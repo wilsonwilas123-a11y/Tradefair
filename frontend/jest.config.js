@@ -31,6 +31,12 @@ const UNTRANSPILED = [
   '@expo(nent)?',
   '@expo-google-fonts',
   'babel-preset-expo',
+  // `@noble/hashes` v2 is `type: module` with no CommonJS build (checked in
+  // node_modules/@noble/hashes/package.json: "type": "module", no "main" CJS target). Metro bundles it
+  // happily; Jest under CommonJS cannot `require` it at all — it failed the session-lock suite with
+  // "Must use import to load ES Module" before running a single assertion. Same fix and same reasoning
+  // as react-native above: let the existing babel transform reach it.
+  '@noble',
 ].join('|');
 
 module.exports = {

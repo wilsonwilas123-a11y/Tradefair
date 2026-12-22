@@ -1,0 +1,19 @@
+# Pinned. This service runs on a small ARM64 box next to the app it serves, so an unpinned transitive
+# dependency that changes behaviour overnight is a worse risk than a deliberately slow upgrade.
+# Regenerate with:  pip install --no-deps -r requirements.txt  (verify), then update by hand, one line at a time.
+
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+httpx==0.28.1
+pydantic==2.14.4
+python-multipart==0.0.20
+
+# Fuzzy product matching in language_processor.py. Pure-python wheel, no build step on ARM64.
+rapidfuzz==4.0.1
+
+# Speech to text, locally. Pulls ctranslate2 and tokenizers, both of which ship aarch64 wheels.
+# The model weights are NOT here: WHISPER_MODEL is downloaded on first use, or by setup.sh.
+faster-whisper==1.2.1
+
+# Tests (dev only; setup.sh installs them so the suite can run on the box itself).
+pytest==8.3.4

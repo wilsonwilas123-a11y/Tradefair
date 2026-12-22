@@ -22,6 +22,12 @@ import { LinkPhoneScreen } from './src/screens/auth';
 import { LoginScreen } from './src/screens/auth';
 import { SignupScreen } from './src/screens/auth';
 import { ForgotPasswordScreen } from './src/screens/auth';
+import { QuickUnlockScreen } from './src/screens/auth/QuickUnlockScreen';
+import {
+  clearLock, decideEntryPath, forgetVerifier, offlineUserFromIdentity, patchIdentity, readIdentity,
+  rememberSession, touchLastOpened,
+} from './src/services/sessionLock';
+import { setSyncScope } from './src/services/outbox';
 import { AppLaunchIntroScreen } from './src/screens/AppLaunchIntroScreen';
 import { HomeWorkspaceScreen } from './src/screens/HomeWorkspaceScreen';
 import { MarketplaceScreen } from './src/screens/MarketplaceScreen';
@@ -133,6 +139,12 @@ function App(): React.JSX.Element {
   // and one that re-subscribes 40 times a minute.
   const buyerScope = buyerUser ? buyerScopeFor(buyerUser.id) : null;
 
+  // Lock-screen state. `lockDue` is decided once per launch from what the device remembers;
+  // `offlineSession` marks a session that was opened by the stored verifier rather than by the server,
+  // which is the difference between showing a stale-data notice and pretending everything is live.
+  const [lockDue, setLockDue] = useState(false);
+  const [offlineSession, setOfflineSession] = useState(false);
+
   // Foreground-only rule for bandwidth sharing: React Navigation cannot stop the service, so the
   // app state does. Backgrounding the app calls provider.stop() immediately.
   useEffect(() => {
@@ -196,6 +208,7 @@ function App(): React.JSX.Element {
       }
       setIsAuthenticated(restoredUser !== null);
       setPhoneVerified(restoredUser !== null && restoredUser.is_phone_verified === true);
+      await applyLaunchLock(restoredUser, business);
       setIsRestoringSession(false);
     });
     return () => {
@@ -203,16 +216,104 @@ function App(): React.JSX.Element {
     };
   }, []);
 
+  /**
+   * Decide what this launch looks like, and enforce the twenty-day rule.
+   *
+   * Order matters. `touchLastOpened` records this launch *before* the window is measured, otherwise the
+   * timestamp being compared is the previous launch's and the count drifts by a day each time the app is
+   * opened. Then an expired session is discarded on the spot — tokens and the offline verifier, never the
+   * unsynced queue — and only then is it decided whether a returning trader should see the lock screen.
+   */
+  const applyLaunchLock = async (
+    restoredUser: { id: string; full_name: string; phone: string | null; is_phone_verified: boolean } | null,
+    business: { id: string; name: string } | null,
+  ) => {
+    await touchLastOpened();
+    const path = await decideEntryPath();
+    if (path === 'expired') {
+      // Twenty days of silence: full logout. The queue survives this on purpose; a person's unsynced
+      // sales are not session state.
+      setSyncScope(null);
+      await apiService.logout();
+      await clearLock();
+      setLockDue(false);
+      setOfflineSession(false);
+      return;
+    }
+    if (restoredUser) {
+      setSyncScope({ userId: restoredUser.id, businessId: business?.id ?? null });
+      setLockDue(false);
+      return;
+    }
+    // No live session. A device that remembers a recent trader gets the lock screen; nobody else is
+    // changed, so a first run still lands on the marketplace preview as before.
+    const identity = path === 'quick-unlock' ? await readIdentity() : null;
+    setLockDue(identity !== null);
+  };
+
+  /**
+   * Unlock with the stored verifier. Tries the server first: if a session is still valid, that is the
+   * real thing and this is just the password gate. With no answer, the app opens on what the device
+   * holds and says so, rather than pretending the data is live.
+   */
+  const handleOfflineUnlock = async () => {
+    const identity = await readIdentity();
+    setLockDue(false);
+    if (!identity) return;
+    setSyncScope({ userId: identity.userId ?? null, businessId: identity.businessId ?? null });
+    const fresh = await apiService.restoreSession().catch(() => null);
+    if (fresh) {
+      setBuyerUser(fresh);
+      setIsAuthenticated(true);
+      setPhoneVerified(fresh.is_phone_verified === true);
+      setOfflineSession(false);
+      const business = await loadBusiness().catch(() => null);
+      if (business) setCurrentBusiness(business);
+      setSyncScope({ userId: fresh.id, businessId: business?.id ?? null });
+      return;
+    }
+    const local = offlineUserFromIdentity(identity);
+    setOfflineSession(true);
+    setBuyerUser(local as never);
+    setIsAuthenticated(true);
+    setPhoneVerified(local.is_phone_verified);
+    if (identity.businessId && identity.businessName) {
+      setCurrentBusiness({ id: identity.businessId, name: identity.businessName });
+    }
+  };
+
   const handleLogin = async (credentials: LoginCredentials) => {
     const response = await apiService.login(credentials);
     if (response.success && response.data) {
       setBuyerUser(response.data.user);
+      // The queue belongs to this account from now on, and the device gets a fresh verifier: the password
+      // that just worked at the server is the one worth checking offline.
+      setSyncScope({ userId: response.data.user.id, businessId: null });
+      if (credentials.password) {
+        await rememberSession({
+          fullName: response.data.user.full_name,
+          phone: response.data.user.phone ?? credentials.identifier,
+          countryCode: credentials.countryCode ?? '234',
+          userId: response.data.user.id,
+          phoneVerified: response.data.user.is_phone_verified,
+          password: credentials.password,
+        });
+      }
+      setLockDue(false);
+      setOfflineSession(false);
       // A new employee is shown the code screen first; everyone else resumes their business.
       const business = joinIntent ? null : await loadBusiness().catch(() => null);
       if (business) setCurrentBusiness(business);
+      setSyncScope({ userId: response.data.user.id, businessId: business?.id ?? null });
+      // The shop name is what the mockup shows on the lock screen, and the business id is what the queue
+      // is scoped by, so both are attached here rather than waiting for the next sign-in.
+      await patchIdentity({ businessId: business?.id, businessName: business?.name });
       setIsAuthenticated(true);
       setPhoneVerified(response.data.user.is_phone_verified === true);
     } else {
+      // The server said no. Whatever this device remembered about that password is now wrong, so it goes:
+      // keeping it would let someone open the app offline with a password the account no longer uses.
+      await forgetVerifier();
       throw new Error(response.error || 'Login failed');
     }
   };
@@ -320,7 +421,13 @@ function App(): React.JSX.Element {
   const handleLogout = async () => {
     // Drop the in-memory queue mirror before anything else. The entries stay on the device for the
     // trader who recorded them, but this session must not be able to send them.
+    setSyncScope(null);
     await resetOutbox();
+    // "Sign out only if someone else will use this phone" (mockup 7c): the next person gets the normal
+    // login, and they still cannot reach the previous trader's queued entries, which are tagged and kept.
+    await clearLock();
+    setLockDue(false);
+    setOfflineSession(false);
     await apiService.logout();
     setIsAuthenticated(false);
     setPhoneVerified(false);
@@ -465,6 +572,14 @@ function App(): React.JSX.Element {
         >
           {stage === 'signedOut' ? (
             <>
+              {lockDue ? (
+                /* First child, so it is the initial route: a signed-out trader on a recognised device
+                   types a password before the app shows them anything. The rest of the stack stays
+                   registered, because "Not you?" and "Forgot password?" both leave it. */
+                <Stack.Screen name="QuickUnlock">
+                  {() => <QuickUnlockScreen onUnlocked={handleOfflineUnlock} />}
+                </Stack.Screen>
+              ) : null}
               <Stack.Screen name="Marketplace">
                 {(props) => <MarketplaceScreen {...props} onBuyerSelected={() => setBuyerMode(true)} />}
               </Stack.Screen>

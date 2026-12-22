@@ -129,6 +129,10 @@ async def test_delivery_partner_flow_billing_and_webhook_security(client, sessio
     mine = (await client.get(f"{base}/partners/billing?period={period}", headers=th)).json()
     # flat fee + 1% of 4 x 50,000
     assert mine["total_minor"] == 150000 + 20000000 * 100 // 10000
+    # Typed on purpose. Postgres answers `sum(bigint)` with numeric, which arrives as a Decimal and serialises
+    # as the string "350000" — equal to nothing, and an arithmetic error waiting in the app. SQLite returns an
+    # int, so only the Postgres tier can catch this.
+    assert isinstance(mine["total_minor"], int), type(mine["total_minor"])
     assert mine["businesses"][0]["deliveries"] == 1
     assert (await client.get(f"{base}/partners/billing?period=2026-13", headers=th)).status_code == 422
     admin_view = (await client.get(f"/api/v1/admin/partners/{pid}/billing?period={period}", headers=ah)).json()

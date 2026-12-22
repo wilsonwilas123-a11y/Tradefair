@@ -92,4 +92,11 @@ export interface BusinessSetupFormData {
   timezone?: string;
   hasEmployees?: boolean;
   hasMultipleBranches?: boolean;
+  /** Physical site, asked on the setup screen. `city` carries the LGA / area. */
+  shopPosition?: 'inside_market' | 'on_street' | 'along_road';
+  marketName?: string;
+  streetName?: string;
+  lineBlock?: string;
+  /** Which staff option was chosen, so the screen can show what was picked rather than a bool. */
+  staffBand?: string;
 }

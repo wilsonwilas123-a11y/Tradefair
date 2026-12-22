@@ -77,6 +77,24 @@ async def market_prices(market_id: str, product: str | None = Query(default=None
             for r in await service.prices(db, market_id, product)]
 
 
+@router.get("/locations/suggest")
+async def suggest_locations(
+    q: str = Query(..., min_length=1, max_length=60),
+    kind: str | None = Query(default=None, max_length=20),
+    state: str | None = Query(default=None, max_length=60),
+    limit: int = Query(default=8, ge=1, le=20),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> list[dict[str, Any]]:
+    """Autocomplete for the shop-location field: existing market and street names.
+
+    Authenticated, but deliberately not business-scoped: this is called from business setup, when the
+    caller has no business yet, so a `require_business_access` dependency would 403 the exact screen it
+    serves. It returns location words only — never a business, an owner, or a shop number.
+    """
+    return await service.suggest_sites(db, term=q, kind=kind, state=state, limit=limit)
+
+
 @router.get("/businesses/{business_id}/market-intel/recommendations")
 async def recommendations(
     product_id: str | None = Query(default=None, max_length=36),

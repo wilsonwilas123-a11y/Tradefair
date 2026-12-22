@@ -176,11 +176,20 @@ async def billing(db: AsyncSession, *, partner_id: str | None, business_id: str 
     rows = (await db.execute(stmt)).all()
     out: dict[str, dict[str, Any]] = {}
     for bid, st, n, total in rows:
+        # int() on every money sum, not because SQLite needs it but because Postgres does: `sum(bigint)`
+        # returns numeric there, which arrives as a Decimal and then serialises as the *string* "350000".
+        # A kobo amount is an integer in this API everywhere else, and a billing figure the app cannot do
+        # arithmetic with is the kind of difference that only shows up in production.
+        amount = int(total or 0)
         b = out.setdefault(bid, {"business_id": bid, "deliveries": 0, "total_minor": 0, "by_status": {}})
         b["deliveries"] += n
-        b["total_minor"] += total or 0
-        b["by_status"][st] = (total or 0)
-    return {"period": period, "total_minor": sum(b["total_minor"] for b in out.values()), "businesses": list(out.values())}
+        b["total_minor"] += amount
+        b["by_status"][st] = amount
+    return {
+        "period": period,
+        "total_minor": sum(b["total_minor"] for b in out.values()),
+        "businesses": list(out.values()),
+    }
 
 
 async def settle(db: AsyncSession, partner_id: str, period: str, new_status: str) -> int:

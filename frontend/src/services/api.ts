@@ -17,6 +17,7 @@ import {
   supersede,
   type AttemptResult,
 } from './outbox';
+import { logRecEvent } from './reclog';
 import { readThrough } from './cache';
 import { clampOccurredAt, type OpKind, type OutboxOp } from '../utils/outbox';
 
@@ -636,6 +637,20 @@ export interface DebtsSummary {
   payables_total_minor: number;
 }
 
+/**
+ * One completion from `GET /locations/suggest`. Location words only: the endpoint never returns the
+ * business that typed it, its shop number, or any contact field — see the docstring in
+ * `backend/app/modules/markets/service.py`.
+ */
+export interface LocationSuggestion {
+  kind: 'market' | 'street' | 'area';
+  label: string;
+  state: string | null;
+  city: string | null;
+  /** How many existing businesses typed this name. 0 means it came from the curated markets table. */
+  uses: number;
+}
+
 export interface BusinessProfile {
   id: string;
   owner_id: string;
@@ -645,6 +660,11 @@ export interface BusinessProfile {
   operating_type: 'retailer' | 'wholesaler' | 'both';
   country_code: string;
   state: string | null;
+  city?: string | null;
+  shop_position?: string | null;
+  market_name?: string | null;
+  street_name?: string | null;
+  line_block?: string | null;
   created_at: string;
 }
 
@@ -677,6 +697,55 @@ export interface DebtsSummary {
   payables_total_minor: number;
 }
 
+
+export interface RecQuickSellItem {
+  product_id: string;
+  name: string | null;
+  unit: string | null;
+  score: number;
+  events: number;
+  last_days_ago: number;
+}
+
+export interface RecRestockItem {
+  product_id: string;
+  name: string | null;
+  unit: string | null;
+  reason: string;
+  on_hand: number | null;
+  reorder_level: number | null;
+  units_per_day: number;
+  days_observed: number;
+}
+
+export interface RecFeedItem {
+  product_id: string;
+  name: string | null;
+  unit: string | null;
+  business_id: string;
+  score: number;
+  proximity: number;
+  why: string;
+}
+
+/**
+ * `source` is the part a screen has to show, not the list. `quicksell` / `personal` / `restock` mean the
+ * scorer had enough signal of its own; `fallback` means the app is showing popular-and-nearby or nothing,
+ * and `reason` says which. Rendering only `items` would let a fallback pass silently as a recommendation.
+ */
+export interface RecList<T> {
+  source: string;
+  reason: string;
+  items: T[];
+  config?: Record<string, unknown>;
+}
+
+export interface RecEventInput {
+  kind: 'view' | 'save' | 'order' | 'sale';
+  product_id: string;
+  quantity?: number;
+  occurred_at?: string;
+}
 
 /**
  * The outbox scope for a buyer's own purchases. A free function so a screen can name the queue it is
@@ -1037,6 +1106,12 @@ class APIService {
         ...(data.timezone ? { timezone: data.timezone } : {}),
         ...(data.hasEmployees !== undefined ? { has_employees: data.hasEmployees } : {}),
         ...(data.hasMultipleBranches !== undefined ? { has_multiple_branches: data.hasMultipleBranches } : {}),
+        // The physical site. Sent only when filled, because `null` on a create is the same as absent
+        // and the backend has no opinion to record about a shop that did not say where it sits.
+        ...(data.shopPosition ? { shop_position: data.shopPosition } : {}),
+        ...(data.marketName ? { market_name: data.marketName } : {}),
+        ...(data.streetName ? { street_name: data.streetName } : {}),
+        ...(data.lineBlock ? { line_block: data.lineBlock } : {}),
       });
 
       return {
@@ -1372,6 +1447,16 @@ class APIService {
 
   // ---- Market intelligence ----------------------------------------------------
 
+  /**
+   * Autocomplete for the setup screen's location fields.
+   *
+   * `kind` picks the source: markets, streets, or the areas other traders entered as their LGA. The
+   * backend matches on the prefix, so "Ik" offers Ikeja and not every name containing those letters.
+   */
+  suggestLocations(params: { q: string; kind?: 'market' | 'street' | 'area'; state?: string; limit?: number }) {
+    return this.call<LocationSuggestion[]>(() => this.client.get('/locations/suggest', { params }));
+  }
+
   listMarkets(params?: { state?: string; city?: string }) {
     return this.call<MarketRow[]>(() => this.client.get('/markets', { params }));
   }
@@ -1595,6 +1680,81 @@ class APIService {
     return readThrough('products', businessId, [] as Product[], () => this.listProducts(businessId));
   }
 
+  // ------------------------------------------------------------- recommendations
+  // Every one of these is allowed to fail: the screens that show these lists also compute an offline
+  // answer from the local event log, so a failed fetch degrades to a fallback card, never to a blank one.
+
+  async getRecThresholds(): Promise<APIResponse<Record<string, unknown>>> {
+    try {
+      const response = await this.client.get('/recommendations/config');
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /** Shop-side events, recorded against the workspace that owns the products. */
+  async logRecEvents(
+    businessId: string, events: RecEventInput[], backfilled = false,
+  ): Promise<APIResponse<{ recorded: number; ignored: number }>> {
+    try {
+      const response = await this.client.post(`/businesses/${businessId}/recommendations/events`, { events, backfilled });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /** Buyer-side events: no workspace, and the backend derives the seller from the product row. */
+  async logOwnRecEvents(
+    events: RecEventInput[], backfilled = false,
+  ): Promise<APIResponse<{ recorded: number; ignored: number }>> {
+    try {
+      const response = await this.client.post('/recommendations/events', { events, backfilled });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async quickSell(businessId: string): Promise<APIResponse<RecList<RecQuickSellItem>>> {
+    try {
+      const response = await this.client.get(`/businesses/${businessId}/recommendations/quick-sell`);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async restockAdvice(businessId: string): Promise<APIResponse<RecList<RecRestockItem>>> {
+    try {
+      const response = await this.client.get(`/businesses/${businessId}/recommendations/restock`);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async buyerFeed(): Promise<APIResponse<RecList<RecFeedItem>>> {
+    try {
+      const response = await this.client.get('/recommendations/feed');
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async alsoBought(productId: string): Promise<
+    APIResponse<RecList<RecFeedItem> & { allowed: boolean; reasons: string[]; thresholds?: Record<string, unknown> }>
+  > {
+    try {
+      const response = await this.client.get(`/recommendations/also-bought/${productId}`);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
   cachedDashboard(businessId: string, day: string) {
     return readThrough('dashboard', `${businessId}:${day}`, null as DashboardSummary | null, () => this.getDashboard(businessId, day));
   }
@@ -1687,6 +1847,24 @@ export type RecordOutcome =
  * four hours later after the shelf has been sold again. Only a request that got no answer (or a
  * transient one) becomes an outbox entry.
  */
+/**
+ * Record a sale in the device's own recommendation log.
+ *
+ * Fire-and-forget on purpose, and wrapped: this is a hint for a suggestion list, and nothing about it is
+ * worth losing a sale over. If the write fails the trader's money is still in the ledger and the queue,
+ * and the quick-sell list is simply built from less history.
+ */
+function noteLocalSale(body: Record<string, unknown>): void {
+  const lines = Array.isArray(body.lines) ? (body.lines as Record<string, unknown>[]) : [];
+  const at = Date.now();
+  for (const line of lines) {
+    const productId = typeof line?.product_id === 'string' ? line.product_id : null;
+    if (!productId) continue;
+    const quantity = typeof line?.quantity === 'number' ? line.quantity : undefined;
+    void logRecEvent({ kind: 'sale', productId: productId, at, quantity });
+  }
+}
+
 async function recordOfflineFirst(
   kind: OpKind,
   businessId: string,
@@ -1707,7 +1885,10 @@ async function recordOfflineFirst(
       label,
       occurredAt: clampOccurredAt(new Date().toISOString(), Date.now()),
     });
-    if (queued.ok && queued.op) return { state: 'queued', opId: queued.op.id };
+    if (queued.ok && queued.op) {
+      if (kind === 'sale') noteLocalSale(body);
+      return { state: 'queued', opId: queued.op.id };
+    }
     const waiting = await queuedOpFor(clientReference, businessId);
     if (waiting) {
       // This exact basket is already waiting. That is a success for the trader, not a failure - the
@@ -1720,6 +1901,7 @@ async function recordOfflineFirst(
   const res = await send();
   if (res.success) {
     await supersede(clientReference, businessId);
+    if (kind === 'sale') noteLocalSale(body);
     return { state: 'synced', ...(kind === 'sale' ? { sale: res.data } : { order: res.data }) };
   }
 

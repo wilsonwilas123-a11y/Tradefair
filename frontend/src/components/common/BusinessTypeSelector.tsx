@@ -6,7 +6,7 @@
  * iOS: Segmented control
  */
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   View,
   Text,
@@ -14,7 +14,7 @@ import {
   StyleSheet,
   ViewStyle,
 } from 'react-native';
-import { colors, typography, spacing, borderRadius } from '@theme';
+import { typography, spacing, borderRadius, useTradeFairColors } from '@theme';
 import { isIOS } from '@utils/platform';
 import { MaterialIcons as Icon } from '@expo/vector-icons';
 
@@ -39,6 +39,10 @@ export const BusinessTypeSelector: React.FC<BusinessTypeSelectorProps> = ({
   onValueChange,
   style,
 }) => {
+  // `useTradeFairColors`, not the static `colors` export: see the note in `SelectField.tsx` — the
+  // static alias is light-only, so this selector rendered white cards on the dark background.
+  const colors = useTradeFairColors();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
   const isIOSPlatform = isIOS();
 
   if (isIOSPlatform) {
@@ -111,76 +115,81 @@ export const BusinessTypeSelector: React.FC<BusinessTypeSelectorProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
-  // Android styles
-  containerAndroid: {
-    flexDirection: 'row',
-    gap: spacing.gutterSm,
-  },
-  cardAndroid: {
-    flex: 1,
-    minHeight: 80,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.outlineVariant,
-    borderRadius: borderRadius.lg,
-    padding: spacing.gutterMd,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.gutterXs,
-  },
-  cardSelectedAndroid: {
-    backgroundColor: colors.primaryContainer,
-    borderWidth: 2,
-    borderColor: colors.primary,
-  },
-  cardTextAndroid: {
-    ...typography.labelMd,
-    color: colors.onSurface,
-    textAlign: 'center',
-  },
-  cardTextSelectedAndroid: {
-    color: colors.onPrimaryContainer,
-  },
+type Colors = ReturnType<typeof useTradeFairColors>;
 
-  // iOS styles
-  containerIOS: {
-    flexDirection: 'row',
-    backgroundColor: colors.surfaceContainer,
-    borderRadius: borderRadius.md,
-    padding: 1,
-    gap: 1,
-  },
-  segmentIOS: {
-    flex: 1,
-    minHeight: 40,
-    borderRadius: borderRadius.sm,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  segmentSelectedIOS: {
-    backgroundColor: colors.surface,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.1,
-    shadowRadius: 2,
-    elevation: 2,
-  },
-  segmentFirstIOS: {
-    // Could add specific styling for first segment if needed
-  },
-  segmentLastIOS: {
-    // Could add specific styling for last segment if needed
-  },
-  segmentTextIOS: {
-    ...typography.labelMd,
-    color: colors.onSurface,
-    textAlign: 'center',
-  },
-  segmentTextSelectedIOS: {
-    color: colors.onSurface,
-    fontWeight: '600',
-  },
-});
+function makeStyles(c: Colors) {
+  return StyleSheet.create({
+    // Android styles
+    containerAndroid: {
+      flexDirection: 'row',
+      gap: spacing.gutterSm,
+    },
+    cardAndroid: {
+      flex: 1,
+      minHeight: 80,
+      backgroundColor: c.surface,
+      borderWidth: 1,
+      borderColor: c.outlineVariant,
+      borderRadius: borderRadius.lg,
+      padding: spacing.gutterMd,
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing.gutterXs,
+    },
+    cardSelectedAndroid: {
+      backgroundColor: c.primaryContainer,
+      borderWidth: 2,
+      borderColor: c.primary,
+    },
+    cardTextAndroid: {
+      ...typography.labelMd,
+      color: c.onSurface,
+      textAlign: 'center',
+    },
+    cardTextSelectedAndroid: {
+      color: c.onPrimaryContainer,
+    },
+
+    // iOS styles
+    containerIOS: {
+      flexDirection: 'row',
+      backgroundColor: c.surfaceContainer,
+      borderRadius: borderRadius.md,
+      padding: 1,
+      gap: 1,
+    },
+    segmentIOS: {
+      flex: 1,
+      minHeight: 40,
+      borderRadius: borderRadius.sm,
+      paddingHorizontal: 8,
+      paddingVertical: 6,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    segmentSelectedIOS: {
+      backgroundColor: c.surface,
+      shadowColor: '#000',
+      shadowOffset: { width: 0, height: 1 },
+      shadowOpacity: 0.1,
+      shadowRadius: 2,
+      elevation: 2,
+    },
+    segmentFirstIOS: {
+      // Could add specific styling for first segment if needed
+    },
+    segmentLastIOS: {
+      // Could add specific styling for last segment if needed
+    },
+    segmentTextIOS: {
+      ...typography.labelMd,
+      color: c.onSurface,
+      textAlign: 'center',
+    },
+    segmentTextSelectedIOS: {
+      color: c.onSurface,
+      fontWeight: '600',
+    },
+  });
+}
+

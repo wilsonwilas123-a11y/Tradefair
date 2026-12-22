@@ -5,7 +5,34 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.modules.auth.schemas import _EMAIL_RE
 
-from app.modules.businesses.models import OperatingType, VerificationStatus
+from app.modules.businesses.models import OperatingType, ShopPosition, VerificationStatus
+
+
+def normalise_site(position: str | None, market_name: str | None,
+                   street_name: str | None) -> tuple[str | None, str | None, str | None]:
+    """Where the shop sits decides which name must be present. Returns the values to store.
+
+    The enum already limits `position` to three values. What it cannot express is the dependency:
+    "Inside Market" with no market name is a shop no buyer can find, and that is precisely the row
+    the setup screen would otherwise save happily.
+
+    A name belonging to the *other* position is cleared rather than rejected. A client that switches
+    from market to street usually still holds the old text in form state, and a 422 there would punish
+    a correct intent for a stale field - while storing both would leave the record self-contradictory.
+    """
+    market = (market_name or "").strip() or None
+    street = (street_name or "").strip() or None
+    if position == ShopPosition.INSIDE_MARKET.value:
+        if not market:
+            raise ValueError("Name the market the shop sits in, so buyers can find it.")
+        return market, None, None
+    if position in (ShopPosition.ON_STREET.value, ShopPosition.ALONG_ROAD.value):
+        if not street:
+            raise ValueError("Name the street or road. Without it a rider has nowhere to go.")
+        return None, street, None
+    if position is not None:
+        raise ValueError(f"Unknown shop position: {position}")
+    return market, street, None
 
 
 class BusinessCreate(BaseModel):
@@ -28,6 +55,19 @@ class BusinessCreate(BaseModel):
     has_multiple_branches: bool = False
     uses_existing_software: bool | None = None
     existing_software_name: str | None = Field(default=None, max_length=120)
+    shop_position: ShopPosition | None = None
+    market_name: str | None = Field(default=None, max_length=160)
+    street_name: str | None = Field(default=None, max_length=160)
+    line_block: str | None = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def _site_matches_position(self):
+        market, street, _ = normalise_site(
+            self.shop_position.value if self.shop_position else None, self.market_name, self.street_name
+        )
+        self.market_name, self.street_name = market, street
+        self.line_block = (self.line_block or "").strip() or None
+        return self
 
 
 # Columns the backend derives from real events: hiring someone sets
@@ -83,6 +123,27 @@ class BusinessUpdate(BaseModel):
     has_multiple_branches: bool | None = None
     uses_existing_software: bool | None = None
     existing_software_name: str | None = Field(default=None, max_length=120)
+    # The site is part of the operating record, not the shop's public identity, so it is editable
+    # here and not on /storefront: a manager who renews a tenancy may correct "Line 4" without
+    # being the owner. BusinessCreate applies the same position/name rule on update below.
+    shop_position: ShopPosition | None = None
+    market_name: str | None = Field(default=None, max_length=160)
+    street_name: str | None = Field(default=None, max_length=160)
+    line_block: str | None = Field(default=None, max_length=80)
+
+    @model_validator(mode="after")
+    def _site_matches_position(self):
+        # Skipped unless the client is editing the site: an update touching none of these fields must
+        # not fail because the stored row predates the columns.
+        if self.shop_position is None and self.market_name is None and self.street_name is None:
+            return self
+        market, street, _ = normalise_site(
+            self.shop_position.value if self.shop_position else None, self.market_name, self.street_name
+        )
+        self.market_name, self.street_name = market, street
+        self.line_block = (self.line_block or "").strip() or None
+        return self
+
 
     @model_validator(mode="before")
     @classmethod
@@ -138,6 +199,34 @@ class BranchOut(BaseModel):
     created_at: datetime
 
 
+class BusinessAccessOut(BaseModel):
+    """What the caller is allowed to do inside one business, as the server sees it.
+
+    Added for the AI assistant service, which forwards a user token and must not guess: the whole point is
+    that *this* endpoint answers "which shop is this, and what is my role there", so a client never
+    re-implements the permission table and never trusts a role it read from a cached profile. A second copy
+    of that mapping is how an assistant starts answering stock questions for a cashier who was never granted
+    them — and the copy drifts from the original the first time a role is edited.
+
+    `permissions` is the resolved set for this membership (an owner gets the full registry, matching
+    `require_business_access`), and `branch_pin` is where the caller is confined to, which is a separate
+    axis from what they may do: permissions say *what*, the pin says *where*.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    business_id: str
+    business_name: str
+    user_id: str
+    role_name: str
+    is_owner: bool
+    permissions: list[str]
+    branch_id: str | None
+    branch_pin: str | None
+    # The business's own timezone, so a caller computing "today" uses the shop's day, not the server's.
+    timezone: str
+
+
 class BusinessOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -161,6 +250,10 @@ class BusinessOut(BaseModel):
     has_multiple_branches: bool
     uses_existing_software: bool | None
     existing_software_name: str | None
+    shop_position: str | None = None
+    market_name: str | None = None
+    street_name: str | None = None
+    line_block: str | None = None
     currency: str
     timezone: str
     verification_status: VerificationStatus

@@ -93,6 +93,19 @@ def _prefix_for(kind: str, seller_code: str) -> str:
     return f"{seller_code}-{kind}"
 
 
+def prefix_pattern(term: str) -> str:
+    r"""A `LIKE` pattern that matches the **start** of a value: `term%`, no leading wildcard.
+
+    `like_pattern` is for search boxes, where "rice" should find "Rice 50kg Local". An
+    autocomplete must be narrower: a trader typing "Ik" expects Ikeja, not every location that
+    happens to contain those letters, and `%ik%` over a growing table returns noise at the exact
+    moment the list is meant to save a thumb. Same escaping rules as `like_pattern`, so a typed
+    `%` or `_` stays a literal.
+    """
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"{escaped.lower()}%"
+
+
 def like_pattern(term: str) -> str:
     r"""A `LIKE` pattern for a user-typed search string.
 

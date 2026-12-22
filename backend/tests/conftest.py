@@ -59,13 +59,37 @@ def reset_settings_cache() -> Generator[None, None, None]:
     get_settings.cache_clear()
 
 
+def _test_db_url() -> str:
+    """Where the suite's tables live.
+
+    Default is an in-memory SQLite database, which is what makes the suite fast and dependency-free.
+    ``TF_TEST_DB_URL`` points the *same* tests at a real server instead — the reason it is an env var
+    rather than a separate file is that the engine-specific failures worth catching (JSON columns in
+    ``GROUP BY``, strict ``GROUP BY`` itself, ``DateTime(timezone=True)`` coming back naive on one engine
+    and aware on the other, server-side default ordering) only appear when the existing assertions are
+    run unchanged. A parallel Postgres suite drifts: it gets edited until it passes.
+    """
+    return os.environ.get("TF_TEST_DB_URL", "sqlite+aiosqlite:///:memory:")
+
+
 @pytest.fixture
 async def engine() -> AsyncGenerator[AsyncEngine, None]:
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:", future=True)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    yield engine
-    await engine.dispose()
+    url = _test_db_url()
+    engine = create_async_engine(url, future=True)
+    try:
+        if ":memory:" not in url:
+            # A server database outlives the process, so yesterday's rows would be today's failing
+            # count assertions. Drop first: this fixture is function-scoped, and a suite run against a
+            # shared database must still start from an empty one.
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.drop_all)
+                await conn.run_sync(Base.metadata.create_all)
+        else:
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+        yield engine
+    finally:
+        await engine.dispose()
 
 
 @pytest.fixture

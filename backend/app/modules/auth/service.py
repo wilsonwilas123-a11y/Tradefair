@@ -675,6 +675,10 @@ async def refresh_user_session(
     db: AsyncSession,
     refresh_token: str,
 ) -> TokenResponse:
+    # `get_settings()` is called per function in this module rather than imported as a module-level
+    # singleton, so tests can point it at a different value with an env override and a monkeypatched
+    # lru_cache without touching anything another test is reading.
+    settings = get_settings()
     try:
         claims = decode_token(refresh_token)
     except jwt.PyJWTError as exc:
@@ -720,6 +724,20 @@ async def refresh_user_session(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Session has expired.",
         )
+
+    # Idle ceiling. Checked before rotation, and the session is revoked rather than merely refused: a
+    # token that has passed twenty days without use should not be refreshable by *any* path later, and
+    # leaving it live means the next presentation re-runs this work and re-leaks the same credential.
+    idle_days = settings.SESSION_IDLE_LOGOUT_DAYS
+    last_used = _as_utc(session.last_used_at)
+    if idle_days > 0 and last_used is not None:
+        if now - last_used > timedelta(days=idle_days):
+            session.revoked_at = now
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session expired after inactivity. Please sign in again.",
+            )
 
     user = await db.scalar(select(User).where(User.id == user_id))
     if user is None or not user.is_active:

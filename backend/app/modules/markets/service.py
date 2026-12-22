@@ -161,3 +161,97 @@ async def shopping_plan(db: AsyncSession, business_id: str, *, items: list[dict[
     return {"items": chosen, "no_price_data_for": missing, "route": route, "goods_cost_minor": goods,
             "estimated_total_minor": goods + route["transport_cost_minor"],
             "note": "Estimates from trader-reported prices; confirm at the stall before buying."}
+
+
+SUGGEST_KINDS = ("market", "street", "area")
+
+
+async def suggest_sites(db: AsyncSession, *, term: str, kind: str | None = None,
+                        state: str | None = None, limit: int = 8) -> list[dict[str, Any]]:
+    """Existing location words — markets, streets and areas — matched on the **prefix** typed.
+
+    Why three sources and `kind` rather than a state's official LGA list. `markets` holds the curated,
+    mapped names (seeded from OpenStreetMap). `businesses.market_name` and `.street_name` hold what
+    traders typed, which includes the hundreds of unmarked markets, streets and junctions no mapping
+    service knows about — the whole reason the setup screen asks for a shop position instead of dropping
+    a map pin. `businesses.city` holds the areas, which is why the LGA / Area field completes from other
+    traders too: Nigeria has 774 LGAs and every published list found on the open web disagreed with the
+    others on spelling and membership, so shipping a transcription of one would invent administrative
+    facts. Completing from real entered values gets the same convenience without the invention.
+
+    `kind` is the caller's choice, because the field being filled decides what is a useful suggestion:
+    offering "Ajdah Street" inside a *market* box is noise. `None` returns all three.
+
+    Prefix, not substring: a trader typing "Ik" wants Ikeja, not every name containing those letters.
+    The escape rules come from `prefix_pattern`, so a typed `%` stays a literal.
+
+    What is deliberately *not* returned: the business, its owner, its `line_block`/shop number, or any
+    contact field. A location word shared with other traders is what makes the list useful; the stall
+    number is what would make it a directory of individual shops.
+    """
+    from app.modules.businesses.models import Business
+    from app.modules.trade.common import LIKE_ESCAPE, prefix_pattern
+
+    pattern = prefix_pattern(term)
+    found: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def offer(kind: str, label: str | None, st: str | None, city: str | None, uses: int) -> None:
+        label = (label or "").strip()
+        if not label:
+            return
+        key = (kind, label.lower())
+        row = found.get(key)
+        if row is None:
+            found[key] = {"kind": kind, "label": label, "state": st, "city": city, "uses": uses}
+        else:
+            row["uses"] = max(row["uses"], uses)
+            row["state"] = row["state"] or st
+            row["city"] = row["city"] or city
+
+    if kind is not None and kind not in SUGGEST_KINDS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            f"kind must be one of: {', '.join(SUGGEST_KINDS)}")
+    want = kind is None
+    want_market = want or kind == "market"
+    want_street = want or kind == "street"
+    want_area = want or kind == "area"
+
+    if want_market:
+        stmt = select(Market.name, Market.state, Market.city).where(
+            Market.is_active.is_(True), Market.name.ilike(pattern, escape=LIKE_ESCAPE))
+        if state:
+            stmt = stmt.where(func.lower(Market.state) == state.strip().lower())
+        for name, st, city in await db.execute(stmt):
+            offer("market", name, st, city, 0)
+
+        stmt = (select(Business.market_name, Business.state, Business.city, func.count())
+                .where(Business.is_active.is_(True), Business.market_name.is_not(None),
+                       Business.market_name.ilike(pattern, escape=LIKE_ESCAPE))
+                .group_by(Business.market_name, Business.state, Business.city))
+        if state:
+            stmt = stmt.where(func.lower(Business.state) == state.strip().lower())
+        for name, st, city, uses in await db.execute(stmt):
+            offer("market", name, st, city, uses)
+
+    if want_street:
+        stmt = (select(Business.street_name, Business.state, Business.city, func.count())
+                .where(Business.is_active.is_(True), Business.street_name.is_not(None),
+                       Business.street_name.ilike(pattern, escape=LIKE_ESCAPE))
+                .group_by(Business.street_name, Business.state, Business.city))
+        if state:
+            stmt = stmt.where(func.lower(Business.state) == state.strip().lower())
+        for name, st, city, uses in await db.execute(stmt):
+            offer("street", name, st, city, uses)
+
+    if want_area:
+        stmt = (select(Business.city, Business.state, func.count())
+                .where(Business.is_active.is_(True), Business.city.is_not(None),
+                       Business.city.ilike(pattern, escape=LIKE_ESCAPE))
+                .group_by(Business.city, Business.state))
+        if state:
+            stmt = stmt.where(func.lower(Business.state) == state.strip().lower())
+        for city, st, uses in await db.execute(stmt):
+            offer("area", city, st, city, uses)
+
+    ranked = sorted(found.values(), key=lambda r: (-r["uses"], r["label"].lower()))
+    return ranked[: max(1, min(limit, 20))]

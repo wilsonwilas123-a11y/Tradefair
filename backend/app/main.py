@@ -18,6 +18,7 @@ from app.modules.auth.router import router as auth_router
 from app.modules.billing.router import router as billing_router
 from app.modules.communication.router import router as chat_router
 from app.modules.markets.router import router as markets_router
+from app.modules.recommendations.router import router as recommendations_router
 from app.modules.partners.router import router as partners_router
 from app.modules.payments.router import router as payments_router
 from app.modules.perks.router import router as perks_router
@@ -192,6 +193,7 @@ def create_app() -> FastAPI:
     app.include_router(marketplace_seller_router, prefix=settings.API_V1_PREFIX)
     app.include_router(chat_router, prefix=settings.API_V1_PREFIX)
     app.include_router(markets_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(recommendations_router, prefix=settings.API_V1_PREFIX)
     app.include_router(partners_router, prefix=settings.API_V1_PREFIX)
     app.include_router(payments_router, prefix=settings.API_V1_PREFIX)
     app.include_router(perks_router, prefix=settings.API_V1_PREFIX)

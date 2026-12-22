@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "name": "held-out",
+  "notes": "Twelve phrasings that were NOT used while building phrases.json, scored once, unmodified.\n\nThe 30-question set is the one the phrase file was developed against, so scoring 30/30 on it mostly proves the\nfile covers its own examples. This set is the honest generalisation check: written first, run once, and left as\nthe result even where it fails. Fixing vocabulary here would turn it into part of the training set, and the next\nnumber would mean nothing.\n\nThey use the same shop data as the main set. Where a name is used that the shop does not have, the expected\nbehaviour is the whole debtors list — refusing to answer about a stranger is right, inventing a balance is not.",
+  "questions": [
+    {"id": 101, "ask": "any money come in today?", "lang": "en", "expect_tool": "get_sales_today", "expect_any": ["375,000", "quiet"]},
+    {"id": 102, "ask": "list wetin I sell pass", "lang": "pcm", "expect_tool": "get_sales_today", "expect_any": ["Rice 50kg"]},
+    {"id": 103, "ask": "my stock don finish for rice abi", "lang": "pcm", "expect_tool": "get_stock", "expect_any": ["Rice"]},
+    {"id": 104, "ask": "check whether I get tomato", "lang": "pcm", "expect_tool": "get_stock", "expect_any": ["tomato", "products on the list", "not on your product list"]},
+    {"id": 105, "ask": "how many bags of rice left o", "lang": "pcm", "expect_tool": "get_stock", "expect_any": ["Rice 50kg"]},
+    {"id": 106, "ask": "I need to know thing wey dey low for store", "lang": "pcm", "expect_tool": "get_stock", "expect_any": ["Low", "Finished"]},
+    {"id": 107, "ask": "what dey finish for shop", "lang": "pcm", "expect_tool": "get_stock", "expect_any": ["Garri Ijebu (paint)", "Finished", "Low"]},
+    {"id": 108, "ask": "unpaid from Tunde", "lang": "pcm", "expect_tool": "get_debtors", "expect_any": ["1,430,000"]},
+    {"id": 109, "ask": "who take goods on credit last week", "lang": "pcm", "expect_tool": "get_debtors", "expect_any": ["1,430,000", "Bola Ahmed"]},
+    {"id": 110, "ask": "how much people owe me make I go collect", "lang": "pcm", "expect_tool": "get_debtors", "expect_any": ["1,430,000"]},
+    {"id": 111, "ask": "what is my outstanding money", "lang": "en", "expect_tool": "get_debtors", "expect_any": ["1,430,000", "No customer"]},
+    {"id": 112, "ask": "how far my brother dey", "lang": "pcm", "expect_none": true}
+  ]
+}

@@ -24,6 +24,8 @@ import {
   classifyAttempt,
   dueOps,
   nextDelayMs,
+  ownedBy,
+  type SyncScope,
 } from '../utils/outbox';
 
 export interface AttemptResult {
@@ -39,6 +41,12 @@ export type Sender = (op: OutboxOp) => Promise<AttemptResult>;
 export interface EnqueueInput {
   kind: OpKind;
   businessId: string;
+  /**
+   * Who is signed in. Stamped onto the entry so a later account on this handset cannot send or delete
+   * it. Omit it only from tests: in the app, `setSyncScope` supplies it, which keeps six call sites from
+   * having to remember to pass the current user.
+   */
+  ownerUserId?: string;
   clientReference: string;
   body: Record<string, unknown>;
   label: string;
@@ -196,6 +204,23 @@ async function persist(ops: OutboxOp[]): Promise<boolean> {
 }
 
 /**
+ * The account the queue currently belongs to.
+ *
+ * Set on login and on session restore, cleared on logout and on the twenty-day expiry. It exists so
+ * ownership is enforced in the one place that can enforce it — a write cannot be made without it, and a
+ * send cannot happen under the wrong one — rather than in each of the six screens that queue a record.
+ */
+let scope: SyncScope | null = null;
+
+export function setSyncScope(next: { userId: string | null; businessId?: string | null } | null): void {
+  scope = next;
+}
+
+export function currentSyncScope(): SyncScope | null {
+  return scope;
+}
+
+/**
  * Add an unsynced write. Returns false when the queue is full or the device refused to store it —
  * in both cases the caller MUST tell the trader the sale is not saved. Silently accepting a write
  * that was never stored is the failure mode this whole module exists to avoid.
@@ -212,6 +237,7 @@ export async function enqueue(input: EnqueueInput, now = Date.now()): Promise<{ 
     id: `${input.kind}-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
     kind: input.kind,
     businessId: input.businessId,
+    ownerUserId: input.ownerUserId ?? scope?.userId ?? undefined,
     clientReference: input.clientReference,
     body: input.body,
     label: input.label,
@@ -248,7 +274,15 @@ export async function queuedOpFor(clientReference: string, businessId?: string):
 
 export async function listOps(businessId?: string): Promise<OutboxOp[]> {
   const ops = await load();
-  return businessId ? ops.filter((o) => o.businessId === businessId) : ops;
+  // Filtered by account as well as shop, so the "3 unsynced" badge a trader sees is their own backlog
+  // and not the previous tenant of the handset. `dueOps` re-applies the business scope for callers that
+  // pass one, which is why the id filter is not repeated here.
+  return ownedByScope(ops).filter((o) => (businessId ? o.businessId === businessId : true));
+}
+
+/** Entries this account may see, send and delete. */
+export function ownedByScope(ops: OutboxOp[]): OutboxOp[] {
+  return ops.filter((o) => ownedBy(o, scope));
 }
 
 /**
@@ -279,16 +313,21 @@ export async function supersede(clientReference: string, businessId?: string): P
   return true;
 }
 
-export async function forget(id: string): Promise<void> {
+export async function forget(id: string): Promise<boolean> {
   const ops = await load();
+  const target = ops.find((o) => o.id === id);
+  if (target && !ownedBy(target, scope)) return false;
   const next = ops.filter((o) => o.id !== id);
   await persist(next);
   await removeKeys([opKey(id)]);
   notify();
+  return true;
 }
 
 export async function resolveHeld(id: string): Promise<void> {
   const ops = await load();
+  const target = ops.find((o) => o.id === id);
+  if (target && !ownedBy(target, scope)) return;
   const next = ops.map((o) =>
     o.id === id ? { ...o, state: 'pending' as OpState, attempts: 0, nextAttemptAt: Date.now(), lastError: undefined } : o,
   );
@@ -346,7 +385,12 @@ export async function replay(businessId?: string, now = Date.now()): Promise<Rep
   running = true;
   try {
     let ops = await load();
-    const planned = dueOps(ops, now, businessId).map((o) => o.id);
+    // Ownership before due-ness: another account's entry is not this token's to send, however overdue
+    // it is. Skipping it silently (rather than holding it) is correct because the *other* trader will
+    // sign in again and it will then be theirs to retry — marking it held would tell them a person has
+    // to fix something that is already fine.
+    const mine = ops.filter((o) => ownedBy(o, scope));
+    const planned = dueOps(mine, now, businessId).map((o) => o.id);
 
     for (const id of planned) {
       const current = ops.find((o) => o.id === id);
@@ -418,8 +462,11 @@ export async function resetOutbox(businessId?: string): Promise<void> {
     notify();
     return;
   }
-  const kept = (await load()).filter((o) => o.businessId !== businessId);
-  const dropped = (await load()).filter((o) => o.businessId === businessId);
+  const all = await load();
+  // A business id is not a person: two accounts can have queued work against the same shop. Deleting
+  // the shop's queue must still leave anyone else's entries alone.
+  const dropped = all.filter((o) => o.businessId === businessId && ownedBy(o, scope));
+  const kept = all.filter((o) => !dropped.includes(o));
   await persist(kept);
   await removeKeys(dropped.map((o) => opKey(o.id)));
   const trail = await readSynced();

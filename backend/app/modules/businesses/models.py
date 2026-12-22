@@ -24,6 +24,20 @@ class OperatingType(str, Enum):
     BOTH = "both"
 
 
+class ShopPosition(str, Enum):
+    """Where the shop physically sits, as a trader would say it to a buyer.
+
+    Not decoration. It decides which free-text field carries the findable part of the address,
+    and it is the reason the setup screen asks at all: most shops in Nigeria are described by
+    landmark ("inside Computer Village, line 4"), not by a street number, and most markets are not
+    in any mapping service. `market_name` is meaningless for a shop along a road, and vice versa.
+    """
+
+    INSIDE_MARKET = "inside_market"
+    ON_STREET = "on_street"
+    ALONG_ROAD = "along_road"
+
+
 class VerificationStatus(str, Enum):
     UNVERIFIED = "unverified"
     PENDING = "pending"
@@ -97,6 +111,21 @@ class Business(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     has_multiple_branches: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     uses_existing_software: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     existing_software_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+
+    # ------------------------------------------------------------ physical site ----
+    #
+    # How a buyer or a dispatch rider actually finds the shop. `address` above is a single free
+    # line and cannot be matched against anything, which is why the marketplace and delivery
+    # screens could never offer a location autocomplete. `city` doubles as the LGA / area the
+    # setup screen labels "LGA / Area" - it is already the column every other screen reads, and a
+    # second near-identical one would only create a tie between them.
+    #
+    # Which of `market_name` / `street_name` is required follows `shop_position`, and that rule
+    # lives in BusinessCreate so a bad combination is refused rather than stored.
+    shop_position: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    market_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    street_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    line_block: Mapped[str | None] = mapped_column(String(80), nullable=True)
 
     currency: Mapped[str] = mapped_column(String(3), default="NGN", nullable=False)
     timezone: Mapped[str] = mapped_column(String(40), default="Africa/Lagos", nullable=False)

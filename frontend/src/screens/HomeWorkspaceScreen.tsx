@@ -9,6 +9,7 @@ import { formatNaira } from '@utils/format';
 import { apiService } from '../services/api';
 import { MarketNavigation, type MarketTab } from './MarketNavigation';
 import { BusinessCalculator } from '../components/common/BusinessCalculator';
+import { SuggestionCards } from '../components/SuggestionCards';
 
 interface Props { navigation: NavigationProp<any>; businessName: string; businessId: string }
 type IconName = React.ComponentProps<typeof MaterialIcons>['name'];
@@ -40,6 +41,9 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
   const c = useTradeFairColors();
   const { width } = useWindowDimensions();
   const [refreshing, setRefreshing] = useState(false);
+  // Bumped by pull-to-refresh so the suggestion cards reload with everything else. They keep their own
+  // fetch state because a card that fails offline must not blank the metrics above it.
+  const [suggestKey, setSuggestKey] = useState(0);
   const [stats, setStats] = useState<{ revenue: number | null; sales: number | null; low: number | null; debts: number | null; stale: string | null }>({
     revenue: null, sales: null, low: null, debts: null, stale: null,
   });
@@ -60,7 +64,15 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
     });
   }, [businessId]);
   useEffect(() => { load(); }, [load]);
-  const refresh = async () => { setRefreshing(true); try { await load(); } finally { setRefreshing(false); } };
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      await load();
+      setSuggestKey((n) => n + 1);
+    } finally {
+      setRefreshing(false);
+    }
+  };
   const go = (route: string) => navigation.navigate(route);
   const selectTab = (tab: MarketTab) => {
     if (tab !== 'Business') navigation.navigate('WorkspaceMarket', { tab });
@@ -112,6 +124,11 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
             <Text style={[typography.labelMd, s.actionText, { color: c.onSurface }]}>{a.title}</Text>
           </TouchableOpacity>)}
         </View>
+      </View>
+      {/* Recommendations sit above the calculator: they are the one part of this screen that tells the
+          trader something they did not already know, and it has to be seen before the arithmetic. */}
+      <View style={s.section}>
+        <SuggestionCards businessId={businessId} refreshKey={suggestKey} onOpenInventory={() => go('Inventory')} />
       </View>
       <View style={s.section}><BusinessCalculator onApply={value => navigation.navigate('RecordSale', { calculatorPrice: value })} /></View>
       <View style={s.section}>

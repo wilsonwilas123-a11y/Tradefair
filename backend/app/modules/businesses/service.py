@@ -63,6 +63,10 @@ async def create_business(
         has_multiple_branches=payload.has_multiple_branches,
         uses_existing_software=payload.uses_existing_software,
         existing_software_name=payload.existing_software_name,
+        shop_position=payload.shop_position.value if payload.shop_position else None,
+        market_name=payload.market_name,
+        street_name=payload.street_name,
+        line_block=payload.line_block,
     )
     db.add(business)
     await db.flush()
@@ -128,7 +132,7 @@ async def update_business(
 ) -> Business:
     updates = payload.model_dump(exclude_unset=True)
     for field, value in updates.items():
-        if field == "operating_type" and value is not None:
+        if field in ("operating_type", "shop_position") and value is not None:
             setattr(business, field, value.value)
         else:
             setattr(business, field, value)

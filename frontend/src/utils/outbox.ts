@@ -27,6 +27,16 @@ export interface OutboxOp {
   id: string;
   kind: OpKind;
   businessId: string;
+  /**
+   * Which account recorded this, stamped at enqueue time and never changed afterwards.
+   *
+   * The reason it exists: a shop phone is often a shared or secondhand handset, and the queue has to
+   * survive sign-out (those entries are a trader's record of sales they already made) *without* being
+   * handed to whoever signs in next. The business id alone cannot do that — a buyer's order carries
+   * `buyer:<id>`, which is an account tag, not a shop, and a shop can have more than one operator.
+   * Absent on entries written before this field existed, where `businessId` remains the scope.
+   */
+  ownerUserId?: string;
   /** Sent to the server verbatim. Its uniqueness is what makes a retry safe. */
   clientReference: string;
   body: Record<string, unknown>;
@@ -125,6 +135,34 @@ export function isDue(op: OutboxOp, now: number): boolean {
  * nicety: replaying "goods received" before the sale that emptied the shelf decides which of the
  * two gets the 409, and arrival order is the only version of the truth the trader actually lived.
  */
+/** The account currently signed in, as the queue sees it. `null` means nobody is. */
+export interface SyncScope {
+  userId: string | null;
+  /** Present for a shop screen; buyer entries do not need it. */
+  businessId?: string | null;
+}
+
+/**
+ * May this entry be *sent or deleted* by the signed-in account?
+ *
+ * An entry that names an owner belongs to that owner and nobody else — a different account on the same
+ * handset can neither sync it nor throw it away, so a second trader signing in cannot lose the first
+ * one's bookwork or post it under themselves.
+ *
+ * An entry with no `ownerUserId` predates that field, so its only scope is `businessId`. Those are
+ * allowed through when the account has no user id to compare (the queue tests, and any pre-upgrade
+ * row), and matched on business otherwise. The asymmetry is deliberate: refuse a *mis*match, never
+ * refuse an absent tag, because a queued sale that can never sync is a lost sale.
+ */
+export function ownedBy(op: OutboxOp, scope: SyncScope | null | undefined): boolean {
+  // A tagged entry is sendable only when we know who is signed in *and* it is them. An untagged entry
+  // predates tagging and stays scoped by business, so upgrading the app cannot orphan a queued sale.
+  if (!scope || scope.userId === null) return !op.ownerUserId;
+  if (!op.ownerUserId) return true;
+  return op.ownerUserId === scope.userId;
+}
+
+/** Read scoping by business, which is what a shop screen shows. */
 export function dueOps(ops: OutboxOp[], now: number, businessId?: string): OutboxOp[] {
   return ops
     .filter((o) => (businessId ? o.businessId === businessId : true) && isDue(o, now))

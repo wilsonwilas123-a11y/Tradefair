@@ -1,0 +1,511 @@
+{
+  "_comment": [
+    "Routing phrases for the assistant. This file is data, not code: an operator can add the way people",
+    "actually talk in their market without touching Python, and the tests read these same entries so a",
+    "pattern that stops matching shows up as a failure rather than a silent wrong answer.",
+    "",
+    "Every pattern is matched against a NORMALISED question: lowercased, punctuation removed, filler",
+    "stripped, whitespace collapsed. So patterns must be written in that form too - lowercase, no",
+    "apostrophes, no trailing 'o' or 'abeg'. Words listed under 'filler' are deleted before matching,",
+    "which is what lets 'abeg how the market dey today?' and 'how market today' reach one intent.",
+    "",
+    "intents[].aliases are the strong signals (a hit scores 3). intents[].patterns are phrases (score 2)",
+    "and intents[].weak are context words (score 1) that only count when the question also names a product",
+    "or a person - 'left' on its own should not become a stock question."
+  ],
+  "version": 1,
+  "locale": "en-NG",
+  "filler": [
+    "abeg",
+    "pls",
+    "please",
+    "na",
+    "oh",
+    "o",
+    "e",
+    "dey",
+    "don",
+    "bin",
+    "now now",
+    "right now",
+    "today o",
+    "make",
+    "tell",
+    "my",
+    "the",
+    "for me",
+    "now now now"
+  ],
+  "pidgin_markers": [
+    "dey",
+    "don",
+    "bin",
+    "abeg",
+    "wetin",
+    "nko",
+    "jare",
+    "shap",
+    "sapa",
+    "korope",
+    "maga",
+    "waka",
+    "ogasi",
+    "dey o",
+    "no get",
+    "still get",
+    "give am",
+    "go take",
+    "na",
+    "barru",
+    "eto",
+    "dalu",
+    "chop money",
+    "who dey",
+    "wey",
+    "ogi",
+    "sharara",
+    "yah"
+  ],
+  "intents": [
+    {
+      "id": "sales_today",
+      "tool": "get_sales_today",
+      "requires": "financials:read",
+      "aliases": [
+        "how market",
+        "how business",
+        "how business today",
+        "how till",
+        "till today",
+        "diary today",
+        "sales today",
+        "today sales",
+        "wetin i run",
+        "wetin i collect",
+        "how much i collect",
+        "money wey i see",
+        "run today",
+        "collect today",
+        "what i sell today",
+        "wetin i sell today",
+        "what did we sell",
+        "how much we collect",
+        "wetin we collect today",
+        "money wey come in today",
+        "how much i take today",
+        "take today",
+        "sold today",
+        "diary for today",
+        "revenue today",
+        "turnover today",
+        "what we sell today",
+        "business today",
+        "money wey enter today",
+        "how much business",
+        "business i do",
+        "business wey i do",
+        "since morning",
+        "from morning",
+        "this morning i sell",
+        "how much come in",
+        "money wey come"
+      ],
+      "patterns": [
+        "what did i sell",
+        "how much did i sell",
+        "what is sales",
+        "am i up today",
+        "how much money today",
+        "what come in",
+        "sales for today",
+        "profit today",
+        "net today",
+        "cash today",
+        "business go like wetin today",
+        "market run wetin today",
+        "how today"
+      ],
+      "weak": [
+        "today",
+        "this morning",
+        "up to now"
+      ],
+      "time_boost": [
+        "sell",
+        "sold",
+        "sale",
+        "sales",
+        "revenue",
+        "turnover",
+        "run",
+        "ran",
+        "take",
+        "took",
+        "collect",
+        "collected",
+        "market",
+        "diary",
+        "profit",
+        "cash",
+        "money",
+        "business",
+        "trade",
+        "up",
+        "income"
+      ]
+    },
+    {
+      "id": "stock",
+      "tool": "get_stock",
+      "requires": "inventory:read",
+      "aliases": [
+        "wetin remain",
+        "what is left",
+        "how much left",
+        "stock left",
+        "stock level",
+        "stock",
+        "still get",
+        "dry up",
+        "finish",
+        "out of stock",
+        "low stock",
+        "remain",
+        "plenty left",
+        "small left",
+        "wey finish",
+        "wetin i get",
+        "what i get",
+        "inside store",
+        "get left",
+        "i get left",
+        "wey left",
+        "much left",
+        "get remaining",
+        "i hold",
+        "still hold",
+        "wetin i no get",
+        "no get",
+        "wey i no get",
+        "thing wey finish",
+        "wetin finish"
+      ],
+      "patterns": [
+        "how much i have",
+        "what do i have",
+        "do i still have",
+        "am i finishing",
+        "how many left",
+        "stock of",
+        "inventory of",
+        "wetin remain for",
+        "remain for",
+        "wetin de inside store",
+        "things wey finish",
+        "get still"
+      ],
+      "weak": [
+        "left",
+        "bag",
+        "carton",
+        "bottle",
+        "tin",
+        "pack",
+        "loose",
+        "store"
+      ]
+    },
+    {
+      "id": "debtors",
+      "tool": "get_debtors",
+      "requires": "financials:read",
+      "aliases": [
+        "who owe",
+        "debtors",
+        "people wey owe",
+        "people that owe",
+        "credit given",
+        "outstanding",
+        "owe me",
+        "not pay",
+        "never pay",
+        "unpaid",
+        "who collect on credit",
+        "who take on credit",
+        "who borrow",
+        "who owe me",
+        "wey owe me",
+        "owe me money",
+        "outstanding balance",
+        "people balance"
+      ],
+      "patterns": [
+        "who has not paid",
+        "money people owe",
+        "collection",
+        "who must pay me",
+        "owing",
+        "hold money",
+        "how much people owe",
+        "who give credit",
+        "who take credit"
+      ],
+      "weak": [
+        "owe",
+        "owing",
+        "credit",
+        "debt",
+        "unpaid",
+        "pay"
+      ]
+    }
+  ],
+  "time_words": {
+    "today": [
+      "today",
+      "this morning",
+      "up to now",
+      "til now",
+      "today jare",
+      "up till now"
+    ],
+    "yesterday": [
+      "yesterday",
+      "as at yesterday",
+      "yesterday o"
+    ],
+    "week": [
+      "this week",
+      "the week",
+      "week",
+      "since monday"
+    ],
+    "month": [
+      "this month",
+      "the month",
+      "month",
+      "since first"
+    ]
+  },
+  "product_aliases": {
+    "rice": [
+      "rice",
+      "rice 50kg",
+      "local rice",
+      "foreign rice",
+      "parboiled",
+      "ofa rice",
+      "camfa",
+      "50kg rice"
+    ],
+    "beans": [
+      "beans",
+      "brown beans",
+      "honey beans",
+      "white beans",
+      "beans 100kg",
+      "oyoyo"
+    ],
+    "garri": [
+      "garri",
+      "garri ijebu",
+      "ijebu garri",
+      "yellow garri",
+      "white garri",
+      "gari"
+    ],
+    "palm oil": [
+      "palm oil",
+      "palmoil",
+      "red oil",
+      "opo",
+      "vegetable oil",
+      "groundnut oil",
+      "soya oil"
+    ],
+    "semovita": [
+      "semovita",
+      "semolina",
+      "wayne",
+      "healing",
+      "semi"
+    ],
+    "flour": [
+      "flour",
+      "baking flour",
+      "wheat flour"
+    ],
+    "noodles": [
+      "noodles",
+      "indomie",
+      "mama gold",
+      "la sha",
+      "noodle"
+    ],
+    "egg": [
+      "egg",
+      "eggs",
+      "crate of eggs",
+      "layer egg",
+      "local egg"
+    ],
+    "tomato": [
+      "tomato",
+      "tomatoes",
+      "tomato paste",
+      "puree",
+      "gino",
+      "italy tomato"
+    ],
+    "pepper": [
+      "pepper",
+      "rodo",
+      "tatashe",
+      "shishito",
+      "dry pepper",
+      "cameroon pepper"
+    ],
+    "onion": [
+      "onion",
+      "onions",
+      "rawa",
+      "galla"
+    ],
+    "fish": [
+      "fish",
+      "titus",
+      "mackerel",
+      "kponmo",
+      "stock fish",
+      "dry fish"
+    ],
+    "chicken": [
+      "chicken",
+      "turkey",
+      "point and kill",
+      "frozen chicken"
+    ],
+    "sugar": [
+      "sugar",
+      "granulated sugar"
+    ],
+    "salt": [
+      "salt",
+      "mamah salt",
+      "iodised salt"
+    ],
+    "millets": [
+      "millet",
+      "dachin",
+      "gero"
+    ],
+    "yoghurt": [
+      "yoghurt",
+      "yogurt",
+      "lactally"
+    ],
+    "drink": [
+      "milo",
+      "malt",
+      "beer",
+      "soft drink",
+      "drink",
+      "juice",
+      "soda",
+      "guinness",
+      "malta"
+    ],
+    "semo": [
+      "semo",
+      "eba",
+      "fufu",
+      "swallow",
+      "amala",
+      "gaari"
+    ],
+    "gas": [
+      "cooking gas",
+      "gas",
+      "12.5kg gas"
+    ],
+    "milk": [
+      "milk",
+      "peak milk",
+      "milk refill",
+      "powder milk",
+      "full cream"
+    ],
+    "soap": [
+      "soap",
+      "washing soap",
+      "liquid soap",
+      "detergent"
+    ]
+  },
+  "greeting_words": [
+    "hello",
+    "hi",
+    "hey",
+    "how far",
+    "koduo",
+    "ndi nu",
+    "good morning",
+    "good afternoon",
+    "greetings"
+  ],
+  "thanks_words": [
+    "thank you",
+    "thanks",
+    "na you",
+    "God bless",
+    "barru",
+    "eto",
+    "dalu",
+    "much appreciated"
+  ],
+  "no_match_help": [
+    "I can answer three things from your books right now: today's sales, what is left in stock, and who owes you.",
+    "Try asking: \"wetin remain for rice?\", \"who dey owe me?\" or \"how market today?\""
+  ],
+  "quantity_words": [
+    "how much",
+    "how many",
+    "much",
+    "many",
+    "left",
+    "remain",
+    "finish",
+    "finished",
+    "dry up",
+    "over",
+    "plenty",
+    "small",
+    "stock",
+    "sell",
+    "sold",
+    "buy",
+    "get",
+    "hold",
+    "have",
+    "count",
+    "number",
+    "position",
+    "level",
+    "status",
+    "still",
+    "supply",
+    "inventory",
+    "availability"
+  ],
+  "continuation_cues": [
+    "what about",
+    "how about",
+    "and",
+    "tell me about",
+    "wetin about",
+    "check for",
+    "what of",
+    "how of",
+    "again"
+  ]
+}

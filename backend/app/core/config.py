@@ -32,6 +32,53 @@ class Settings(BaseSettings):
     SECRET_KEY: str = DEV_SECRET_KEY_DEFAULT
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+    # Inactivity ceiling, mirrored by the client's twenty-day lock rule. A refresh token is normally
+    # rotated on every use and `last_used_at` moves with it, so a session that has not been touched in
+    # this many days is one nobody is using -- a handset left in a drawer, or one that changed hands.
+    # REFRESH_TOKEN_EXPIRE_DAYS alone cannot express that: with a 30-day token, a user idle for twenty
+    # days still gets a fresh session from the server, which is exactly what the client-side rule is
+    # asking us to refuse. Set to 0 to disable the idle check and rely on absolute expiry only.
+    SESSION_IDLE_LOGOUT_DAYS: int = 20
+
+    # --------------------------------------------------------------------------- recommendations
+    # Every threshold the recommendation scorers use lives here, not in the scorers. A half-life or a
+    # minimum-history window written as a literal inside a scoring function cannot be retuned without a
+    # code change, and cannot be seen as a set — while these numbers have to be reasoned about together
+    # (a shorter restock floor and a longer half-life make the same product appear twice in one list).
+    # Tests assert against these names, so a change here is a deliberate act, not a drift.
+
+    # Seller "sell it now" list: recency-weighted by exponential decay, score = 0.5 ** (days / half_life).
+    REC_QUICKSELL_HALF_LIFE_DAYS: int = 7
+    REC_QUICKSELL_MIN_EVENTS: int = 1          # below this there is no signal, so there is no list
+    REC_QUICKSELL_LIMIT: int = 8
+
+    # Restock warnings need a rate of sale, and a rate needs enough history to be more than one order.
+    # Fourteen days is the floor agreed for this: shorter, and a single bulk sale reads as demand.
+    REC_RESTOCK_MIN_HISTORY_DAYS: int = 14
+    REC_RESTOCK_LOOKBACK_DAYS: int = 90
+    REC_RESTOCK_LIMIT: int = 8
+
+    # Buyer feed weights. Relative, not absolute: what matters is that an order outranks a save, which
+    # outranks a view. Distance is a band multiplier, so it cannot outvote a product people actually buy.
+    REC_WEIGHT_VIEW: int = 1
+    REC_WEIGHT_SAVE: int = 4
+    REC_WEIGHT_ORDER: int = 12
+    REC_WEIGHT_SALE: int = 10
+    REC_FEED_HALF_LIFE_DAYS: int = 14
+    REC_FEED_LIMIT: int = 20
+
+    # Collaborative filtering is switched on by two population gates, not by a date. Below these numbers
+    # "users like you" is a restatement of one person's history, and it is presented as a suggestion the
+    # buyer cannot act on, so the honest answer at this stage is: do not run it.
+    REC_COLLABORATIVE_ENABLED: bool = False
+    REC_MIN_MONTHLY_ACTIVE_BUYERS: int = 5000
+    REC_MIN_ORDERS_90_DAYS: int = 20000
+    REC_COLLABORATIVE_LIMIT: int = 10
+
+    # What every scorer falls back to when its own signal is too thin: what is popular nearby. This is
+    # the answer that is always available, so no screen has to render an empty state for a new shop.
+    REC_FALLBACK_WINDOW_DAYS: int = 30
+    REC_FALLBACK_LIMIT: int = 20
     # `nbf` and `iat` are stamped by whichever process minted the token, and
     # `decode_token` enforces them. With no leeway the minting clock and the
     # verifying clock must agree to the second, so two replicas a second apart

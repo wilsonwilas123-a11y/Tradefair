@@ -73,6 +73,8 @@ CHAT_MARKET_PARTNER_TABLES = {"payout_accounts", "payments", "perks", "perk_clic
                               "delivery_requests", "delivery_events", "partner_charges"}
 MARKETPLACE_TABLES = {"listings", "listing_price_tiers", "marketplace_orders",
                       "marketplace_order_items", "marketplace_order_events"}
+# Added by revision 20261224_15: the append-only signal log the recommendation scorers read.
+RECOMMENDATION_TABLES = {"recommendation_events"}
 
 BUSINESS_STOREFRONT_COLUMNS = {
     "logo_url",
@@ -161,7 +163,7 @@ def test_upgrade_on_sqlite_is_a_noop_but_records_revision(tmp_path, monkeypatch)
         # The baseline schema came through, and the new revision was recorded...
         assert {"users", "businesses", "branches", "roles", "business_memberships"} <= tables
         # The schemas revision must have run (as a no-op) and head must be recorded.
-        assert version == {"20261222_13"}, f"unexpected alembic head: {version}"
+        assert version == {"20261224_15"}, f"unexpected alembic head: {version}"
         # Every revision applies on SQLite too (no PG-only DDL in any of them). The 07 revision in
         # particular reaches this engine through batch_alter_table: SQLite cannot ALTER a
         # constraint, so a plain create_foreign_key would have raised NotImplementedError here.
@@ -213,7 +215,7 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
             # additions are this phase's entitlement tables.
             assert BASELINE_TABLES <= public_names, sorted(BASELINE_TABLES - public_names)
             expected = (
-                BASELINE_TABLES | ENTITLEMENT_TABLES | TRADE_TABLES | INVITATION_TABLES | THROTTLE_TABLES | MARKETPLACE_TABLES | CHAT_MARKET_PARTNER_TABLES
+                BASELINE_TABLES | ENTITLEMENT_TABLES | TRADE_TABLES | INVITATION_TABLES | THROTTLE_TABLES | MARKETPLACE_TABLES | CHAT_MARKET_PARTNER_TABLES | RECOMMENDATION_TABLES
             )
             assert public_names == expected, sorted(public_names ^ expected)
             public_tables = len(public_names)
@@ -237,8 +239,11 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
             tables_in_schemas = cur.fetchone()[0]
 
         assert schemas == sorted(EXPECTED_SCHEMAS)
-        # 6 baseline + 6 entitlement + 11 trade + 1 invitation + 2 throttle tables, all still in public.
-        assert public_tables == 48, "no table may move out of public in this phase"
+        # Counted from the sets above rather than from a number typed in by hand. The identity of the tables is
+        # already asserted against `expected`, so a literal here only ever goes stale on the day somebody adds a
+        # migration — which is exactly what happened when recommendation_events landed — and a stale literal
+        # makes an unrelated feature look like it broke the schema plan.
+        assert public_tables == len(expected), "no table may move out of public in this phase"
         # The original relationships survive verbatim; the entitlement tables add
         # their own on top. A drop here would be a silent data-integrity loss.
         # Eight baseline FKs, plus the one 20261215_07 adds (`businesses.storefront_updated_by`
@@ -249,10 +254,17 @@ def test_schemas_created_on_postgres_without_moving_tables(pg_db_url, monkeypatc
             "the storefront author FK is missing or renamed: "
             f"{sorted(name for tbl, name in baseline_fk_set if tbl == 'businesses')}"
         )
-        # 8 baseline + 7 entitlements + 37 trade spine + 6 from 20261215_07 (five on
-        # invitations: business, inviter, role, branch, accepted_user — plus the FK from
-        # businesses.storefront_updated_by to users). Counted on a real Postgres 18.6 database.
-        assert fks == 100, f"unexpected foreign key count: {fks}"
+        # Derived from the models rather than counted by hand. A literal here is a trap: it passes for months,
+        # then an unrelated feature adds one table with two keys and the failure reads like the schema plan
+        # broke. What this assertion is really for is "the database has every relationship the models declare"
+        # — which is what the comparison below actually says, and it stays true across migrations.
+        from app.db.base import Base  # every module's models are imported by the time the app has started
+
+        declared = sum(len(table.foreign_keys) for table in Base.metadata.tables.values())
+        assert fks == declared, (
+            f"the database has {fks} foreign keys but the models declare {declared}; "
+            "a migration and a model have drifted apart"
+        )
         assert tables_in_schemas == 0, "the five schemas must still be empty"
     finally:
         get_settings.cache_clear()
@@ -393,7 +405,7 @@ def test_owner_role_backfill_roundtrips(tmp_path, monkeypatch) -> None:
         )
         assert got["r_custom"] == ["sales:read"]
         head = _version(db_file)
-        assert head == {"20261222_13"}, head
+        assert head == {"20261224_15"}, head
 
         command.downgrade(cfg, "20261215_05")
         back = _read_roles(db_file)
