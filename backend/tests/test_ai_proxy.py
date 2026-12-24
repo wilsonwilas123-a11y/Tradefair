@@ -184,3 +184,49 @@ async def test_ai_proxy_rejects_unsupported_language(client):
         json={"question": "How are sales?", "language": "de"},
     )
     assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_ui_translation_proxy_requires_a_session(client, monkeypatch):
+    """An anonymous door into a model is a paid-for door into a model.
+
+    The route existed without a `get_current_user` dependency, so nothing in the suite could notice it losing
+    that gate — this test is the notice.
+    """
+    settings = get_settings()
+    settings.AI_SERVICE_URL = "http://127.0.0.1:8100"
+    settings.AI_SERVICE_SHARED_SECRET = "backend-only-test-secret"
+    calls = []
+
+    class FakeAsyncClient:
+        def __init__(self, *, base_url, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, path, *, json, headers=None):
+            calls.append(path)
+            return httpx.Response(200, json={"translations": {}}, request=httpx.Request("POST", "http://ai/x"))
+
+    monkeypatch.setattr("app.modules.ai.router.httpx.AsyncClient", FakeAsyncClient)
+
+    anonymous = await client.post("/api/v1/ai/ui-translations", json={
+        "target_locale": "fr", "texts": {"save": "Save"},
+    })
+    assert anonymous.status_code == 401, anonymous.text
+    assert calls == [], "the provider was called on behalf of an anonymous caller"
+
+    auth = await register_verified(
+        client, phone="08038009911", email="ai-ui-auth@e.ng", full_name="Catalog Editor"
+    )
+    ok = await client.post(
+        "/api/v1/ai/ui-translations",
+        headers=headers(auth["access_token"]),
+        json={"target_locale": "fr", "texts": {"save": "Save"}},
+    )
+    assert ok.status_code == 200, ok.text
+    assert calls == ["/translate-ui"]

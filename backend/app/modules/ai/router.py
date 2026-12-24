@@ -4,17 +4,25 @@ import logging
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.deps import get_current_user
 from app.db.session import get_db
+from app.modules.ai.context import build_live_context
+from app.modules.ai.guards import (
+    CHAT_CACHE_TTL_SECONDS,
+    answer_cache,
+    check_chat_limits,
+)
 from app.modules.ai.schemas import (
     AssistantSettingsIn,
     AssistantSettingsOut,
     AskIn,
+    ChatAskIn,
+    ChatOut,
     UITranslationIn,
 )
 from app.modules.auth.models import User
@@ -25,8 +33,17 @@ router = APIRouter(tags=["AI assistant"])
 
 
 @router.post("/ai/ui-translations")
-async def translate_ui_catalog(payload: UITranslationIn) -> Response:
-    """Translate app-owned catalog copy through the private AI service."""
+async def translate_ui_catalog(
+    payload: UITranslationIn,
+    user: User = Depends(get_current_user),
+) -> Response:
+    """Translate app-owned catalog copy through the private AI service.
+
+    Authentication is not decoration here. Without it, this route is an anonymous door into a model, on a
+    server whose free-tier quota is finite and whose provider keys are paid for by the business: anyone who
+    found the URL could spend that quota, and could push text of their choosing through it. Requiring a session
+    also means the per-user limits that the platform already enforces apply to it.
+    """
     settings = get_settings()
     if not settings.AI_SERVICE_URL or not settings.AI_SERVICE_SHARED_SECRET:
         raise HTTPException(
@@ -120,6 +137,121 @@ async def update_assistant_settings(
     user.assistant_language = payload.language
     await db.commit()
     return _settings_response(user, consent)
+
+
+# ---------------------------------------------------------------- the marketplace assistant
+
+
+_RATE_LIMIT_MESSAGES = {
+    "burst": "You are asking very fast. Wait a moment and try again.",
+    "daily": "You have used today's questions for the assistant. It resets shortly.",
+}
+
+
+async def _require_ai_consent(user: User, db: AsyncSession) -> None:
+    consent = await _latest_ai_consent(user.id, db)
+    if consent is None or not consent.granted:
+        raise HTTPException(status_code=403, detail={"code": "ai_consent_required"})
+
+
+def _service_unavailable(detail: str) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail)
+
+
+@router.post("/ai/chat", response_model=ChatOut)
+async def chat_with_assistant(
+    payload: ChatAskIn,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> ChatOut:
+    """A marketplace question, answered from live TradeFair data by the provider pool.
+
+    The order is the whole design: **limit → cache → context → router**. Limits run before anything expensive
+    so a refusal costs no database work and no tokens; the cache is consulted before the context is built,
+    because the expensive part of a repeated question is the queries, not the model; and the context builder
+    runs last so the model only ever sees rows this caller is entitled to.
+
+    Consent is mandatory here and is checked first. This route forwards a question, and the facts around it, to
+    third-party inference providers — which is precisely the processing the consent screen exists to cover. A
+    trader who never opted in gets a 403 and no network call of any kind.
+    """
+    await _require_ai_consent(user, db)
+    settings = get_settings()
+    if not settings.AI_SERVICE_URL or not settings.AI_SERVICE_SHARED_SECRET:
+        raise _service_unavailable("AI assistant is temporarily unavailable.")
+
+    limit = await check_chat_limits(user.id)
+    if limit is not None:
+        return JSONResponse(
+            status_code=429,
+            content={
+                "error": "RATE_LIMIT",
+                "message": _RATE_LIMIT_MESSAGES.get(limit.kind, _RATE_LIMIT_MESSAGES["burst"]),
+                "retry_after_seconds": limit.retry_after,
+            },
+            headers={"Retry-After": str(max(1, limit.retry_after))},
+        )
+
+    language = payload.user_language or user.assistant_language or "English"
+    key = answer_cache.key(payload.message, language, payload.region or "")
+    hit = answer_cache.get(key)
+    if hit is not None:
+        return ChatOut(**{**hit, "cached": True})
+
+    context = await build_live_context(
+        db,
+        message=payload.message,
+        user_id=user.id,
+        region=payload.region or "",
+        include_private=True,
+    )
+
+    try:
+        async with httpx.AsyncClient(
+            base_url=settings.AI_SERVICE_URL.rstrip("/"),
+            timeout=httpx.Timeout(30.0, connect=3.0),
+        ) as client:
+            upstream = await client.post(
+                "/chat",
+                json={
+                    "question": payload.message,
+                    "user_language": language,
+                    "live_context": context,
+                    **({"client_reference": payload.client_reference} if payload.client_reference else {}),
+                },
+                headers={"X-TradeFair-Service-Key": settings.AI_SERVICE_SHARED_SECRET},
+            )
+    except httpx.TimeoutException as exc:
+        log.warning("AI chat provider chain timed out")
+        raise _service_unavailable("The assistant took too long to answer. Please try again.") from exc
+    except httpx.HTTPError as exc:
+        log.warning("AI chat service connection failed: %s", type(exc).__name__)
+        raise _service_unavailable("AI assistant is temporarily unavailable.") from exc
+
+    if upstream.status_code >= 400:
+        log.warning("AI chat upstream rejected the request: %s", upstream.status_code)
+        raise _service_unavailable("AI assistant is temporarily unavailable.")
+
+    body = upstream.json()
+    answer = str(body.get("answer") or "").strip()
+    if not answer:
+        raise _service_unavailable("The assistant returned nothing useful. Please try again.")
+
+    includes_private = bool(body.get("includes_private") or context.get("includes_private"))
+    result = {
+        "answer": answer,
+        "language": language,
+        "provider": body.get("provider"),
+        "model": body.get("model"),
+        "cached": False,
+        "includes_private": includes_private,
+        "latency_ms": body.get("latency_ms"),
+    }
+    if not includes_private:
+        # Only a reply built purely from public rows may be handed to the next caller. This test is the difference
+        # between a cache and a leak.
+        answer_cache.put(key, result)
+    return ChatOut(**result)
 
 
 @router.post("/ai/ask")

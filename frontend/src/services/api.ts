@@ -7,7 +7,9 @@
 import axios, { AxiosInstance, AxiosError } from 'axios';
 import * as SecureStore from 'expo-secure-store';
 import type { BusinessSetupFormData } from '../types/design-system.types';
-import type { AIAskRequest, AIAskResponse, AISettings, AISettingsUpdate } from '../types/ai';
+import type {
+  AIAskRequest, AIAskResponse, AIChatRequest, AIChatResponse, AISettings, AISettingsUpdate,
+} from '../types/ai';
 import type { AppLocale } from '../i18n/types';
 import {
   enqueue,
@@ -1426,6 +1428,15 @@ class APIService {
   /** Ask the authenticated backend assistant; the app never calls the AI service directly. */
   askAI(request: AIAskRequest): Promise<APIResponse<AIAskResponse>> {
     return this.call<AIAskResponse>(() => this.client.post('/ai/ask', request));
+  }
+
+  /**
+   * Ask the marketplace assistant. The app sends a question and the selected language only: the backend
+   * assembles the live data around it, so nothing the trader has not typed can leave the app, and the AI
+   * service's address and provider keys never appear in this bundle.
+   */
+  chatAI(request: AIChatRequest): Promise<APIResponse<AIChatResponse>> {
+    return this.call<AIChatResponse>(() => this.client.post('/ai/chat', request));
   }
 
   translateUICatalog(

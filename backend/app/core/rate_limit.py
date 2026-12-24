@@ -254,6 +254,20 @@ class RedisLoginAttempts:
             await self._client.delete(*keys)
 
 
+def build_sliding_window() -> SlidingWindowLimiter:
+    """A fresh rolling-window counter set, on Redis when the deployment has it.
+
+    Exposed so a feature with its own budget (the AI chat, say) does not share a key namespace with the login
+    throttles. With Redis configured, a limit like "4 a minute" means four per user across all workers, which
+    is the only version of the rule that survives the app running more than one process.
+    """
+    settings = get_settings()
+    if settings.REDIS_URL:
+        client: Redis = Redis.from_url(settings.REDIS_URL, decode_responses=True)
+        return RedisSlidingWindow(client)
+    return InMemorySlidingWindow()
+
+
 def _build_limiters() -> tuple[LoginAttemptLimiter, SlidingWindowLimiter]:
     settings = get_settings()
     if settings.REDIS_URL:

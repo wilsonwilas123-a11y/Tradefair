@@ -21,16 +21,18 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
+import threading
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Literal, Optional
 
 import httpx
 from fastapi import FastAPI, Form, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, Field, model_validator
 
@@ -39,6 +41,7 @@ from . import logs
 from .brain import Brain, Memory
 from .config import Settings, get_settings
 from .tools import (
+    Access,
     AmbiguousBusiness,
     AuthExpired,
     BackendUnavailable,
@@ -46,6 +49,16 @@ from .tools import (
     PermissionDenied,
     ToolError,
     Tools,
+)
+from .chat import answer_with_router, build_messages, cache_key as chat_cache_key
+from .providers import (
+    AIRouter,
+    AllProvidersUnavailable,
+    breaker_state,
+    eligible_providers,
+    load_providers,
+    normalise_language,
+    provider_fingerprint,
 )
 from .ui_translation import UITranslationError, translate_ui_strings
 from .voice import (
@@ -64,6 +77,10 @@ SERVICE_NAME = "tradefair-ai-service"
 # The brain catches a tool failure and hands back a sentence plus its code. This turns that code into the HTTP
 # status the app acts on. Codes missing from the table stay 200: a refusal the brain worded for the trader is an
 # answer, and inventing an error code for it would hide the sentence behind the app's generic failure message.
+#: The context builder trims to roughly this size already; the cap is a hard refusal for a caller that ignored
+#: it, because an unbounded context is an unbounded bill and an unbounded prompt-injection surface.
+LIVE_CONTEXT_MAX_CHARS = 6000
+
 ERROR_STATUS: dict[str, tuple[int, dict]] = {
     AuthExpired.code: (401, {"code": "auth_expired"}),
     BusinessNotFound.code: (404, {"code": "business_not_found"}),
@@ -107,6 +124,32 @@ class UITranslationIn(BaseModel):
         return self
 
 
+class ChatIn(BaseModel):
+    """A marketplace question plus the context the backend built for it.
+
+    `live_context` arrives as structured data rather than prose on purpose: the backend assembled it from its
+    own database under the caller's permissions, and keeping it structured means this service can refuse an
+    oversized payload instead of pasting a table into a prompt.
+    """
+
+    question: str = Field(min_length=1, max_length=4000)
+    user_language: Optional[str] = Field(default=None, max_length=16)
+    live_context: Optional[dict[str, Any]] = None
+    # The app's own id for the bubble, so a retry can be matched up. Never logged.
+    client_reference: Optional[str] = Field(default=None, max_length=64)
+
+    @model_validator(mode="after")
+    def bound_context_size(self) -> "ChatIn":
+        if self.live_context is None:
+            return self
+        import json
+
+        size = len(json.dumps(self.live_context, default=str))
+        if size > LIVE_CONTEXT_MAX_CHARS:
+            raise ValueError(f"live_context is {size} characters; the cap is {LIVE_CONTEXT_MAX_CHARS}.")
+        return self
+
+
 class HealthOut(BaseModel):
     status: str
     service: str
@@ -115,6 +158,8 @@ class HealthOut(BaseModel):
     ollama_enabled: bool
     ollama_model: str
     voice: dict[str, Any]
+    #: What the router can actually do right now: how many providers have keys, and which are in cooldown.
+    chat: dict[str, Any]
     uptime_seconds: float
 
 
@@ -128,30 +173,97 @@ class AuthError(Exception):
 # ------------------------------------------------------------------ small, bounded state
 
 
-class RateLimiter:
-    """Fixed window, per caller. In memory, because a 2 GB box has no redis and the limit is a courtesy.
+class RateLimited(Exception):
+    """The caller has used up their accepted requests in the current rolling window.
 
-    The key is a hash of the bearer token, never the token. It costs nothing to swap one for the other, and it
-    means a crash dump or a log line can never hand somebody a working session.
+    Raised rather than returned because the check sits inside the pipeline (after the caller's identity is
+    known, before anything expensive happens) and both routes have to produce the same 429.
     """
 
-    def __init__(self, requests: int, window_seconds: int) -> None:
+    def __init__(self, retry_after: int) -> None:
+        super().__init__(f"rate limited: retry after {retry_after}s")
+        self.retry_after = max(1, retry_after)
+
+
+class RateLimiter:
+    """A rolling window of **accepted** requests per authenticated user.
+
+    The rule this enforces: ten requests per user in any rolling sixty seconds, shared by text and voice, with
+    no daily quota and no calendar or timezone arithmetic anywhere in it.
+
+    Two properties were chosen deliberately, and both were wrong in the earlier fixed-window version:
+
+    * **Rolling, not fixed.** A fixed window resets on a wall-clock boundary, so a script can spend its ten at
+      t=59.9s and its next ten at t=60.1s — twenty requests two seconds apart, which is not "ten in any sixty
+      seconds". The timestamps are kept and aged out individually instead.
+    * **Keyed by user, not by token.** A bearer token is not a person. `/auth/refresh` issues a new one, and a
+      trader signed in on two phones holds two, so a token-keyed limit hands out a fresh budget to anyone who
+      re-authenticates. The id comes from the backend's `/access` response, never from the request body.
+
+    The stored key is a hash of the user id, so a crash dump or a log line cannot carry a usable identifier.
+    Rejected requests are not counted: a 429 must not push the window further away.
+    """
+
+    def __init__(
+        self, requests: int, window_seconds: int, *, max_keys: int = 5_000, clock=time.monotonic
+    ) -> None:
         self.requests = max(1, requests)
         self.window = max(1, window_seconds)
-        self._hits: dict[str, tuple[int, int]] = {}
+        self.max_keys = max(1, max_keys)
+        self._hits: OrderedDict[str, deque[float]] = OrderedDict()
+        self._lock = threading.Lock()
+        # Injectable so the rolling behaviour can be tested at exact instants instead of sleeping.
+        self._clock = clock
 
-    def check(self, token: str) -> tuple[bool, int]:
-        key = hashlib.sha256(token.encode("utf-8")).hexdigest()[:24]
-        window = int(time.time() // self.window)
-        count = self._hits.get(key, (0, window))[0] if self._hits.get(key, (0, window))[1] == window else 0
-        count += 1
-        self._hits[key] = (count, window)
-        if len(self._hits) > 10_000:  # a burst of distinct tokens must not grow this without bound
-            self._hits = {k: v for k, v in self._hits.items() if v[1] == window}
-        return count <= self.requests, max(0, (window + 1) * self.window - int(time.time()))
+    @staticmethod
+    def _key(user_id: str) -> str:
+        return hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:24]
+
+    def remaining(self, user_id: str) -> int:
+        """How many accepted requests this user has left right now. For the response header, not for logic."""
+        with self._lock:
+            return max(0, self.requests - len(self._fresh(self._key(user_id), self._clock())))
+
+    def check(self, user_id: str) -> tuple[bool, int]:
+        """Would this request be accepted, and how long to wait if not? Records nothing."""
+        with self._lock:
+            now = self._clock()
+            hits = self._fresh(self._key(user_id), now)
+            if len(hits) >= self.requests:
+                return False, max(1, int(hits[0] + self.window - now) + 1)
+            return True, 0
+
+    def admit(self, user_id: str) -> int:
+        """Charge one accepted request to this user. Raises RateLimited when the window is full.
+
+        Returns the number of requests the user has left after this one, so the caller can report it.
+        """
+        with self._lock:
+            key = self._key(user_id)
+            now = self._clock()
+            hits = self._fresh(key, now)
+            if len(hits) >= self.requests:
+                raise RateLimited(max(1, int(hits[0] + self.window - now) + 1))
+            hits.append(now)
+            self._hits[key] = hits
+            self._hits.move_to_end(key)
+            while len(self._hits) > self.max_keys:  # a flood of distinct ids must not grow this without bound
+                self._hits.popitem(last=False)
+            return self.requests - len(hits)
+
+    def _fresh(self, key: str, now: float) -> deque[float]:
+        """The user's requests that are still inside the window, oldest first. Caller holds the lock."""
+        hits = self._hits.get(key)
+        if not hits:
+            return deque()
+        cutoff = now - self.window
+        while hits and hits[0] <= cutoff:
+            hits.popleft()
+        return hits
 
     def reset(self) -> None:
-        self._hits.clear()
+        with self._lock:
+            self._hits.clear()
 
 
 class TTLCache:
@@ -252,6 +364,8 @@ class Services:
     cache: TTLCache
     memories: MemoryStore
     started_at: float
+    #: The multi-provider fallback router. None means no keys are configured and /chat cannot answer.
+    ai_router: Optional[AIRouter] = None
 
 
 # ------------------------------------------------------------------ wiring
@@ -262,6 +376,7 @@ def create_app(
     brain: Optional[Brain] = None,
     voice: Optional[VoiceService] = None,
     tools: Optional[Tools] = None,
+    ai_router: Optional[AIRouter] = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     logs.setup_logging()
@@ -276,6 +391,14 @@ def create_app(
     app = FastAPI(
         title=SERVICE_NAME, version=settings.version, lifespan=lifespan, docs_url=None, redoc_url=None
     )
+    if ai_router is None:
+        # An empty registry is a legitimate state, not a startup error: a box with no keys still serves the
+        # rule-based sales/stock/debtors answers, and `/chat` reports why it cannot help.
+        configured = load_providers(include_local=settings.lm_studio_enabled)
+        ai_router = (
+            AIRouter(configured, timeout_seconds=settings.provider_timeout_seconds) if configured else None
+        )
+
     services = Services(
         settings=settings,
         brain=brain or Brain(settings=settings, tools=tools or Tools(settings)),
@@ -284,6 +407,7 @@ def create_app(
         cache=TTLCache(settings.cache_ttl_seconds, settings.cache_max_entries),
         memories=MemoryStore(),
         started_at=time.time(),
+        ai_router=ai_router,
     )
     app.state.services = services
     localized_static_cache: OrderedDict[tuple[str, str], str] = OrderedDict()
@@ -393,7 +517,10 @@ def create_app(
         try:
             parsed_body = await request.json()
             body = parsed_body if isinstance(parsed_body, dict) else {}
-        except (ValueError, AttributeError):
+        except Exception:  # noqa: BLE001
+            # Not JSON, or the stream was already consumed by the multipart parser — a voice note missing its
+            # `audio` part lands here. Reading the body is a nicety for choosing a language; it must never be
+            # the reason a 422 turns into a 500 with no trader-facing sentence.
             body = {}
         if requested_language is None:
             requested_language = body.get("language")
@@ -418,15 +545,19 @@ def create_app(
     def run_question(
         question: str,
         token: str,
-        business_id: Optional[str],
         requested_language: Optional[str],
         state: Services,
         timing: logs.Timer,
+        access: Access,
     ) -> tuple[dict, int]:
+        """Answer a question whose caller has already been identified and charged.
+
+        `access` is a parameter rather than a lookup here because the routes need the caller's identity *before*
+        they spend anything: the per-user limit cannot be enforced without it, and a voice note must not be
+        transcribed for someone who has no requests left.
+        """
         detected_language = lp.detect_language(question, state.brain.phrases)
         language = requested_language or detected_language
-        access = state.brain.tools.resolve_access(token, business_id)
-        timing.mark("access")
         cache_key = TTLCache.key(
             access.user_id,
             access.business_id,
@@ -600,7 +731,118 @@ def create_app(
             content=body,
         )
 
+    def resolve_and_admit(token: str, business_id: Optional[str], state: Services) -> Access:
+        """Ask the backend who this is, then charge one accepted request to that user's rolling window.
+
+        Ordered this way for two reasons. The limit is per authenticated *user*, and the only trustworthy source
+        of a user id is the backend's `/access` — never a field in the request. And it is charged before any
+        expensive step (transcription, the model, the data calls), so a request that will be refused has cost
+        the box nothing beyond one internal GET.
+        """
+        access = state.brain.tools.resolve_access(token, business_id)
+        state.limiter.admit(access.user_id)
+        return access
+
     # -------------------------------------------------------------- routes
+    @app.post("/chat")
+    async def chat(payload: ChatIn, request: Request) -> JSONResponse:
+        """A marketplace question answered from the context the backend supplied.
+
+        Called only by TradeFair's own backend, with the service key, and deliberately **without** the trader's
+        bearer token: the backend has already decided what that user may see and put exactly that into
+        `live_context`. This service holds no database connection and no session, so a bug here cannot widen
+        anybody's access — it can only repeat what it was handed. That is also why the per-user request limits
+        live in the backend, where the user id is authenticated, rather than here.
+        """
+        state: Services = request.app.state.services
+        try:
+            require_service_key(request)
+        except AuthError:
+            return JSONResponse(status_code=403, content={"code": "service_auth_required"})
+        router = state.ai_router
+        if router is None or not router.providers:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "code": "no_providers_configured",
+                    "answer": "The assistant is not configured on this server yet.",
+                },
+            )
+        try:
+            completion = await answer_with_router(
+                router, payload.question, payload.user_language, payload.live_context
+            )
+        except AllProvidersUnavailable as exc:
+            logs.log_error("chat_providers", exc)
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "code": "providers_unavailable",
+                    "answer": "I could not reach any assistant provider just now. Try again in a minute.",
+                    "attempts": [{"provider": n, "reason": r} for n, r in exc.attempts],
+                    "breakers": breaker_state(router.providers),
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            return JSONResponse(
+                status_code=503,
+                content={"code": "chat_failed", "answer": "Something went wrong. Please try again."},
+            )
+        return JSONResponse(
+            content={
+                "answer": completion.text,
+                "provider": completion.provider,
+                "model": completion.model,
+                "language": normalise_language(payload.user_language),
+                "requested_language": payload.user_language,
+                "latency_ms": completion.latency_ms,
+                "attempts": [{"provider": n, "reason": r} for n, r in completion.attempts],
+            }
+        )
+
+    @app.post("/chat/stream")
+    async def chat_stream(payload: ChatIn, request: Request):
+        """The same answer as server-sent events, for a chat screen that types as it arrives.
+
+        Headers are set before the first byte, so a provider failure that only shows up mid-stream arrives as a
+        truncated stream rather than a failed request — which is what the app expects from a typing indicator.
+        """
+        state: Services = request.app.state.services
+        try:
+            require_service_key(request)
+        except AuthError:
+            return JSONResponse(status_code=403, content={"code": "service_auth_required"})
+        router = state.ai_router
+        if router is None or not router.providers:
+            return JSONResponse(
+                status_code=503, content={"code": "no_providers_configured", "answer": "Not configured."}
+            )
+
+        from .chat import build_messages as _build
+
+        async def events():
+            try:
+                async for delta in router.stream(
+                    _build(payload.question, payload.user_language, payload.live_context),
+                    language=payload.user_language,
+                ):
+                    yield f"data: {json.dumps({'text': delta}, ensure_ascii=False)}\n\n"
+                yield "data: [DONE]\n\n"
+            except AllProvidersUnavailable as exc:
+                yield "data: " + json.dumps(
+                    {"error": "providers_unavailable", "attempts": [[n, r] for n, r in exc.attempts]},
+                    ensure_ascii=False,
+                ) + "\n\n"
+            except Exception as exc:  # noqa: BLE001
+                logs.log_error("chat_stream", exc)
+                yield "data: " + json.dumps({"error": "chat_failed"}) + "\n\n"
+
+        return StreamingResponse(
+            events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     @app.post("/translate-ui")
     async def translate_ui(payload: UITranslationIn, request: Request) -> JSONResponse:
         """Translate app-owned catalog strings; only the backend may call this route."""
@@ -640,6 +882,14 @@ def create_app(
             ollama_enabled=settings.ollama_enabled,
             ollama_model=settings.ollama_model,
             voice=services.voice.stats,
+            chat={
+                "providers": len(services.ai_router.providers) if services.ai_router else 0,
+                "enabled": services.ai_router is not None,
+                "fingerprint": provider_fingerprint(services.ai_router.providers)
+                if services.ai_router
+                else "",
+                "cooling_down": breaker_state(services.ai_router.providers) if services.ai_router else {},
+            },
             uptime_seconds=round(time.time() - services.started_at, 1),
         )
 
@@ -660,18 +910,19 @@ def create_app(
                 exc, timing, "ask", state, language,
                 requested_language=payload.language, detected_language=detected_language,
             )
-        allowed, retry_after = state.limiter.check(token)
-        if not allowed:
+        question = payload.question.strip()[: state.settings.max_question_chars]
+        try:
+            access = resolve_and_admit(token, payload.business_id, state)
+            timing.mark("access")
+            body, status = run_question(question, token, payload.language, state, timing, access)
+        except RateLimited as exc:
             return rate_limit_response(
                 state,
-                retry_after,
+                exc.retry_after,
                 language,
                 requested_language=payload.language,
                 detected_language=detected_language,
             )
-        question = payload.question.strip()[: state.settings.max_question_chars]
-        try:
-            body, status = run_question(question, token, payload.business_id, payload.language, state, timing)
         except Exception as exc:  # noqa: BLE001 - every failure needs a trader sentence, not a stack trace
             return failure(
                 exc, timing, "ask", state, language,
@@ -705,10 +956,19 @@ def create_app(
                 exc, timing, "voice", state, language or "en",
                 requested_language=language,
             )
-        allowed, retry_after = state.limiter.check(token)
-        if not allowed:
+        # Charged before a single audio byte is read: transcription is the most expensive thing this service
+        # does, and an over-limit caller should not be able to buy it at all. Text and voice share one window.
+        try:
+            access = resolve_and_admit(token, business_id, state)
+            timing.mark("access")
+        except RateLimited as exc:
             return rate_limit_response(
-                state, retry_after, language or "en", requested_language=language
+                state, exc.retry_after, language or "en", requested_language=language
+            )
+        except Exception as exc:  # noqa: BLE001
+            return failure(
+                exc, timing, "voice", state, language or "en",
+                requested_language=language,
             )
 
         limit = state.settings.max_audio_bytes
@@ -749,7 +1009,7 @@ def create_app(
             )
 
         try:
-            body, status = run_question(transcript.text, token, business_id, language, state, timing)
+            body, status = run_question(transcript.text, token, language, state, timing, access)
         except Exception as exc:  # noqa: BLE001
             return failure(
                 exc, timing, "ask", state, language or "en",

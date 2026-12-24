@@ -81,6 +81,10 @@ class Settings:
     shared_secret: str
     lm_studio_base_url: str
     lm_studio_model: str
+    #: Whether the local model is one of the chat providers. Off by default: the cloud registry is the
+    #: deployment now, and a box that has LM Studio configured but does not want it in the rotation should not
+    #: have to unset a URL to take it out.
+    lm_studio_enabled: bool
     ollama_base_url: str
     ollama_model: str
     whisper_model: str
@@ -94,6 +98,7 @@ class Settings:
     whisper_compute_type: str
     max_concurrent_transcriptions: int
     transcription_queue_limit: int
+    provider_timeout_seconds: float
     rate_limit_requests: int
     rate_limit_window_seconds: int
     cache_ttl_seconds: int
@@ -115,6 +120,7 @@ class Settings:
             # OpenAI-compatible endpoint. These settings belong to this service, not mobile clients.
             lm_studio_base_url=_checked_url("LM_STUDIO_BASE_URL"),
             lm_studio_model=_required("LM_STUDIO_MODEL"),
+            lm_studio_enabled=_bool("AI_USE_LM_STUDIO", False),
             # Ollama is expected to be private. A public URL is allowed (self-hosting on a LAN box is a
             # normal ARM64 setup) but it must be https, or http with the explicit insecure flag.
             ollama_base_url=_checked_url("OLLAMA_BASE_URL"),
@@ -133,6 +139,9 @@ class Settings:
             whisper_compute_type=os.environ.get("WHISPER_COMPUTE_TYPE", "int8").strip() or "int8",
             max_concurrent_transcriptions=_int("AI_MAX_CONCURRENT_TRANSCRIPTIONS", 1, minimum=1, maximum=8),
             transcription_queue_limit=_int("AI_TRANSCRIPTION_QUEUE_LIMIT", 4, minimum=1, maximum=64),
+            # One provider's own ceiling. The whole request can still take this × the number of providers in the
+            # worst case, which is why the backend's own timeout is the bigger number.
+            provider_timeout_seconds=float(_int("AI_PROVIDER_TIMEOUT_SECONDS", 8, minimum=1, maximum=60)),
             rate_limit_requests=_int("AI_RATE_LIMIT_REQUESTS", 10, minimum=1, maximum=10_000),
             rate_limit_window_seconds=_int("AI_RATE_LIMIT_WINDOW_SECONDS", 60, minimum=1, maximum=3600),
             cache_ttl_seconds=_int("AI_CACHE_TTL_SECONDS", 20, minimum=0, maximum=3600),

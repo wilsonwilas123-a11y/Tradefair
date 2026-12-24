@@ -26,7 +26,7 @@ they always did.
 | Step | File | What it does |
 | --- | --- | --- |
 | 1 | Backend `/api/v1/ai/ask` | Authenticates the account, then forwards the bearer token and optional locale to the private AI service with its server-only shared key |
-| 2 | `main.py` | Verifies the backend shared key, applies the existing 20 requests/minute per-caller throttle, asks the backend who this is |
+| 2 | `main.py` | Verifies the backend shared key, asks the backend who this is, then charges that user's rolling 10-per-minute window |
 | 3 | `tools.py` | `GET /businesses/{id}/access` → business, role, resolved permissions. **The backend decides. This service never infers a role.** |
 | 4 | `language_processor.py` | Normalises, detects English/Pidgin, scores intents against `data/phrases.json`, matches products against the shop's own list |
 | 5 | `brain.py` | Rules first. On a miss, a local Ollama model may name **one tool** — nothing else. Asks which product when two commodities share a word. |
@@ -86,6 +86,71 @@ Stated here rather than buried, because each of these could change the answer:
 - **Whisper** — `faster-whisper` imports, but no weights are downloaded. Every limit around it (size, duration,
   queue, deletion, permissions) is tested; the transcription of an actual Pidgin voice note is not.
 - **Dockerfile** — no docker in this sandbox, so the image has not been built.
+- **The eleven cloud providers** — no keys, and no outbound access from this box, so every one of them is
+  exercised only through a mocked transport. That covers the wire format we send and every failure we handle,
+  but it does **not** confirm that `api.cerebras.ai/v1`, `api.chutes.ai/v1` or the others answer at those paths
+  today, that they accept the model ids listed, or what any of them writes in Igbo. Each base URL is overridable
+  with `AI_PROVIDER_<NAME>_BASE_URL` for exactly that reason. Before trusting a provider, run
+  `python3 -m ai_service.scripts.language_probe` with real keys and read the UTF-8 report: `answered` proves a
+  provider replied, nothing more. Whether the Yoruba and Hausa are good Yoruba and Hausa needs a person who
+  speaks them.
+
+## The marketplace chat assistant (`POST /chat`)
+
+A second surface, different in kind from `/ask`. The trader questions above are answered **without a model
+writing any prose**: rules pick a tool, the backend supplies the numbers, `brain.py` composes the sentence.
+This one is a free-form shopping and business assistant, so the model does write the reply — and that changes
+what has to be true elsewhere.
+
+```
+app  ->  backend POST /api/v1/ai/chat  ->  this service POST /chat  ->  providersConfig (11 endpoints)
+                |                                   |
+                |                                   +-- picks a provider, retries, trips breakers
+                +-- consent check, per-user limits, public answer cache,
+                    and LIVE_CONTEXT built from the database
+```
+
+**Where each responsibility sits, and why the split is not arbitrary:**
+
+* The **backend** builds `LIVE_CONTEXT` (`app/modules/ai/context.py`). It is the only component with a
+  database session, the caller's memberships, and the platform's own visibility filters. This service holds no
+  DB connection: whatever it is told, it is told.
+* The **backend** enforces 4 requests per rolling 60 seconds and 25 per rolling 24 hours per user id
+  (`app/modules/ai/guards.py`), because only it knows who is asking. A daily allowance is a rolling window
+  rather than a calendar day: a calendar day requires deciding whose midnight counts, and a trader in Lagos and
+  a server in UTC do not agree. The rolling window answers "what has this person used today" without ever
+  making that decision, and carries no timezone logic.
+* The **backend** caches public answers for 180 seconds. Only: the cache is keyed by
+  `hash(normalised question + language + region)` and is written **only** when the context that produced the
+  answer contained no private rows. Otherwise the shared cache would leak one trader's takings to the next
+  person who typed the same words.
+* **This service** owns provider selection, retries and circuit breakers (`providers.py`), because that is the
+  part that has to be fast and stateful in one place.
+
+**Providers.** All eleven entries speak the OpenAI-compatible `POST {base}/chat/completions` contract, one
+model each, and are skipped when their `.env` key is empty: `gemini-2.5-flash`, `llama-3.3-70b-versatile`,
+`llama-3.3-70b` (Cerebras), `Meta-Llama-3.3-70B-Instruct`, `llama-3.3-70b-instruct:free` (OpenRouter),
+`gemini-2.5-flash-lite` (Requesty), `DeepSeek-V3-0324` (Chutes), `command-a-03-2025`, `Qwen2.5-72B-Instruct`,
+`mistral-small-latest`, `@cf/meta/llama-3.1-8b-instruct`. Add more without touching code via
+`AI_PROVIDER_1_*` … `AI_PROVIDER_20_*`.
+
+**Circuit breaker.** `429` → 60 seconds. `402`/`403` → 24 hours, because a spent monthly quota or a dead key
+does not heal in a minute and retrying it would add latency to five thousand requests while changing nothing.
+`5xx`, timeouts past `AI_PROVIDER_TIMEOUT_SECONDS` (default 8), a 200 with an empty completion, and invalid
+JSON → 20 seconds and on to the next provider. Cooled-down entries are not called at all, which is the
+difference between "one free tier ran out" and "the assistant is slow for everyone".
+
+**Language routing.** `Igbo`, `Yoruba`, `Hausa` — and any language this list was not assessed for — are served
+only by providers marked `supportsNigerianLangs`; an incapable model is skipped, not tried and hoped for.
+`English` and `Pidgin` put the two marked-fast providers first, which is a quota decision: it spends the
+scarce multilingual tiers on the questions that genuinely need them. Pidgin is treated as English-like on
+purpose, and the logs carry which provider answered so that assumption can be checked rather than trusted.
+
+**Privacy, stated plainly.** Every provider above is a third-party API over the public internet. Setting their
+keys means a trader's shop figures, product names and order status leave your infrastructure, and free tiers in
+particular often permit using inputs for training. That is a deliberate trade for capacity: to keep everything
+local, set `AI_USE_LM_STUDIO=true` and leave the cloud keys empty — the local model is then the only entry, is
+tried first, and the code path does not change.
 
 ## Private service boundary and locale support
 
