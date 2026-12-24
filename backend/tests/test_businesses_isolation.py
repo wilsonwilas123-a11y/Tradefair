@@ -13,6 +13,9 @@ async def _register(
             "full_name": name,
             "password": "StrongPassword123",
             "email": email,
+            "date_of_birth": "1990-01-01",
+            "terms_accepted": True,
+            "privacy_accepted": True,
         },
     )
     assert resp.status_code == 201, resp.text

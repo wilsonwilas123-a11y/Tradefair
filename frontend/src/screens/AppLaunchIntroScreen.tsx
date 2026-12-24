@@ -4,9 +4,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import Svg, { Circle, Polygon, Rect } from 'react-native-svg';
 import { Ionicons } from '@expo/vector-icons';
 import { borderRadius, spacing, typography, useTradeFairColors } from '@theme';
+import { useAppLocale } from '../i18n';
 
 export function AppLaunchIntroScreen({ onDone }: { onDone: () => void }) {
   const c = useTradeFairColors();
+  const { t } = useAppLocale();
   const reveal = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     let active = true;
@@ -24,7 +26,7 @@ export function AppLaunchIntroScreen({ onDone }: { onDone: () => void }) {
         <View style={s.top}>
           <View style={[s.pill, { backgroundColor: c.primaryContainer }]}>
             <Ionicons name="flash" size={15} color={c.onPrimaryContainer} />
-            <Text style={[typography.labelSm, { color: c.onPrimaryContainer }]}>Nigeria &amp; Global · Live</Text>
+            <Text style={[typography.labelSm, { color: c.onPrimaryContainer }]}>{t('launchBadge')}</Text>
           </View>
           <Text style={[typography.monoSm, { color: c.onSurfaceVariant }]}>v3.0</Text>
         </View>
@@ -40,11 +42,11 @@ export function AppLaunchIntroScreen({ onDone }: { onDone: () => void }) {
           </View>
           <Text style={[typography.displayLgMobile, { color: c.onSurface }]}>TradeFair</Text>
           <Text style={[typography.bodyMd, s.copy, { color: c.onSurfaceVariant }]}>
-            Shop verified local sellers, negotiate wholesale, and run your business in one place.
+            {t('launchTagline')}
           </Text>
         </Animated.View>
         <TouchableOpacity accessibilityRole="button" onPress={onDone} style={[s.enter, { backgroundColor: c.primaryContainer }]}>
-          <Text style={[typography.labelLg, { color: c.onPrimaryContainer }]}>Enter Marketplace  →</Text>
+          <Text style={[typography.labelLg, { color: c.onPrimaryContainer }]}>{t('launchEnterMarketplace')}</Text>
         </TouchableOpacity>
       </View>
     </SafeAreaView>

@@ -1,11 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { BackHandler, Image, Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import {
+  BackHandler, Image, KeyboardAvoidingView, Modal, Platform, ScrollView, StyleSheet, Text as NativeText,
+  TextInput, type TextProps, TouchableOpacity, View, useWindowDimensions,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { User } from '../services/api';
+import { apiService } from '../services/api';
+import type { RecFeedItem, RecList, User } from '../services/api';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
+import { useAppLocale } from '../i18n';
 import { MarketNavigation, type MarketTab } from './MarketNavigation';
 import { MarketplaceProductPreview } from './MarketplaceProductPreview';
 
@@ -16,6 +21,8 @@ const examples = [
   { name: 'Extra Virgin Pantry Pack', seller: 'Eko Fresh Mart', price: '₦19,800', category: 'Food & Groceries', image: require('../assets/marketplace-preview/product_5.jpg') },
 ];
 const categories = ['All', 'Food & Groceries', 'Electronics', 'Home', 'Fashion'];
+const Text: React.FC<TextProps> = (props) => <NativeText maxFontSizeMultiplier={1.15} {...props} />;
+
 const hubs = [
   { name: 'Computer Village', icon: 'devices' as const, category: 'Electronics', location: 'Ikeja, Lagos' },
   { name: 'Balogun Market', icon: 'checkroom' as const, category: 'Fashion', location: 'Lagos Island' },
@@ -37,6 +44,7 @@ interface Props {
 
 export function MarketplaceScreen({ navigation, route, workspace = false, buyer = false, user, onBuyerSelected, onBusiness, onBuyerMode, onEditProfile, onLogout }: Props) {
   const c = useTradeFairColors();
+  const { t } = useAppLocale();
   const { width } = useWindowDimensions();
   const initial = route?.params?.tab as MarketTab | undefined;
   const [tab, setTab] = useState<MarketTab>(initial ?? 'Feed');
@@ -48,6 +56,9 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
   const [location, setLocation] = useState('Ikeja, Lagos');
   const [locationDraft, setLocationDraft] = useState(location);
   const [saved, setSaved] = useState<number[]>([]);
+  const [buyerFeed, setBuyerFeed] = useState<RecList<RecFeedItem> | null>(null);
+  const [buyerFeedLoading, setBuyerFeedLoading] = useState(false);
+  const [buyerFeedError, setBuyerFeedError] = useState<string | null>(null);
   const selected = detail === null ? null : examples[detail];
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -70,6 +81,30 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
         try { const ids = JSON.parse(value); if (Array.isArray(ids)) setSaved(ids.filter(i => Number.isInteger(i) && i >= 0 && i < examples.length)); } catch {}
       }
     }).catch(() => {});
+    return () => { active = false; };
+  }, [buyer, user?.id]);
+  useEffect(() => {
+    if (!buyer || !user?.id) {
+      setBuyerFeed(null);
+      setBuyerFeedError(null);
+      setBuyerFeedLoading(false);
+      return undefined;
+    }
+    let active = true;
+    setBuyerFeed(null);
+    setBuyerFeedError(null);
+    setBuyerFeedLoading(true);
+    apiService.buyerFeed().then((response) => {
+      if (!active) return;
+      setBuyerFeedLoading(false);
+      if (response.success && response.data) setBuyerFeed(response.data);
+      else setBuyerFeedError(response.error ?? 'Live Trending is unavailable right now.');
+    }).catch(() => {
+      if (active) {
+        setBuyerFeedLoading(false);
+        setBuyerFeedError('Live Trending is unavailable right now.');
+      }
+    });
     return () => { active = false; };
   }, [buyer, user?.id]);
   const saveLocation = async () => {
@@ -104,6 +139,7 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
   const filtered = examples.map((p, i) => ({ ...p, i })).filter(p =>
     (category === 'All' || p.category === category) &&
     (!query.trim() || (p.name + ' ' + p.seller + ' ' + p.category).toLowerCase().includes(query.trim().toLowerCase())));
+  const showLiveTrending = tab === 'Feed' && buyer && Boolean(user?.id);
   const text = (color = c.onSurface) => ({ color });
   const chip = (name: string) => <TouchableOpacity key={name} onPress={() => setCategory(name)}
     style={[s.chip, { backgroundColor: category === name ? c.primaryContainer : c.surface, borderColor: category === name ? c.primaryContainer : c.divider }]}>
@@ -133,7 +169,8 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
         {saved.length ? <View style={s.grid}>{saved.map(i => ({ ...examples[i], i })).map(card)}</View>
           : <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>Save a sample product from its details to see it here.</Text>}
       </ScrollView>
-      <MarketNavigation selected="Profile" onSelect={chooseTab} showBusiness={workspace} />
+      <MarketNavigation selected="Profile" onSelect={chooseTab} showBusiness={workspace}
+        onLanguagePress={() => navigation.navigate('LanguageSettings')} />
     </> : <>
       {tab === 'Profile' && buyer ? <View style={[s.header, { borderColor: c.divider, backgroundColor: c.surface }]}>
         <Text style={[typography.titleLg, s.flex, text()]}>Profile</Text>
@@ -161,14 +198,16 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
           <Text style={[typography.labelMd, text(c.primary)]}>Sign in</Text>
         </TouchableOpacity>}
       </View>}
-      {(tab === 'Feed' || tab === 'Discover') ? <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+      {(tab === 'Feed' || tab === 'Discover') ? <KeyboardAvoidingView
+        style={s.scrollFrame} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+        <ScrollView contentContainerStyle={s.feedContent} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         <View style={s.searchWrap}>
           <View style={[s.search, { backgroundColor: c.field, borderColor: c.divider }]}>
             <MaterialIcons name="search" size={21} color={c.onSurfaceVariant} />
             <TextInput value={query} onChangeText={setQuery} placeholder={tab === 'Feed' ? 'Search products or Lagos markets…' : 'Find markets or suppliers…'}
-              placeholderTextColor={c.onSurfaceVariant} style={[s.searchInput, text()]} />
-            {!!query && <TouchableOpacity onPress={() => setQuery('')} accessibilityLabel="Clear search"><MaterialIcons name="close" size={19} color={c.onSurfaceVariant} /></TouchableOpacity>}
-            <TouchableOpacity onPress={() => setSheet('filters')} accessibilityLabel="Filter categories"><MaterialIcons name="tune" size={20} color={c.onSurfaceVariant} /></TouchableOpacity>
+              placeholderTextColor={c.onSurfaceVariant} style={[s.searchInput, text()]} maxFontSizeMultiplier={1.2} />
+            {!!query && <TouchableOpacity onPress={() => setQuery('')} accessibilityLabel="Clear search" style={s.searchAction}><MaterialIcons name="close" size={19} color={c.onSurfaceVariant} /></TouchableOpacity>}
+            <TouchableOpacity onPress={() => setSheet('filters')} accessibilityLabel="Filter categories" style={s.searchAction}><MaterialIcons name="tune" size={20} color={c.onSurfaceVariant} /></TouchableOpacity>
           </View>
         </View>
         <View style={[s.hero, { backgroundColor: c.primaryContainer }]}>
@@ -194,12 +233,45 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
         </View>}
         <View style={s.section}>
           <View style={s.sectionTitle}><Text accessibilityRole="header" style={[typography.titleLg, text()]}>{tab === 'Feed' ? 'Trending near Ikeja' : 'Explore products'}</Text>
-            <Text style={[typography.labelSm, text(c.onSurfaceVariant)]}>Preview</Text></View>
-          <Text style={[typography.bodySm, text(c.onSurfaceVariant)]}>Sample listings from the design preview.</Text>
-          {filtered.length ? <View style={s.grid}>{filtered.map(card)}</View> :
-            <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>No matching listings in this preview.</Text>}
+            <Text style={[typography.labelSm, text(c.onSurfaceVariant)]}>
+              {showLiveTrending ? 'Live feed' : 'Preview'}
+            </Text></View>
+          {showLiveTrending ? <>
+            {buyerFeedLoading ? <Text style={[typography.bodySm, text(c.onSurfaceVariant)]}>Loading live recommendations…</Text> :
+              buyerFeed ? <>
+                {(() => {
+                  const isFallback = buyerFeed.source.toLowerCase().includes('fallback');
+                  const isThin = `${buyerFeed.source} ${buyerFeed.reason}`.toLowerCase().includes('thin');
+                  return <View style={[s.feedSource, { backgroundColor: c.subtle, borderColor: c.divider }]}>
+                    <Text style={[typography.labelMd, text(isFallback || isThin ? c.error : c.onSurfaceVariant)]}>
+                      Source: {buyerFeed.source}{isThin ? ' · Thin data' : isFallback ? ' · Fallback data' : ''}
+                    </Text>
+                    <Text style={[typography.bodySm, text(c.onSurfaceVariant)]}>{buyerFeed.reason}</Text>
+                  </View>;
+                })()}
+                {buyerFeed.items.length ? <View style={s.liveList}>{buyerFeed.items.map((item) => (
+                  <View key={item.product_id} style={[s.liveItem, { backgroundColor: c.surface, borderColor: c.divider }]}>
+                    <Text style={[typography.titleMd, s.liveName, text()]}>{item.name || 'Unnamed product'}</Text>
+                    {item.unit && <Text style={[typography.bodySm, text(c.onSurfaceVariant)]}>Unit: {item.unit}</Text>}
+                    <Text style={[typography.bodySm, text(c.onSurfaceVariant)]}>Why: {item.why}</Text>
+                  </View>
+                ))}</View> :
+                  <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>
+                    No live Trending items are available right now. Preview listings are separate and are not live Trending.
+                  </Text>}
+              </> : <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>
+                {buyerFeedError || 'Live Trending is unavailable right now.'} Preview listings are not live Trending.
+              </Text>}
+          </> : <>
+            <Text style={[typography.bodySm, text(c.onSurfaceVariant)]}>
+              Design preview · sample listings, not live Trending.
+            </Text>
+            {filtered.length ? <View style={s.grid}>{filtered.map(card)}</View> :
+              <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>No matching listings in this preview.</Text>}
+          </>}
         </View>
-      </ScrollView> : <View style={s.section}>
+        </ScrollView>
+      </KeyboardAvoidingView> : <View style={s.section}>
         {tab === 'Chat' ? <>
           <MaterialIcons name="chat-bubble-outline" size={34} color={c.primary} />
           <Text style={[typography.headlineMd, text()]}>TradeFair Chat</Text>
@@ -211,6 +283,10 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
           {['Storefront', 'TeamInvite'].map((name) => <TouchableOpacity key={name} style={[s.outline, { borderColor: c.divider }]} onPress={() => openWorkspace(name)}>
             <Text style={[typography.labelLg, text()]}>{name === 'TeamInvite' ? 'Team access' : name}</Text>
           </TouchableOpacity>)}
+          <TouchableOpacity style={[s.outline, { borderColor: c.divider }]} onPress={() => navigation.navigate('AISettings')}>
+            <MaterialIcons name="support-agent" size={22} color={c.primary} />
+            <Text style={[typography.labelLg, s.flex, text()]}>{t('aiSettingsTitle')}</Text>
+          </TouchableOpacity>
           <TouchableOpacity style={[s.cta, { backgroundColor: c.primaryContainer }]} onPress={onBuyerMode}><Text style={[typography.labelLg, text(c.onPrimaryContainer)]}>Switch to Buyer Mode</Text></TouchableOpacity>
           <TouchableOpacity onPress={onLogout}><Text style={[typography.labelLg, text(c.primary)]}>Sign out</Text></TouchableOpacity>
         </> : buyer ? <>
@@ -232,6 +308,10 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
           </View>
           <TouchableOpacity style={[s.outline, { borderColor: c.divider }]} onPress={onEditProfile}>
             <MaterialIcons name="settings" size={22} color={c.primary} /><Text style={[typography.labelLg, text()]}>Account & Settings</Text></TouchableOpacity>
+          <TouchableOpacity style={[s.outline, { borderColor: c.divider }]} onPress={() => navigation.navigate('AISettings')}>
+            <MaterialIcons name="support-agent" size={22} color={c.primary} />
+            <Text style={[typography.labelLg, s.flex, text()]}>{t('aiSettingsTitle')}</Text>
+          </TouchableOpacity>
           <TouchableOpacity style={[s.cta, { backgroundColor: c.primaryContainer }]} onPress={onBusiness}>
             <Text style={[typography.labelLg, text(c.onPrimaryContainer)]}>Become a merchant</Text></TouchableOpacity>
           <TouchableOpacity onPress={onLogout}><Text style={[typography.labelLg, text(c.primary)]}>Sign out</Text></TouchableOpacity>
@@ -243,7 +323,8 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
           <TouchableOpacity onPress={() => navigation.navigate('RoleSelection')}><Text style={[typography.labelLg, text(c.primary)]}>Create account</Text></TouchableOpacity>
         </>}
       </View>}
-      <MarketNavigation selected={tab} onSelect={chooseTab} showBusiness={workspace} />
+      <MarketNavigation selected={tab} onSelect={chooseTab} showBusiness={workspace}
+        onLanguagePress={() => navigation.navigate('LanguageSettings')} />
       <Modal transparent visible={sheet !== null} animationType="fade" onRequestClose={() => setSheet(null)}>
         <View style={s.modalBackdrop}>
           <View style={[s.sheet, { backgroundColor: c.surface }]}>
@@ -272,9 +353,10 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
 }
 
 const s = StyleSheet.create({
-  safe: { flex: 1 }, flex: { flex: 1, minWidth: 0 },
-  brandCopy: { flex: 1, minWidth: 0 }, locationRow: { flexDirection: 'row', alignItems: 'center', gap: 2 },
-  headerIcon: { width: 34, height: 38, alignItems: 'center', justifyContent: 'center' },
+  safe: { flex: 1 }, flex: { flex: 1, flexShrink: 1, minWidth: 0 }, scrollFrame: { flex: 1, minWidth: 0 },
+  feedContent: { flexGrow: 1, minWidth: 0 },
+  brandCopy: { flex: 1, minWidth: 0 }, locationRow: { flexDirection: 'row', alignItems: 'center', gap: 2, minHeight: 44 },
+  headerIcon: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)', justifyContent: 'center', padding: 24 },
   sheet: { padding: 18, gap: 14, borderRadius: 14 }, sheetInput: { minHeight: 46, borderWidth: 1, borderRadius: 10, paddingHorizontal: 12 },
   profileCard: { padding: 16, borderWidth: 1, borderRadius: 12, gap: 10 },
@@ -283,16 +365,20 @@ const s = StyleSheet.create({
   profileTile: { flex: 1, minHeight: 68, borderWidth: 1, borderRadius: 10, alignItems: 'center', justifyContent: 'center', gap: 4 },
   badge: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 16 }, header: { paddingHorizontal: 16, paddingVertical: 10, minHeight: 58, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 5 },
   brand: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 9 }, mark: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
-  signIn: { borderWidth: 1, borderRadius: 18, paddingHorizontal: 13, paddingVertical: 8 },
-  searchWrap: { paddingHorizontal: 16, paddingVertical: 10 }, search: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 24, paddingHorizontal: 14, minHeight: 43 },
-  searchInput: { flex: 1, fontSize: 14, paddingVertical: 8 }, hero: { padding: 18, flexDirection: 'row', alignItems: 'center', gap: 12 },
-  heroCopy: { flex: 1, gap: 4 }, heroButton: { paddingHorizontal: 13, paddingVertical: 9, borderRadius: 8 },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, padding: 16, borderBottomWidth: StyleSheet.hairlineWidth }, chip: { paddingHorizontal: 12, paddingVertical: 6, borderRadius: 22, borderWidth: 1 },
+  signIn: { borderWidth: 1, borderRadius: 18, paddingHorizontal: 13, paddingVertical: 8, minHeight: 44, justifyContent: 'center' },
+  searchWrap: { paddingHorizontal: 16, paddingVertical: 10 }, search: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 24, paddingHorizontal: 10, minHeight: 44 },
+  searchInput: { flex: 1, minWidth: 0, fontSize: 14, paddingVertical: 8 }, searchAction: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  hero: { padding: 18, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  heroCopy: { flex: 1, minWidth: 0, gap: 4 }, heroButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 13, paddingVertical: 9, borderRadius: 8 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, padding: 16, borderBottomWidth: StyleSheet.hairlineWidth }, chip: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 22, borderWidth: 1 },
   section: { padding: 16, gap: 12 }, sectionTitle: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  feedSource: { padding: 12, borderWidth: 1, borderRadius: 10, gap: 4, minWidth: 0 },
+  liveList: { gap: 8 }, liveItem: { padding: 12, borderWidth: 1, borderRadius: 12, gap: 5, minWidth: 0 },
+  liveName: { flexShrink: 1, minWidth: 0 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8 },
   product: { borderWidth: 1, borderRadius: 12, overflow: 'hidden' }, photo: { width: '100%', aspectRatio: 1.35 }, cardBody: { padding: 10, gap: 3 },
   hub: { width: '48%', borderWidth: 1, borderRadius: 12, padding: 12, gap: 5 },
   detailBody: { padding: 16, gap: 14 }, detailPhoto: { width: '100%', aspectRatio: 1.4, borderRadius: 12 },
-  outline: { borderWidth: 1, borderRadius: 10, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  outline: { minHeight: 48, borderWidth: 1, borderRadius: 10, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
   cta: { minHeight: 48, borderRadius: 10, alignItems: 'center', justifyContent: 'center', padding: 12 },
 });

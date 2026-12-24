@@ -10,7 +10,7 @@ is given.
 
 from collections import defaultdict
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from sqlalchemy import select
@@ -114,7 +114,11 @@ async def profit_insights(db: AsyncSession, business_id: str, *, days: int,
     per: dict[str, dict[str, Any]] = {}
     revenue = cogs = 0
     async for _, item in _lines(db, business_id, start, branch_id):
-        cost = int(Decimal(str(item.quantity)) * (item.unit_cost_minor or 0))
+        cost = int(
+            (Decimal(str(item.quantity)) * Decimal(item.unit_cost_minor or 0)).quantize(
+                Decimal("1"), rounding=ROUND_HALF_UP
+            )
+        )
         r = per.setdefault(item.product_id, {"name": item.description, "units": 0.0, "revenue_minor": 0, "cogs_minor": 0})
         r["units"] += float(item.quantity)
         r["revenue_minor"] += item.line_total_minor
@@ -165,7 +169,11 @@ async def purchase_recommendations(db: AsyncSession, business_id: str, *, days: 
         if need <= 0:
             continue
         qty = need.quantize(Decimal("1"), rounding="ROUND_CEILING")
-        est = int(qty * costs[f["product_id"]])
+        est = int(
+            (qty * Decimal(costs[f["product_id"]])).quantize(
+                Decimal("1"), rounding=ROUND_HALF_UP
+            )
+        )
         total += est
         items.append({
             "product_id": f["product_id"], "name": f["name"], "unit": f["unit"],

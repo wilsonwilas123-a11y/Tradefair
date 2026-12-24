@@ -14,7 +14,7 @@ nearby" until it is not. A recommendation invented from data that was never capt
 trader's shop.
 
 Revision ID: 20261224_15
-Revises: 20261223_14
+Revises: 20261223_15
 Create Date: 2026-12-24
 """
 from typing import Sequence, Union
@@ -24,7 +24,7 @@ import sqlalchemy as sa
 
 
 revision: str = '20261224_15'
-down_revision: Union[str, None] = '20261223_14'
+down_revision: Union[str, None] = '20261223_15'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

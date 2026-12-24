@@ -19,6 +19,7 @@ import app.modules.partners.models  # noqa: F401
 import app.modules.payments.models  # noqa: F401
 import app.modules.perks.models  # noqa: F401
 import app.modules.auth.models  # noqa: F401
+import app.modules.admin.models  # noqa: F401
 import app.modules.billing.models  # noqa: F401
 import app.modules.businesses.models  # noqa: F401
 import app.modules.trade.models  # noqa: F401

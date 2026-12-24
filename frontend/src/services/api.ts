@@ -7,6 +7,8 @@
 import axios, { AxiosInstance, AxiosError } from 'axios';
 import * as SecureStore from 'expo-secure-store';
 import type { BusinessSetupFormData } from '../types/design-system.types';
+import type { AIAskRequest, AIAskResponse, AISettings, AISettingsUpdate } from '../types/ai';
+import type { AppLocale } from '../i18n/types';
 import {
   enqueue,
   isLikelyOffline,
@@ -66,17 +68,18 @@ export interface PhoneOtpRequestResponse {
 export interface User {
   id: string;
   full_name: string;
-  email: string;
+  email: string | null;
   phone: string | null;
   access_tier: 'full' | 'limited';
   // Informational only: the backend re-checks entitlements on every request, so
   // hiding a button here is not what protects a feature.
   access_features?: string[];
   entitlement_source?: string | null;
-  is_admin?: boolean;
   is_active: boolean;
   is_phone_verified: boolean;
   is_email_verified: boolean;
+  /** Derived by the server; clients must not use a self-reported value for ad policy. */
+  is_under_18?: boolean;
   has_pin: boolean;
   avatar_url: string | null;
   google_id: string | null;
@@ -110,6 +113,9 @@ export interface SignupData {
   phone: string;
   password: string;
   countryCode?: string;
+  date_of_birth: string;
+  terms_accepted: true;
+  privacy_accepted: true;
 }
 
 export interface EntitlementView {
@@ -130,14 +136,6 @@ export interface PlanView {
   currency: string | null;
   is_default: boolean;
   features: string[];
-}
-
-export interface SignupData {
-  fullName: string;
-  email: string;
-  phone: string;
-  password: string;
-  countryCode?: string;
 }
 
 // ---- Team invitations and the storefront -------------------------------------
@@ -308,6 +306,28 @@ export interface OAuthLoginData {
   fullName?: string;
   email?: string;
   avatarUrl?: string;
+  /** Optional for existing-account login; required by the server for new OAuth accounts. */
+  date_of_birth?: string;
+  terms_accepted?: true;
+  privacy_accepted?: true;
+}
+
+export interface AgePolicyFields {
+  date_of_birth: string;
+  terms_accepted: true;
+  privacy_accepted: true;
+}
+
+export interface AgePolicyStatus {
+  complete: boolean;
+  is_under_18: boolean;
+}
+
+export interface AgeAssuranceStatus {
+  required: boolean;
+  provider: 'Yoti' | null;
+  mode: 'provider_ready' | 'not_required';
+  description: string;
 }
 
 export interface OnlinePayment {
@@ -366,6 +386,29 @@ export interface MarketPriceRow {
   unit: string;
   price_minor: number;
   observed_at: string;
+}
+
+export interface MarketPriceHistoryPoint {
+  observed_at: string;
+  price_minor: number;
+  market_id: string | null;
+  market: string | null;
+  report_count: number;
+}
+
+export interface MarketPriceHistory {
+  product: string;
+  unit: string | null;
+  days: 7 | 30 | 90;
+  source_date: string | null;
+  report_count: number;
+  confidence: 'high' | 'medium' | 'low' | null;
+  median_price_minor: number | null;
+  lowest_price_minor: number | null;
+  highest_price_minor: number | null;
+  thin_data: boolean;
+  reason: string;
+  points: MarketPriceHistoryPoint[];
 }
 
 export interface MarketIntelRow {
@@ -448,6 +491,7 @@ export interface ConsentRecord {
 export interface Consents {
   bandwidth_sharing: ConsentRecord | null;
   marketing: ConsentRecord | null;
+  ai_assistant: ConsentRecord | null;
 }
 
 export interface DemandTrendRow {
@@ -848,6 +892,9 @@ class APIService {
         password: data.password,
         phone: data.phone,
         email: data.email,
+        date_of_birth: data.date_of_birth,
+        terms_accepted: data.terms_accepted,
+        privacy_accepted: data.privacy_accepted,
         ...(data.countryCode ? { country_code: data.countryCode } : {}),
       });
 
@@ -870,6 +917,13 @@ class APIService {
         full_name: data.fullName,
         email: data.email,
         avatar_url: data.avatarUrl,
+        ...(data.date_of_birth
+          ? {
+              date_of_birth: data.date_of_birth,
+              terms_accepted: data.terms_accepted,
+              privacy_accepted: data.privacy_accepted,
+            }
+          : {}),
       });
 
       await this.saveAuth(response.data);
@@ -881,6 +935,24 @@ class APIService {
     } catch (error) {
       return this.handleError(error);
     }
+  }
+
+  getAgePolicyStatus(): Promise<APIResponse<AgePolicyStatus>> {
+    return this.call<AgePolicyStatus>(() =>
+      this.client.get('/auth/me/age-policy/status'),
+    );
+  }
+
+  setAgePolicy(fields: AgePolicyFields): Promise<APIResponse<User>> {
+    return this.call<User>(() => this.client.post('/auth/me/age-policy', fields));
+  }
+
+  getAgeAssuranceStatus(countryCode: string): Promise<APIResponse<AgeAssuranceStatus>> {
+    return this.call<AgeAssuranceStatus>(() =>
+      this.client.get('/auth/age-assurance/status', {
+        params: { country_code: countryCode },
+      }),
+    );
   }
 
   async logout(): Promise<void> {
@@ -1351,6 +1423,28 @@ class APIService {
     }
   }
 
+  /** Ask the authenticated backend assistant; the app never calls the AI service directly. */
+  askAI(request: AIAskRequest): Promise<APIResponse<AIAskResponse>> {
+    return this.call<AIAskResponse>(() => this.client.post('/ai/ask', request));
+  }
+
+  translateUICatalog(
+    targetLocale: Exclude<AppLocale, 'en'>,
+    texts: Record<string, string>,
+  ): Promise<APIResponse<{ translations: Record<string, string> }>> {
+    return this.call<{ translations: Record<string, string> }>(() =>
+      this.client.post('/ai/ui-translations', { target_locale: targetLocale, texts }),
+    );
+  }
+
+  getAISettings(): Promise<APIResponse<AISettings>> {
+    return this.call<AISettings>(() => this.client.get('/ai/settings'));
+  }
+
+  updateAISettings(settings: AISettingsUpdate): Promise<APIResponse<AISettings>> {
+    return this.call<AISettings>(() => this.client.put('/ai/settings', settings));
+  }
+
   searchListings(params: Record<string, string | number | boolean | undefined>) {
     return this.call<Page<MarketListing>>(() => this.client.get('/marketplace/listings', { params }));
   }
@@ -1464,6 +1558,16 @@ class APIService {
     return this.call<MarketPriceRow[]>(() =>
       this.client.get(`/markets/${marketId}/prices`, { params: product ? { product } : undefined }));
   }
+  marketPriceHistory(product: string, unit?: string, days: 7 | 30 | 90 = 30, marketId?: string) {
+    return this.call<MarketPriceHistory>(() => this.client.get('/markets/price-history', {
+      params: {
+        product,
+        ...(unit ? { unit } : {}),
+        days,
+        ...(marketId ? { market_id: marketId } : {}),
+      },
+    }));
+  }
   /**
    * A trader's own price report. Live-only: `utils/outbox.ts` queues the four money-bearing kinds
    * (sale, expense, bill, order) and a price report is not one of them, so the screen says plainly
@@ -1518,7 +1622,7 @@ class APIService {
   getConsents() {
     return this.call<Consents>(() => this.client.get('/me/consents'));
   }
-  setConsent(kind: 'bandwidth_sharing' | 'marketing', granted: boolean, version: string) {
+  setConsent(kind: 'bandwidth_sharing' | 'marketing' | 'ai_assistant', granted: boolean, version: string) {
     return this.call<ConsentRecord>(() => this.client.put(`/me/consents/${kind}`, { granted, version }));
   }
 

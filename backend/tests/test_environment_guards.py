@@ -39,7 +39,14 @@ async def test_unconfigured_oauth_is_unavailable_not_an_error(
     get_settings.cache_clear()
 
     res = await client.post(
-        "/api/v1/auth/oauth/login", json={"provider": provider, "id_token": "x" * 400}
+        "/api/v1/auth/oauth/login",
+        json={
+            "provider": provider,
+            "id_token": "x" * 400,
+            "date_of_birth": "1990-01-01",
+            "terms_accepted": True,
+            "privacy_accepted": True,
+        },
     )
     assert res.status_code != 500, "a configuration gap must not surface as an internal error"
     assert res.status_code == 503, f"{provider}: {res.status_code} {res.text[:120]}"
@@ -67,6 +74,9 @@ async def test_reset_token_is_not_echoed_outside_local_environments(
             "email": "echo-guard@e.ng",
             "full_name": "Echo Guard",
             "password": "Str0ngPassw0rd!23",
+            "date_of_birth": "1990-01-01",
+            "terms_accepted": True,
+            "privacy_accepted": True,
         },
     )
 

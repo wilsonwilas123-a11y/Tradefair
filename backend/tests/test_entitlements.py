@@ -63,6 +63,9 @@ async def _register(
             "full_name": full_name,
             "password": PASSWORD,
             "country_code": country_code,
+            "date_of_birth": "1990-01-01",
+            "terms_accepted": True,
+            "privacy_accepted": True,
         },
     )
     assert resp.status_code == 201, resp.text
@@ -366,10 +369,10 @@ async def test_admin_endpoints_reject_ordinary_users_and_self_granting(
     sneaky = await client.post(
         "/api/v1/auth/register",
         json={"phone": "08033330004", "email": "sneaky@example.com",
-              "full_name": "Sneaky", "password": PASSWORD, "is_admin": True},
+              "full_name": "Sneaky", "password": PASSWORD, "is_admin": True,
+              "date_of_birth": "1990-01-01", "terms_accepted": True, "privacy_accepted": True},
     )
-    assert sneaky.status_code == 201, sneaky.text
-    assert sneaky.json()["user"]["is_admin"] is False
+    assert sneaky.status_code == 422, sneaky.text
 
 
 # ------------------------------------------------------ subscriptions ------

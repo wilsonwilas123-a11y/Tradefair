@@ -240,13 +240,34 @@ async def summarize(
             gross_by_sale[str(sale_id)] = gross_by_sale.get(str(sale_id), 0) + int(line_total)
 
         by_product: dict[str, dict[str, Any]] = {}
+        sale_line_count: dict[str, int] = {}
+        for sale_id, _pid, _desc, _qty, _cost, _line_total in rows:
+            sid = str(sale_id)
+            sale_line_count[sid] = sale_line_count.get(sid, 0) + 1
+        sale_allocated_discount: dict[str, int] = {}
+        sale_gross_remaining: dict[str, int] = dict(gross_by_sale)
         for sale_id, product_id, description, quantity, _unit_cost, line_total in rows:
             gross = int(line_total)
+            sid = str(sale_id)
             sale_gross = gross_by_sale[str(sale_id)] or 1
             share = discount_by_sale.get(str(sale_id), 0)
-            net = gross - int((Decimal(share) * Decimal(gross) / Decimal(sale_gross)).quantize(
-                MONEY_QUANT, rounding=ROUND_HALF_UP
-            ))
+            allocated = sale_allocated_discount.get(sid, 0)
+            gross_remaining = sale_gross_remaining[sid]
+            remaining_lines = sale_line_count[sid]
+            if remaining_lines <= 1:
+                line_share = share - allocated
+            elif gross_remaining <= 0:
+                line_share = 0
+            else:
+                line_share = int(
+                    (Decimal(share - allocated) * Decimal(gross) / Decimal(gross_remaining)).quantize(
+                        MONEY_QUANT, rounding=ROUND_HALF_UP
+                    )
+                )
+                sale_line_count[sid] = remaining_lines - 1
+            sale_allocated_discount[sid] = allocated + line_share
+            sale_gross_remaining[sid] = gross_remaining - gross
+            net = gross - line_share
             bucket = by_product.setdefault(
                 str(product_id),
                 {"product_id": str(product_id), "name": description,

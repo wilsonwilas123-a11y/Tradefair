@@ -20,16 +20,19 @@ keys are ids the backend already issued, and `logs.py` keeps free text out of th
 from __future__ import annotations
 
 import hashlib
+import hmac
 import os
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
+import httpx
 from fastapi import FastAPI, Form, Request, UploadFile
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, Field, model_validator
 
 from . import language_processor as lp
 from . import logs
@@ -44,6 +47,7 @@ from .tools import (
     ToolError,
     Tools,
 )
+from .ui_translation import UITranslationError, translate_ui_strings
 from .voice import (
     AudioTooLarge,
     AudioTooLong,
@@ -71,7 +75,6 @@ ERROR_STATUS: dict[str, tuple[int, dict]] = {
     PermissionDenied.code: (200, {"code": "permission_denied"}),
 }
 
-
 # ------------------------------------------------------------------ request shapes
 
 
@@ -80,8 +83,28 @@ class AskIn(BaseModel):
 
     question: str = Field(min_length=1, max_length=4000)
     business_id: Optional[str] = Field(default=None, max_length=64)
+    language: Optional[Literal[
+        "en", "pcm", "ha", "yo", "ig", "fr", "zh-Hans", "zh-Hant", "ar", "sw", "es", "pt", "hi"
+    ]] = None
     # The app's own id for the bubble, so a retry can be matched up. Unused here, and never logged.
     client_reference: Optional[str] = Field(default=None, max_length=64)
+
+
+class UITranslationIn(BaseModel):
+    """A bounded batch of trusted interface strings; never use for customer content."""
+
+    target_locale: Literal[
+        "pcm", "ha", "yo", "ig", "fr", "zh-Hans", "zh-Hant", "ar", "sw", "es", "pt", "hi"
+    ]
+    texts: dict[str, str] = Field(min_length=1, max_length=80)
+
+    @model_validator(mode="after")
+    def validate_batch_size(self) -> "UITranslationIn":
+        if any(not key or len(key) > 100 or len(value) > 800 for key, value in self.texts.items()):
+            raise ValueError("Translation keys or values exceed their allowed length.")
+        if sum(len(value) for value in self.texts.values()) > 8000:
+            raise ValueError("Translation batch exceeds the allowed total length.")
+        return self
 
 
 class HealthOut(BaseModel):
@@ -147,8 +170,24 @@ class TTLCache:
         self.misses = 0
 
     @staticmethod
-    def key(user_id: str, business_id: str, role: str, branch: Optional[str], question: str) -> tuple:
-        return (user_id, business_id, role, branch or "", lp.normalize(question)[:400])
+    def key(
+        user_id: str,
+        business_id: str,
+        role: str,
+        branch: Optional[str],
+        question: str,
+        language: str = "en",
+        requested_language: Optional[str] = None,
+    ) -> tuple:
+        return (
+            user_id,
+            business_id,
+            role,
+            branch or "",
+            lp.normalize(question)[:400],
+            language,
+            requested_language or "auto",
+        )
 
     def get(self, key: tuple) -> Optional[dict]:
         found = self._items.get(key)
@@ -247,6 +286,7 @@ def create_app(
         started_at=time.time(),
     )
     app.state.services = services
+    localized_static_cache: OrderedDict[tuple[str, str], str] = OrderedDict()
     logs.log_startup(settings)
 
     # -------------------------------------------------------------- helpers
@@ -258,7 +298,21 @@ def create_app(
             raise AuthError(AuthError.trader_message)
         return token.strip()
 
-    def payload_for(reply, access, timing: logs.Timer, *, cached: bool, language: str) -> dict:
+    def require_service_key(request: Request) -> None:
+        supplied = request.headers.get("x-tradefair-service-key", "")
+        if not hmac.compare_digest(supplied, settings.shared_secret):
+            raise AuthError("This service accepts requests from TradeFair's backend only.")
+
+    def payload_for(
+        reply,
+        access,
+        timing: logs.Timer,
+        *,
+        cached: bool,
+        language: str,
+        requested_language: Optional[str],
+        detected_language: Optional[str],
+    ) -> dict:
         return {
             "answer": reply.text,
             "tool": reply.tool,
@@ -268,6 +322,9 @@ def create_app(
             "unmatched": reply.unmatched,
             "cached": cached,
             "language": language,
+            "requested_language": requested_language,
+            "detected_language": detected_language,
+            "language_fallback": False,
             "business": {
                 "id": access.business_id,
                 "name": access.business_name,
@@ -277,14 +334,107 @@ def create_app(
             "trace": reply.trace,
         }
 
+    def localize_body(
+        body: dict[str, Any],
+        language: str,
+        state: Services,
+        preserve_terms: Optional[list[str]] = None,
+        cache_static: bool = False,
+        requested_language: Optional[str] = None,
+        detected_language: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Translate user-facing response text and report the language actually returned."""
+        body["requested_language"] = requested_language
+        body["detected_language"] = detected_language
+        if language in ("en", "pcm"):
+            body["language"] = language
+            body["language_fallback"] = False
+            return body
+        answer = body.get("answer")
+        cache_key = (language, answer) if cache_static and isinstance(answer, str) else None
+        if cache_key is not None and cache_key in localized_static_cache:
+            body["answer"] = localized_static_cache[cache_key]
+            body["language"] = language
+            body["language_fallback"] = False
+            localized_static_cache.move_to_end(cache_key)
+            return body
+        translated = (
+            state.brain.translate_text(
+                answer, language, preserve_terms=preserve_terms, field_name="answer"
+            )
+            if isinstance(answer, str)
+            else None
+        )
+        if translated is None:
+            body["language"] = "en"
+            body["language_fallback"] = True
+            return body
+        body["answer"] = translated
+        if cache_key is not None:
+            localized_static_cache[cache_key] = translated
+            localized_static_cache.move_to_end(cache_key)
+            while len(localized_static_cache) > 64:
+                localized_static_cache.popitem(last=False)
+        # Clarification choices are catalog/customer names, not translatable prose. They are
+        # returned byte-for-byte; the translated clarification sentence explains what to do.
+        body["language"] = language
+        body["language_fallback"] = False
+        return body
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_failure(request: Request, _exc: RequestValidationError) -> JSONResponse:
+        # FastAPI rejects malformed payloads before route code runs. Apply the same user-facing
+        # language contract, but only after verifying the server-to-server credential.
+        supplied = request.headers.get("x-tradefair-service-key", "")
+        if not hmac.compare_digest(supplied, settings.shared_secret):
+            return JSONResponse(status_code=403, content={"code": "service_auth_required"})
+        requested_language = request.headers.get("accept-language") or None
+        body: dict[str, Any] = {}
+        try:
+            parsed_body = await request.json()
+            body = parsed_body if isinstance(parsed_body, dict) else {}
+        except (ValueError, AttributeError):
+            body = {}
+        if requested_language is None:
+            requested_language = body.get("language")
+        raw_question = body.get("question")
+        detected_language = (
+            lp.detect_language(raw_question, request.app.state.services.brain.phrases)
+            if isinstance(raw_question, str)
+            else None
+        )
+        language = requested_language or detected_language or "en"
+        message = "I could not understand that request. Check the question and language, then try again."
+        content = localize_body(
+            {"answer": message, "code": "invalid_request"},
+            language,
+            request.app.state.services,
+            cache_static=True,
+            requested_language=requested_language,
+            detected_language=detected_language,
+        )
+        return JSONResponse(status_code=422, content=content)
+
     def run_question(
-        question: str, token: str, business_id: Optional[str], state: Services, timing: logs.Timer
+        question: str,
+        token: str,
+        business_id: Optional[str],
+        requested_language: Optional[str],
+        state: Services,
+        timing: logs.Timer,
     ) -> tuple[dict, int]:
-        language = lp.detect_language(question, state.brain.phrases)
+        detected_language = lp.detect_language(question, state.brain.phrases)
+        language = requested_language or detected_language
         access = state.brain.tools.resolve_access(token, business_id)
         timing.mark("access")
         cache_key = TTLCache.key(
-            access.user_id, access.business_id, access.role_name, access.branch_pin, question
+            access.user_id,
+            access.business_id,
+            access.role_name,
+            access.branch_pin,
+            question,
+            language,
+            requested_language,
         )
         cached = state.cache.get(cache_key)
         if cached is not None:
@@ -295,17 +445,52 @@ def create_app(
                 source=cached.get("source", "ai_service"), cached=True,
             )
             cached["cached"] = True
-            cached["language"] = language
+            cached["requested_language"] = requested_language
+            cached["detected_language"] = detected_language
             cached["timing"] = timing.marks
             return cached, 200
 
         memory = state.memories.get(access.user_id, access.business_id)
-        reply = state.brain.turn(question, access, token, memory)
+        translated_question = (
+            state.brain.translate_input(question, language)
+            if language not in ("en", "pcm")
+            else None
+        )
+        reply = state.brain.turn(
+            question,
+            access,
+            token,
+            memory,
+            translated_question=translated_question,
+        )
         timing.mark("answer")
         status, extra, kind = status_for_error(reply)
-        body = payload_for(reply, access, timing, cached=False, language=language)
+        body = payload_for(
+            reply,
+            access,
+            timing,
+            cached=False,
+            language=language,
+            requested_language=requested_language,
+            detected_language=detected_language,
+        )
         if extra:
             body.update(extra)
+        body["input_language_fallback"] = (
+            language not in ("en", "pcm") and translated_question is None
+        )
+        body = localize_body(
+            body,
+            language,
+            state,
+            preserve_terms=[
+                *reply.preserve_terms,
+                *reply.ask_options,
+                access.business_name,
+            ],
+            requested_language=requested_language,
+            detected_language=detected_language,
+        )
 
         # Only a real backend answer is cached. Caching a refusal is how a permission change stops being
         # visible; caching an outage is how five seconds of downtime lasts a minute.
@@ -363,28 +548,82 @@ def create_app(
             return 503, {"code": exc.code}, exc.code
         return 500, {"code": "internal_error"}, "internal_error"
 
-    def failure(exc: BaseException, timing: logs.Timer, context: str) -> JSONResponse:
+    def failure(
+        exc: BaseException,
+        timing: logs.Timer,
+        context: str,
+        state: Services,
+        language: str,
+        requested_language: Optional[str] = None,
+        detected_language: Optional[str] = None,
+    ) -> JSONResponse:
         status, extra, kind = error_payload(exc)
         logs.log_error(context, exc)
         message = getattr(exc, "trader_message", "Something went wrong on my side. Try again in a moment.")
         timing.mark("total")
+        preserve_terms = getattr(exc, "names", [])
+        body = localize_body(
+            {"answer": message, **extra, "timing": timing.marks, "trace": {"error": kind}},
+            language,
+            state,
+            preserve_terms=preserve_terms,
+            requested_language=requested_language,
+            detected_language=detected_language,
+        )
         return JSONResponse(
             status_code=status,
-            content={"answer": message, **extra, "timing": timing.marks, "trace": {"error": kind}},
+            content=body,
         )
 
-    def rate_limit_response(state: Services, retry_after: int) -> JSONResponse:
-        return JSONResponse(
-            status_code=429,
-            headers={"Retry-After": str(retry_after or state.settings.rate_limit_window_seconds)},
-            content={
+    def rate_limit_response(
+        state: Services,
+        retry_after: int,
+        language: str,
+        requested_language: Optional[str] = None,
+        detected_language: Optional[str] = None,
+    ) -> JSONResponse:
+        body = localize_body(
+            {
                 "answer": "You are asking me faster than I can check. Give me a minute, then ask again.",
                 "code": "rate_limited",
                 "retry_after_seconds": retry_after,
             },
+            language,
+            state,
+            cache_static=True,
+            requested_language=requested_language,
+            detected_language=detected_language,
+        )
+        return JSONResponse(
+            status_code=429,
+            headers={"Retry-After": str(retry_after or state.settings.rate_limit_window_seconds)},
+            content=body,
         )
 
     # -------------------------------------------------------------- routes
+    @app.post("/translate-ui")
+    async def translate_ui(payload: UITranslationIn, request: Request) -> JSONResponse:
+        """Translate app-owned catalog strings; only the backend may call this route."""
+        try:
+            require_service_key(request)
+        except AuthError:
+            return JSONResponse(status_code=403, content={"code": "service_auth_required"})
+        try:
+            translations = await translate_ui_strings(
+                base_url=settings.lm_studio_base_url,
+                model=settings.lm_studio_model,
+                target_locale=payload.target_locale,
+                texts=payload.texts,
+            )
+        except httpx.TimeoutException:
+            return JSONResponse(status_code=503, content={"code": "translation_model_timeout"})
+        except httpx.HTTPError as exc:
+            logs.log_error("ui_translation_upstream", exc)
+            return JSONResponse(status_code=503, content={"code": "translation_model_unavailable"})
+        except UITranslationError as exc:
+            logs.log_error("ui_translation_response", exc)
+            return JSONResponse(status_code=502, content={"code": "translation_model_invalid_response"})
+        return JSONResponse(content={"translations": translations})
 
     @app.get("/health", response_model=HealthOut)
     def health() -> HealthOut:
@@ -408,18 +647,36 @@ def create_app(
     async def ask(payload: AskIn, request: Request) -> JSONResponse:
         state: Services = request.app.state.services
         timing = logs.Timer()
+        detected_language = lp.detect_language(payload.question, state.brain.phrases)
+        language = payload.language or detected_language
+        try:
+            require_service_key(request)
+        except AuthError:
+            return JSONResponse(status_code=403, content={"code": "service_auth_required"})
         try:
             token = bearer(request)
         except AuthError as exc:
-            return failure(exc, timing, "ask")
+            return failure(
+                exc, timing, "ask", state, language,
+                requested_language=payload.language, detected_language=detected_language,
+            )
         allowed, retry_after = state.limiter.check(token)
         if not allowed:
-            return rate_limit_response(state, retry_after)
+            return rate_limit_response(
+                state,
+                retry_after,
+                language,
+                requested_language=payload.language,
+                detected_language=detected_language,
+            )
         question = payload.question.strip()[: state.settings.max_question_chars]
         try:
-            body, status = run_question(question, token, payload.business_id, state, timing)
+            body, status = run_question(question, token, payload.business_id, payload.language, state, timing)
         except Exception as exc:  # noqa: BLE001 - every failure needs a trader sentence, not a stack trace
-            return failure(exc, timing, "ask")
+            return failure(
+                exc, timing, "ask", state, language,
+                requested_language=payload.language, detected_language=detected_language,
+            )
         timing.mark("total")
         return JSONResponse(status_code=status, content=body)
 
@@ -428,6 +685,7 @@ def create_app(
         request: Request,
         audio: UploadFile,
         business_id: Optional[str] = Form(default=None, max_length=64),
+        language: Optional[str] = Form(default=None, pattern=r"^(en|pcm|ha|yo|ig|fr|zh-Hans|zh-Hant|ar|sw|es|pt|hi)$"),
     ) -> JSONResponse:
         """Recording → text → the same pipeline as /ask. The audio exists only inside this call.
 
@@ -437,12 +695,21 @@ def create_app(
         state: Services = request.app.state.services
         timing = logs.Timer()
         try:
+            require_service_key(request)
+        except AuthError:
+            return JSONResponse(status_code=403, content={"code": "service_auth_required"})
+        try:
             token = bearer(request)
         except AuthError as exc:
-            return failure(exc, timing, "voice")
+            return failure(
+                exc, timing, "voice", state, language or "en",
+                requested_language=language,
+            )
         allowed, retry_after = state.limiter.check(token)
         if not allowed:
-            return rate_limit_response(state, retry_after)
+            return rate_limit_response(
+                state, retry_after, language or "en", requested_language=language
+            )
 
         limit = state.settings.max_audio_bytes
         chunks: list[bytes] = []
@@ -453,13 +720,19 @@ def create_app(
                 break
             size += len(chunk)
             if size > limit:
-                return JSONResponse(
-                    status_code=413,
-                    content={
-                        "answer": f"That recording is bigger than the {max(1, limit // 1000)} kB I can take. "
+                body = localize_body(
+                    {
+                        "answer": f"That recording is bigger than {max(1, limit // 1000)} kB I can take. "
                                   "Try a shorter one, or type the question.",
                         "code": "audio_too_large",
                     },
+                    language or "en",
+                    state,
+                    requested_language=language,
+                )
+                return JSONResponse(
+                    status_code=413,
+                    content=body,
                 )
             chunks.append(chunk)
         timing.mark("upload")
@@ -470,12 +743,19 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             # The filename is not logged: recordings get names that mean nothing here and could mean
             # something to a person.
-            return failure(exc, timing, "voice")
+            return failure(
+                exc, timing, "voice", state, language or "en",
+                requested_language=language,
+            )
 
         try:
-            body, status = run_question(transcript.text, token, business_id, state, timing)
+            body, status = run_question(transcript.text, token, business_id, language, state, timing)
         except Exception as exc:  # noqa: BLE001
-            return failure(exc, timing, "ask")
+            return failure(
+                exc, timing, "ask", state, language or "en",
+                requested_language=language,
+                detected_language=lp.detect_language(transcript.text, state.brain.phrases),
+            )
         body["transcript"] = transcript.text
         body["voice"] = {
             "seconds": transcript.seconds,

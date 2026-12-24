@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, status
+from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import throttle
@@ -14,6 +15,7 @@ from app.db.session import get_db
 from app.modules.auth.identifiers import login_rate_key, resolve_identifier_type
 from app.modules.auth.models import User
 from app.modules.auth.schemas import (
+    AgePolicyFields,
     LoginRequest,
     OAuthLoginRequest,
     PasswordResetConfirm,
@@ -32,11 +34,13 @@ from app.modules.auth.schemas import (
     SessionOut,
     TokenResponse,
     UserOut,
+    is_under_18,
 )
 from app.core.entitlements import evaluate as evaluate_entitlements
 from app.modules.auth.service import (
     authenticate_oauth_user,
     authenticate_user,
+    complete_age_policy,
     confirm_password_reset,
     list_user_sessions,
     refresh_user_session,
@@ -53,6 +57,29 @@ from app.modules.auth.service import (
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+
+STRICT_AGE_ASSURANCE_COUNTRIES = frozenset({
+    "US", "GB", "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI",
+    "FR", "DE", "GR", "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL",
+    "PL", "PT", "RO", "SK", "SI", "ES", "SE", "CA", "AU", "KR", "JP",
+    "BR", "CN", "NZ", "CH", "NO", "IS", "LI",
+})
+
+
+@router.get("/age-assurance/status")
+async def age_assurance_status(country_code: str = "NG") -> dict[str, Any]:
+    code = country_code.upper()
+    required = code in STRICT_AGE_ASSURANCE_COUNTRIES
+    return {
+        "required": required,
+        "provider": "Yoti" if required else None,
+        "mode": "provider_ready" if required else "not_required",
+        "description": (
+            "Yoti age assurance is ready to be activated for this country."
+            if required
+            else "This country uses the in-app date-of-birth age gate."
+        ),
+    }
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -285,6 +312,26 @@ async def patch_me(
 ) -> UserOut:
     """Change the caller's own profile. Never the business storefront it appears in."""
     updated = await update_profile(db, current_user, payload)
+    return to_user_out(updated, await evaluate_entitlements(db, updated))
+
+
+@router.get("/me/age-policy/status")
+async def age_policy_status(
+    current_user: User = Depends(get_current_user),
+) -> dict[str, bool]:
+    return {
+        "complete": current_user.date_of_birth is not None,
+        "is_under_18": is_under_18(current_user.date_of_birth),
+    }
+
+
+@router.post("/me/age-policy", response_model=UserOut)
+async def set_age_policy(
+    payload: AgePolicyFields,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> UserOut:
+    updated = await complete_age_policy(db, current_user, payload)
     return to_user_out(updated, await evaluate_entitlements(db, updated))
 
 

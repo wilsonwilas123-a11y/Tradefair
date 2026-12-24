@@ -1,10 +1,65 @@
-from datetime import datetime
+from datetime import date, datetime, timezone
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _validate_date_of_birth(value: object) -> date:
+    if isinstance(value, datetime):
+        raise ValueError("Enter your date of birth as YYYY-MM-DD.")
+    if isinstance(value, date):
+        birth_date = value
+    elif isinstance(value, str) and _ISO_DATE_RE.fullmatch(value):
+        try:
+            birth_date = date.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError("Enter a valid date of birth.") from exc
+    else:
+        raise ValueError("Enter your date of birth as YYYY-MM-DD.")
+
+    today = datetime.now(timezone.utc).date()
+    if birth_date > today:
+        raise ValueError("Date of birth cannot be in the future.")
+    if _age_on(birth_date, today) < 13:
+        raise ValueError("You must be at least 13 years old to create an account.")
+    return birth_date
+
+
+def _age_on(birth_date: date, today: date) -> int:
+    return today.year - birth_date.year - (
+        (today.month, today.day) < (birth_date.month, birth_date.day)
+    )
+
+
+def is_under_18(birth_date: date | None) -> bool:
+    """Treat an unknown legacy birth date conservatively until it is completed."""
+    if birth_date is None:
+        return True
+    today = datetime.now(timezone.utc).date()
+    return _age_on(birth_date, today) < 18
+
+
+class AgePolicyFields(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    date_of_birth: date
+    terms_accepted: StrictBool
+    privacy_accepted: StrictBool
+
+    @field_validator("date_of_birth", mode="before")
+    @classmethod
+    def validate_birth_date(cls, value: object) -> date:
+        return _validate_date_of_birth(value)
+
+    @model_validator(mode="after")
+    def validate_policy_choices(self) -> "AgePolicyFields":
+        if not self.terms_accepted or not self.privacy_accepted:
+            raise ValueError("You must accept the Terms of Service and Privacy Policy.")
+        return self
 
 # Dial codes for supported countries (ISO-3166 alpha-2 -> calling code).
 _DIAL_CODES: dict[str, str] = {
@@ -78,7 +133,7 @@ def normalize_phone(raw: str, country_code: str = "NG") -> str:
     return candidate
 
 
-class RegisterRequest(BaseModel):
+class RegisterRequest(AgePolicyFields):
     country_code: str = Field(default="NG", pattern=r"^[A-Za-z]{2}$")
     phone: str = Field(..., min_length=7, max_length=20)
     full_name: str = Field(..., min_length=2, max_length=120)
@@ -135,12 +190,40 @@ class PhoneOtpRequestResponse(BaseModel):
 
 class OAuthLoginRequest(BaseModel):
     """Request for OAuth login (Google/Apple)"""
+    model_config = ConfigDict(extra="forbid")
+
     provider: str = Field(..., pattern="^(google|apple)$")
     id_token: str = Field(..., min_length=10)
     full_name: str | None = Field(default=None, min_length=2, max_length=120)
     email: str | None = Field(default=None, max_length=255)
     avatar_url: str | None = Field(default=None, max_length=512)
     device_name: str | None = Field(default=None, max_length=120)
+    date_of_birth: date | None = None
+    terms_accepted: StrictBool | None = None
+    privacy_accepted: StrictBool | None = None
+
+    @field_validator("date_of_birth", mode="before")
+    @classmethod
+    def validate_optional_birth_date(cls, value: object) -> date | None:
+        if value is None:
+            return None
+        return _validate_date_of_birth(value)
+
+    @model_validator(mode="after")
+    def validate_optional_policy_choices(self) -> "OAuthLoginRequest":
+        if self.date_of_birth is None:
+            if any(
+                choice is not None
+                for choice in (
+                    self.terms_accepted,
+                    self.privacy_accepted,
+                )
+            ):
+                raise ValueError("Date of birth is required when submitting age-policy choices.")
+            return self
+        if self.terms_accepted is not True or self.privacy_accepted is not True:
+            raise ValueError("You must accept the Terms of Service and Privacy Policy.")
+        return self
 
 
 class RefreshRequest(BaseModel):
@@ -163,6 +246,7 @@ class UserOut(BaseModel):
     phone: str | None
     email: str | None
     full_name: str
+    is_under_18: bool = True
     access_tier: Literal["full", "limited"] = "limited"
     # Informational only. The backend re-evaluates entitlements on every
     # protected request; nothing here is trusted as an authorization decision.

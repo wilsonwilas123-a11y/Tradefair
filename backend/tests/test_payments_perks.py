@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+from unittest.mock import ANY
 
 import httpx
 import pytest
@@ -102,6 +103,11 @@ async def test_pay_before_completion_splits_the_fee_and_lands_on_the_invoice(cli
     assert init["subaccount"] == "ACCT_test123" and init["transaction_charge"] == 100000
     assert init["bearer"] == "subaccount" and init["amount"] == 20000000 and init["currency"] == "NGN"
     assert init["metadata"]["order_id"] == order["id"]
+    duplicate_checkout = await client.post(
+        f"/api/v1/marketplace/orders/{order['id']}/pay", headers=bh
+    )
+    assert duplicate_checkout.status_code == 409
+    assert "already in progress" in duplicate_checkout.json()["detail"]
 
     event = {"event": "charge.success", "data": {"reference": pay["reference"], "status": "success",
                                                  "amount": 20000000, "currency": "NGN", "channel": "card"}}
@@ -209,7 +215,13 @@ async def test_perks_are_optional_tracked_and_https_only(client, session_factory
 async def test_consent_is_recorded_per_choice_and_can_be_withdrawn(client) -> None:
     user = await register_verified(client, phone="08040005501", email="c5@e.ng", full_name="Careful")
     h = headers(user["access_token"])
-    assert (await client.get("/api/v1/me/consents", headers=h)).json() == {"bandwidth_sharing": None, "marketing": None}
+    assert (await client.get("/api/v1/me/consents", headers=h)).json() == {
+        "bandwidth_sharing": None,
+        "marketing": None,
+        "terms_of_service": {"granted": True, "version": "v1", "at": ANY},
+        "privacy_policy": {"granted": True, "version": "v1", "at": ANY},
+        "ai_assistant": None,
+    }
     on = await client.put("/api/v1/me/consents/bandwidth_sharing", headers=h, json={"granted": True, "version": "v1"})
     assert on.status_code == 200 and on.json()["granted"] is True
     await client.put("/api/v1/me/consents/bandwidth_sharing", headers=h, json={"granted": False, "version": "v1"})

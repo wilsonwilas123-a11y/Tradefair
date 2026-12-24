@@ -8,6 +8,7 @@ cashier can read an owner's debtors through the API, which is the single thing t
 import json
 import logging
 import time
+from dataclasses import replace
 
 import httpx
 import pytest
@@ -92,11 +93,14 @@ def build_client(speech="who dey owe me?", **kwargs) -> TestClient:
     brain = Brain(settings=settings, tools=Tools(settings, client=client))
     voice = FakeVoice(settings, text=speech)
     app = m.create_app(settings=settings, brain=brain, voice=voice)
-    return TestClient(app)
+    return TestClient(app, headers={"X-TradeFair-Service-Key": settings.shared_secret})
 
 
-AUTH = {"Authorization": "Bearer tok-owner"}
-CASHIER_AUTH = {"Authorization": "Bearer tok-cashier"}
+AUTH = {"Authorization": "Bearer tok-owner", "X-TradeFair-Service-Key": "test-only-shared-secret"}
+CASHIER_AUTH = {
+    "Authorization": "Bearer tok-cashier",
+    "X-TradeFair-Service-Key": "test-only-shared-secret",
+}
 
 
 # ---------------------------------------------------------------- health
@@ -137,6 +141,8 @@ def test_a_pidgin_text_question_gets_an_answer_with_its_numbers() -> None:
     assert "₦1,430,000.00" in body["answer"]
     assert body["tool"] == "get_debtors"
     assert body["language"] == "pcm"
+    assert body["requested_language"] is None
+    assert body["detected_language"] == "pcm"
     assert body["business"] == {"id": "biz-1", "name": "Ade Traders", "role": "Owner"}
     assert body["source"].endswith("/debts")
     assert body["cached"] is False
@@ -162,17 +168,248 @@ def test_the_business_id_can_be_given_or_inferred() -> None:
 
 def test_a_request_with_no_token_is_refused_before_any_data_moves() -> None:
     client = build_client()
-    response = client.post("/ask", json={"question": "who dey owe me?"})
+    response = client.post(
+        "/ask", json={"question": "who dey owe me?", "language": "fr"},
+        headers={"X-TradeFair-Service-Key": get_settings().shared_secret},
+    )
     assert response.status_code == 401
     assert response.json()["code"] == "missing_token"
+    assert response.json()["language"] == "en"
+    assert response.json()["requested_language"] == "fr"
+    assert response.json()["language_fallback"] is True
     assert "₦" not in response.json()["answer"]
+
+
+def test_omitted_language_is_reported_as_detected_not_requested_on_success_and_error() -> None:
+    client = build_client()
+    success = client.post("/ask", json={"question": "who dey owe me?"}, headers=AUTH).json()
+    assert success["language"] == "pcm"
+    assert success["detected_language"] == "pcm"
+    assert success["requested_language"] is None
+
+    error = client.post(
+        "/ask",
+        json={"question": "who dey owe me?"},
+        headers={"X-TradeFair-Service-Key": get_settings().shared_secret},
+    )
+    assert error.status_code == 401
+    assert error.json()["language"] == "pcm"
+    assert error.json()["detected_language"] == "pcm"
+    assert error.json()["requested_language"] is None
+
+
+def test_ai_api_rejects_requests_without_the_backend_shared_key() -> None:
+    client = build_client()
+    response = TestClient(client.app).post(
+        "/ask", json={"question": "who dey owe me?"},
+        headers={"Authorization": "Bearer tok-owner"},
+    )
+    assert response.status_code == 403
+    assert response.json()["code"] == "service_auth_required"
+
+
+def test_requested_supported_locale_is_returned_and_scoped_in_cache_key() -> None:
+    client = build_client()
+    first = client.post(
+        "/ask", json={"question": "who dey owe me?", "language": "fr"}, headers=AUTH
+    )
+    second = client.post(
+        "/ask", json={"question": "who dey owe me?", "language": "yo"}, headers=AUTH
+    )
+    cached_fr = client.post(
+        "/ask", json={"question": "who dey owe me?", "language": "fr"}, headers=AUTH
+    )
+    assert first.status_code == second.status_code == 200
+    assert first.json()["language"] == second.json()["language"] == "en"
+    assert first.json()["requested_language"] == "fr"
+    assert second.json()["requested_language"] == "yo"
+    assert first.json()["language_fallback"] is True
+    assert second.json()["language_fallback"] is True
+    assert first.json()["cached"] is second.json()["cached"] is False
+    assert cached_fr.json()["language"] == "en"
+    assert cached_fr.json()["requested_language"] == "fr"
+    assert cached_fr.json()["language_fallback"] is True
+    assert cached_fr.json()["cached"] is True
+
+
+def test_local_ollama_translates_selected_language_and_keeps_tool_results_grounded() -> None:
+    settings = replace(get_settings(), ollama_enabled=True)
+    backend = httpx.Client(base_url=settings.api_base_url, transport=backend_handler())
+
+    def local_model(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        system = body["messages"][0]["content"]
+        source = body["messages"][1]["content"]
+        if "question faithfully into English" in system:
+            if "milo" in source.lower():
+                translated = "How much milo left?"
+            elif "bonjour" in source.lower():
+                translated = "Hello"
+            else:
+                translated = "How much stock do I have left?"
+            answer = {"question": translated}
+        else:
+            answer = {"answer": "Amsa: " + source}
+        return httpx.Response(
+            200,
+            json={"message": {"content": json.dumps(answer)}},
+            request=request,
+        )
+
+    local_client = httpx.Client(
+        base_url=settings.ollama_base_url, transport=httpx.MockTransport(local_model)
+    )
+    app = m.create_app(
+        settings=settings,
+        brain=Brain(
+            settings=settings,
+            tools=Tools(settings, client=backend),
+            model_client=local_client,
+        ),
+        voice=FakeVoice(settings),
+    )
+    response = TestClient(app, headers={"X-TradeFair-Service-Key": settings.shared_secret}).post(
+        "/ask",
+        json={"question": "Nawa kaya suka rage?", "language": "ha"},
+        headers=AUTH,
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["tool"] == "get_stock"
+    assert body["language"] == "ha"
+    assert body["language_fallback"] is False
+    assert body["answer"].startswith("Amsa: ")
+
+    clarification = TestClient(app, headers={"X-TradeFair-Service-Key": settings.shared_secret}).post(
+        "/ask",
+        json={"question": "how much milo left?", "language": "ha"},
+        headers=AUTH,
+    )
+    assert clarification.status_code == 200
+    clarify_body = clarification.json()
+    assert clarify_body["ask_options"]
+    assert any("Milo" in option for option in clarify_body["ask_options"])
+    assert clarify_body["language"] == "ha"
+    assert clarify_body["language_fallback"] is False
+
+    small_talk = TestClient(app, headers={"X-TradeFair-Service-Key": settings.shared_secret}).post(
+        "/ask", json={"question": "Bonjour", "language": "fr"}, headers=AUTH
+    )
+    assert small_talk.status_code == 200
+    assert small_talk.json()["language"] == "fr"
+    assert small_talk.json()["answer"].startswith("Amsa: ")
+
+    missing_token = TestClient(app, headers={"X-TradeFair-Service-Key": settings.shared_secret}).post(
+        "/ask", json={"question": "Bonjour", "language": "fr"}
+    )
+    assert missing_token.status_code == 401
+    assert missing_token.json()["language"] == "fr"
+    assert missing_token.json()["language_fallback"] is False
+    local_client.close()
+
+
+def test_local_translation_protects_exact_amount_date_and_product_name() -> None:
+    settings = replace(get_settings(), ollama_enabled=True)
+    source = (
+        "At Ade Traders, Musa sold Mango Fanta on 24 December 2026 (2026-12-24): "
+        "₦1,430,000.00; 3 units."
+    )
+
+    def model(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        masked = body["messages"][1]["content"]
+        return httpx.Response(
+            200,
+            json={"message": {"content": json.dumps({"answer": "Traduit: " + masked})}},
+            request=request,
+        )
+
+    client = httpx.Client(
+        base_url=settings.ollama_base_url, transport=httpx.MockTransport(model)
+    )
+    translated = Brain(settings=settings, model_client=client).translate_text(
+        source,
+        "fr",
+        preserve_terms=["Ade Traders", "Musa", "Mango Fanta"],
+    )
+    assert translated is not None
+    assert "Ade Traders" in translated
+    assert "Musa" in translated
+    assert "Mango Fanta" in translated
+    assert "2026-12-24" in translated
+    assert "24 December 2026" in translated
+    assert "₦1,430,000.00" in translated
+    assert "3 units" in translated
+    client.close()
+
+
+def test_translation_rejects_a_model_that_drops_a_protected_entity() -> None:
+    settings = replace(get_settings(), ollama_enabled=True)
+
+    def model(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"message": {"content": json.dumps({"answer": "Traduction sans jeton"})}},
+            request=request,
+        )
+
+    client = httpx.Client(
+        base_url=settings.ollama_base_url, transport=httpx.MockTransport(model)
+    )
+    assert Brain(settings=settings, model_client=client).translate_text(
+        "Musa owes ₦20,000.00 on 2026-12-24.",
+        "fr",
+        preserve_terms=["Musa"],
+    ) is None
+    client.close()
+
+
+def test_translation_rejects_an_english_echo_for_a_non_english_locale() -> None:
+    settings = replace(get_settings(), ollama_enabled=True)
+
+    def model(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        source = body["messages"][1]["content"]
+        return httpx.Response(
+            200,
+            json={"message": {"content": json.dumps({"answer": source})}},
+            request=request,
+        )
+
+    client = httpx.Client(
+        base_url=settings.ollama_base_url, transport=httpx.MockTransport(model)
+    )
+    assert Brain(settings=settings, model_client=client).translate_text(
+        "Sales are strong today.", "fr"
+    ) is None
+    client.close()
+
+
+def test_unsupported_locale_is_rejected_by_ai_api() -> None:
+    response = build_client().post(
+        "/ask", json={"question": "who dey owe me?", "language": "de"}, headers=AUTH
+    )
+    assert response.status_code == 422
+
+
+def test_validation_error_uses_selected_locale_or_reports_english_fallback() -> None:
+    response = build_client().post(
+        "/ask", json={"question": "", "language": "fr"}, headers=AUTH
+    )
+    assert response.status_code == 422
+    body = response.json()
+    assert body["code"] == "invalid_request"
+    assert body["requested_language"] == "fr"
+    assert body["language"] == "en"
+    assert body["language_fallback"] is True
 
 
 def test_an_expired_token_tells_the_app_to_sign_in_again() -> None:
     """401 rather than 200: the app has an action to take here, and it is not displaying a sentence."""
     client = build_client()
     response = client.post("/ask", json={"question": "who dey owe me?"},
-                           headers={"Authorization": "Bearer expired"})
+                           headers={"Authorization": "Bearer expired",
+                                    "X-TradeFair-Service-Key": get_settings().shared_secret})
     assert response.status_code == 401
     body = response.json()
     assert body["code"] == "auth_expired"
@@ -182,7 +419,8 @@ def test_an_expired_token_tells_the_app_to_sign_in_again() -> None:
 def test_a_non_bearer_header_is_not_treated_as_a_token() -> None:
     client = build_client()
     response = client.post("/ask", json={"question": "who dey owe me?"},
-                           headers={"Authorization": "Basic dXNlcjpwYXNz"})
+                           headers={"Authorization": "Basic dXNlcjpwYXNz",
+                                    "X-TradeFair-Service-Key": get_settings().shared_secret})
     assert response.status_code == 401
 
 
@@ -244,7 +482,9 @@ def test_two_businesses_are_answered_with_a_question_not_a_guess() -> None:
         brain=Brain(settings=settings, tools=Tools(settings, client=client)),
         voice=FakeVoice(settings),
     )
-    response = TestClient(app).post("/ask", json={"question": "who dey owe me?"}, headers=AUTH)
+    response = TestClient(app, headers={"X-TradeFair-Service-Key": settings.shared_secret}).post(
+        "/ask", json={"question": "who dey owe me?"}, headers=AUTH
+    )
     assert response.status_code == 409
     body = response.json()
     assert body["code"] == "business_ambiguous"
@@ -300,6 +540,24 @@ def test_one_caller_cannot_ask_faster_than_the_limit() -> None:
     assert codes[:2] == [200, 200]
     assert codes[2] == 429
     assert "Retry-After" in client.post("/ask", json={"question": "who dey owe me?"}, headers=AUTH).headers
+
+
+def test_text_and_voice_share_one_per_user_rolling_window() -> None:
+    client = build_client()
+    client.app.state.services.limiter = m.RateLimiter(requests=2, window_seconds=60)
+
+    text = client.post("/ask", json={"question": "who dey owe me?"}, headers=AUTH)
+    voice = client.post(
+        "/voice-ask",
+        files={"audio": ("note.m4a", b"RIFFfakeaudio", "audio/m4a")},
+        headers=AUTH,
+    )
+    blocked_text = client.post("/ask", json={"question": "who dey owe me?"}, headers=AUTH)
+
+    assert text.status_code == 200
+    assert voice.status_code == 200
+    assert blocked_text.status_code == 429
+    assert "Retry-After" in blocked_text.headers
 
 
 def test_the_limit_is_per_caller_not_global() -> None:

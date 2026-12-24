@@ -27,6 +27,7 @@ import {
 } from '@services/sessionLock';
 import type { LockIdentity } from '@utils/session-lock';
 import { AuthLayout } from './AuthLayout';
+import { useAppLocale } from '../../i18n';
 
 /**
  * `navigation` comes from the hook, not props: this screen is rendered by the container in `App.tsx`
@@ -40,6 +41,7 @@ interface QuickUnlockScreenProps {
 
 export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked }) => {
   const authTokens = useAuthTokens();
+  const { t } = useAppLocale();
   const { windowWidth } = useResponsive();
   const isWide = windowWidth >= 700;
   const navigation = useNavigation<NavigationProp<ParamListBase>>();
@@ -98,7 +100,7 @@ export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked
 
   const submit = async () => {
     if (checking || gate.locked) return;
-    if (!password) { setError('Enter your password.'); return; }
+    if (!password) { setError(t('unlockEnterPasswordError')); return; }
     setChecking(true);
     setError(undefined);
     const at = Date.now();
@@ -109,17 +111,20 @@ export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked
     if (result.outcome === 'unlocked') { onUnlocked(); return; }
     if (result.outcome === 'needs-online') {
       setOfflineHint(true);
-      setError('This device has no saved key for you. Connect to the internet and sign in.');
+      setError(t('unlockNeedsOnlineError'));
       return;
     }
     setOfflineHint(false);
     if (result.outcome === 'locked') {
-      setError(`Too many wrong tries. You can try again in ${waitMinutes(result.waitMs)} minute(s).`);
+      setError(t('unlockLockedError', { minutes: waitMinutes(result.waitMs) }));
       return;
     }
     setError(result.lockedForMs > 0
-      ? `Locked for ${waitMinutes(result.lockedForMs)} minute(s) after too many wrong tries.`
-      : `Wrong password. ${result.triesLeft} ${result.triesLeft === 1 ? 'try' : 'tries'} left before a wait.`);
+      ? t('unlockLockedForError', { minutes: waitMinutes(result.lockedForMs) })
+      : t('unlockWrongPasswordError', {
+          tries: result.triesLeft,
+          unit: result.triesLeft === 1 ? t('unlockTrySingular') : t('unlockTryPlural'),
+        }));
   };
 
   const useAnotherAccount = async () => {
@@ -137,18 +142,18 @@ export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked
     );
   }
 
-  const lockedLabel = `Locked · ${waitMinutes(gate.waitMs)} min`;
+  const lockedLabel = t('unlockLockedBadge', { minutes: waitMinutes(gate.waitMs) });
 
   return (
     <AuthLayout
-      title={`Welcome back, ${identity ? firstNameOf(identity.fullName) : 'there'}`}
+      title={t('unlockWelcomeTitle', { name: identity ? firstNameOf(identity.fullName) : t('unlockFallbackName') })}
       subtitle={gate.locked
-        ? `Too many wrong tries. Try again in ${waitMinutes(gate.waitMs)} minute(s).`
-        : 'Enter your password to continue.'}
+        ? t('unlockSubtitleLocked', { minutes: waitMinutes(gate.waitMs) })
+        : t('unlockSubtitleDefault')}
       footer={
         <TouchableOpacity onPress={useAnotherAccount} hitSlop={8} accessibilityRole="link">
           <Text style={[styles.another, { color: authTokens.colors.textSecondary }]}>
-            Not you? Use another account
+            {t('unlockUseAnother')}
           </Text>
         </TouchableOpacity>
       }
@@ -170,7 +175,7 @@ export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked
           </View>
 
           <AnimatedInput
-            label="Password"
+            label={t('unlockPasswordLabel')}
             value={password}
             onChangeText={(text: string) => { setPassword(text); setError(undefined); }}
             onSubmitEditing={submit}
@@ -180,12 +185,12 @@ export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked
             autoComplete="password"
             editable={!gate.locked && !checking}
             error={error}
-            placeholder="Your password"
+            placeholder={t('unlockPasswordPlaceholder')}
             returnKeyType="done"
             testID="unlock-password"
             labelAction={
               <TouchableOpacity onPress={() => navigation.navigate('ForgotPassword')} hitSlop={8} accessibilityRole="link">
-                <Text style={[styles.link, { color: authTokens.colors.textLink }]}>Forgot password?</Text>
+                <Text style={[styles.link, { color: authTokens.colors.textLink }]}>{t('unlockForgotPassword')}</Text>
               </TouchableOpacity>
             }
             leftAdornment={
@@ -195,7 +200,7 @@ export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked
             }
             rightAdornment={
               <TouchableOpacity onPress={() => setRevealed((v) => !v)} hitSlop={10} accessibilityRole="button"
-                accessibilityLabel={revealed ? 'Hide password' : 'Show password'} style={styles.adornment}>
+                accessibilityLabel={revealed ? t('unlockHidePassword') : t('unlockShowPassword')} style={styles.adornment}>
                 <Ionicons name={revealed ? 'eye-off-outline' : 'eye-outline'} size={19} color={authTokens.colors.icon} />
               </TouchableOpacity>
             }
@@ -214,7 +219,7 @@ export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked
             ]}
           >
             <Text style={[styles.buttonText, { color: authTokens.colors.buttonPrimaryText }]}>
-              {checking ? 'Checking…' : gate.locked ? lockedLabel : 'Unlock TradeFair'}
+              {checking ? t('unlockChecking') : gate.locked ? lockedLabel : t('unlockButton')}
             </Text>
             {!checking && !gate.locked ? (
               <Ionicons name="lock-closed" size={16} color={authTokens.colors.buttonPrimaryText} style={styles.buttonIcon} />
@@ -223,13 +228,13 @@ export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked
 
           {offlineHint ? (
             <Text style={[styles.offline, { color: authTokens.colors.textSecondary }]}>
-              Unlock works offline only after a sign-in on this device.
+              {t('unlockOfflineHint')}
             </Text>
           ) : null}
         </>
       ) : (
         <Text style={[styles.offline, { color: authTokens.colors.textSecondary }]}>
-          Please sign in with your phone number and password.
+          {t('unlockNoIdentityFallback')}
         </Text>
       )}
     </AuthLayout>

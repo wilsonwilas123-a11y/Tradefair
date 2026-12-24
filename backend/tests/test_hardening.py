@@ -253,7 +253,8 @@ async def test_code_joined_staff_without_a_verified_phone_open_only_that_workspa
     res = await client.post(
         "/api/v1/auth/register",
         json={"phone": "08035001110", "email": "new@e.ng", "full_name": "New Hire",
-              "password": "Str0ngPassw0rd!23"},
+              "password": "Str0ngPassw0rd!23", "date_of_birth": "1990-01-01",
+              "terms_accepted": True, "privacy_accepted": True},
     )
     assert res.status_code == 201, res.text
     hire = res.json()
@@ -270,7 +271,8 @@ async def test_code_joined_staff_can_list_their_businesses(client) -> None:
     res = await client.post(
         "/api/v1/auth/register",
         json={"phone": "08035001120", "email": "n2@e.ng", "full_name": "Second Hire",
-              "password": "Str0ngPassw0rd!23"},
+              "password": "Str0ngPassw0rd!23", "date_of_birth": "1990-01-01",
+              "terms_accepted": True, "privacy_accepted": True},
     )
     hire = res.json()
     assert (await client.get("/api/v1/businesses", headers=headers(hire["access_token"]))).status_code == 403

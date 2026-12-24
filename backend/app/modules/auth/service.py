@@ -34,6 +34,7 @@ from app.modules.billing.models import EligibilityAuditLog
 from app.modules.auth.identifiers import resolve_identifier_type
 from app.modules.auth.models import User, UserSession
 from app.modules.auth.schemas import (
+    AgePolicyFields,
     ProfileUpdate,
     LoginRequest,
     PasswordResetConfirm,
@@ -48,7 +49,9 @@ from app.modules.auth.schemas import (
     TokenResponse,
     UserOut,
     normalize_phone,
+    is_under_18,
 )
+from app.modules.perks.models import UserConsent
 from app.modules.businesses.models import Business
 
 # A fixed hash used to equalize timing when an identifier does not exist.
@@ -71,6 +74,7 @@ def to_user_out(user: User, decision: EntitlementDecision | None = None) -> User
         phone=user.phone,
         email=user.email,
         full_name=user.full_name,
+        is_under_18=is_under_18(user.date_of_birth),
         access_tier=decision.tier if decision is not None else "limited",
         access_features=sorted(decision.features) if decision is not None else [],
         entitlement_source=decision.source if decision is not None else None,
@@ -160,13 +164,40 @@ async def register_user(
         phone=payload.phone,
         email=payload.email,
         full_name=payload.full_name.strip(),
+        date_of_birth=payload.date_of_birth,
         password_hash=hash_secret(payload.password),
         is_phone_verified=False,
         phone_verified_at=None,
     )
     db.add(user)
     await db.flush()
+    await _record_age_policy_consents(db, user, payload)
     return await _issue_session_tokens(db, user, payload.device_name, ip_address)
+
+
+async def _record_age_policy_consents(
+    db: AsyncSession, user: User, payload: AgePolicyFields
+) -> None:
+    rows = [
+        UserConsent(user_id=user.id, kind="terms_of_service", granted=True, version="v1"),
+        UserConsent(user_id=user.id, kind="privacy_policy", granted=True, version="v1"),
+    ]
+    db.add_all(rows)
+
+
+async def complete_age_policy(
+    db: AsyncSession, user: User, payload: AgePolicyFields
+) -> User:
+    if user.date_of_birth is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Date of birth has already been provided for this account.",
+        )
+    user.date_of_birth = payload.date_of_birth
+    await _record_age_policy_consents(db, user, payload)
+    await db.commit()
+    await db.refresh(user)
+    return user
 
 
 async def _find_user_by_business_name(
@@ -958,17 +989,38 @@ async def authenticate_oauth_user(
 
     # If not found by provider ID, try by email
     if user is None and email:
-        user = await db.scalar(select(User).where(User.email == email.lower()))
+        email = email.lower()
+        user = await db.scalar(select(User).where(User.email == email))
+        # Link only when both sides have proven they own the address. Otherwise whoever
+        # registered someone else's email first would end up sharing that account.
+        # Apple sends this claim as a string in some tokens.
+        if user is not None and not (
+            str(user_info.get("email_verified")).lower() == "true" and user.is_email_verified
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="An account already uses this email. Sign in with your password instead.",
+            )
 
     if user is None:
         # Create new user
+        if (
+            payload.date_of_birth is None
+            or payload.terms_accepted is not True
+            or payload.privacy_accepted is not True
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Complete the age gate and accept the Terms and Privacy Policy before creating an account.",
+            )
         user = User(
             phone=None,
             email=email,
             full_name=full_name.strip(),
+            date_of_birth=payload.date_of_birth,
             password_hash=None,  # OAuth users don't have passwords initially
             is_phone_verified=False,
-            is_email_verified=user_info.get("email_verified", False),
+            is_email_verified=str(user_info.get("email_verified")).lower() == "true",
         )
         if payload.provider == "google":
             user.google_id = provider_id
@@ -977,6 +1029,7 @@ async def authenticate_oauth_user(
         user.avatar_url = avatar_url
         db.add(user)
         await db.flush()
+        await _record_age_policy_consents(db, user, payload)
     else:
         # Update existing user with OAuth info
         if payload.provider == "google" and not user.google_id:
@@ -987,6 +1040,14 @@ async def authenticate_oauth_user(
             user.avatar_url = avatar_url
         if email and not user.is_email_verified and user_info.get("email_verified"):
             user.is_email_verified = True
+        if (
+            user.date_of_birth is None
+            and payload.date_of_birth is not None
+            and payload.terms_accepted is True
+            and payload.privacy_accepted is True
+        ):
+            user.date_of_birth = payload.date_of_birth
+            await _record_age_policy_consents(db, user, payload)
         await db.flush()
 
     return await _issue_session_tokens(db, user, payload.device_name, ip_address)

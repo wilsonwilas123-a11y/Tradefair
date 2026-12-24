@@ -1,8 +1,8 @@
 /**
  * Where to buy: the market-intelligence screen.
  *
- * This is the UI for backend endpoints that have existed since the patch merge with nothing calling
- * them: `GET /markets`, `GET /markets/{id}/prices` and
+ * This is the UI for the market endpoints: `GET /markets`, `GET /markets/{id}/prices`,
+ * `GET /markets/price-history` and
  * `GET /businesses/{id}/market-intel/recommendations`. The service already returns a median rather
  * than a mean — one wild report cannot move it — plus a `reports` count, a confidence label, and the
  * assumptions behind any distance in the ranking. This screen's job is to carry all of that through,
@@ -15,13 +15,18 @@
  *   is not actionable; "1 report, yesterday" is.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import {
+  ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text as NativeText,
+  TextInput, type TextProps, TouchableOpacity, View, useWindowDimensions,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp } from '@react-navigation/native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { useTradeFairColors } from '@theme';
 import { apiService } from '../../services/api';
-import type { MarketIntelResult, MarketIntelRow, MarketPriceRow, MarketRow, Product } from '../../services/api';
+import type {
+  MarketIntelResult, MarketIntelRow, MarketPriceHistory, MarketPriceRow, MarketRow, Product,
+} from '../../services/api';
 import { formatMinor } from '../../utils/delivery';
 import {
   ageLabel, assumptionsLine, areaOptions, byName, emptyReason, evidenceLabel, isAging, partitionReports,
@@ -36,13 +41,16 @@ interface Props {
 
 type IconName = React.ComponentProps<typeof MaterialIcons>['name'];
 
+const Text: React.FC<TextProps> = (props) => <NativeText maxFontSizeMultiplier={1.2} {...props} />;
+
 const CONFIDENCE_ICON: Record<MarketIntelRow['confidence'], IconName> = {
   high: 'verified', medium: 'thumbs-up-down', low: 'report-problem',
 };
 
 export const MarketIntelScreen: React.FC<Props> = ({ navigation, businessId }) => {
   const c = useTradeFairColors();
-  const s = useMemo(() => makeStyles(c), [c]);
+  const { width } = useWindowDimensions();
+  const s = useMemo(() => makeStyles(c, width < 360), [c, width]);
 
   const [products, setProducts] = useState<Product[]>([]);
   const [product, setProduct] = useState('');
@@ -61,6 +69,12 @@ export const MarketIntelScreen: React.FC<Props> = ({ navigation, businessId }) =
   const [error, setError] = useState<string | null>(null);
   const [openMarket, setOpenMarket] = useState<string | null>(null);
   const [reports, setReports] = useState<Record<string, MarketPriceRow[]>>({});
+  const [checkedProduct, setCheckedProduct] = useState<string | null>(null);
+  const [historyDays, setHistoryDays] = useState<7 | 30 | 90>(30);
+  const [history, setHistory] = useState<MarketPriceHistory | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyRefresh, setHistoryRefresh] = useState(0);
 
   // The catalogue comes from the device when there is no network, so the product picker still works.
   useEffect(() => {
@@ -81,6 +95,33 @@ export const MarketIntelScreen: React.FC<Props> = ({ navigation, businessId }) =
     return () => { alive = false; };
   }, []);
 
+  const historyUnit = checkedProduct
+    ? products.find((p) => p.name.trim().toLowerCase() === checkedProduct.toLowerCase())?.unit
+    : undefined;
+
+  useEffect(() => {
+    if (!checkedProduct) return undefined;
+    let alive = true;
+    setHistory(null);
+    setHistoryError(null);
+    setHistoryLoading(true);
+    apiService.marketPriceHistory(checkedProduct, historyUnit, historyDays).then((res) => {
+      if (!alive) return;
+      setHistoryLoading(false);
+      if (res.success && res.data) {
+        setHistory(res.data);
+      } else {
+        setHistoryError(res.error ?? 'Price history could not be loaded right now.');
+      }
+    }).catch(() => {
+      if (alive) {
+        setHistoryLoading(false);
+        setHistoryError('Price history could not be loaded right now.');
+      }
+    });
+    return () => { alive = false; };
+  }, [checkedProduct, historyDays, historyRefresh, historyUnit]);
+
   const run = useCallback(async () => {
     const name = product.trim();
     if (!name) { setError('Pick or type a product first.'); return; }
@@ -95,6 +136,8 @@ export const MarketIntelScreen: React.FC<Props> = ({ navigation, businessId }) =
 
     setError(null);
     setLoading(true);
+    setCheckedProduct(name);
+    setHistoryRefresh((current) => current + 1);
     // Both coordinates or neither: half a location would rank every market on a distance to the
     // wrong place, and a missing one simply means the ranking ignores transport.
     const res = await apiService.cachedMarketIntel(businessId, {
@@ -137,9 +180,12 @@ export const MarketIntelScreen: React.FC<Props> = ({ navigation, businessId }) =
     ? emptyReason(result, { product: result.product, marketsListed: markets?.length ?? null, maxAgeDays: maxAge })
     : '';
 
+  const latestPoint = history?.points[history.points.length - 1] ?? null;
+
   return (
     <SafeAreaView style={s.safe}>
       <Header title="Where to buy" onBack={() => navigation.goBack()} />
+      <KeyboardAvoidingView style={s.keyboard} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
         <Text style={s.muted}>
           What traders paid at real markets, ranked by what a load would actually cost you rather than by
@@ -171,13 +217,13 @@ export const MarketIntelScreen: React.FC<Props> = ({ navigation, businessId }) =
         )}
         {(customProduct || products.length === 0) && (
           <TextInput style={s.input} value={product} onChangeText={setProduct} placeholder="e.g. Rice 50kg"
-            placeholderTextColor={c.outline} accessibilityLabel="Product name" />
+            placeholderTextColor={c.outline} accessibilityLabel="Product name" maxFontSizeMultiplier={1.2} />
         )}
 
         <View style={s.row}>
           <Text style={[s.h2, s.flex]}>How many</Text>
           <TextInput style={[s.input, s.small]} value={quantity} onChangeText={setQuantity} keyboardType="numeric"
-            accessibilityLabel="Quantity" />
+            accessibilityLabel="Quantity" maxFontSizeMultiplier={1.2} />
         </View>
 
         {/* Location: optional, explicit, never assumed ------------------------- */}
@@ -195,13 +241,15 @@ export const MarketIntelScreen: React.FC<Props> = ({ navigation, businessId }) =
             </Text>
             <View style={s.row}>
               <TextInput style={[s.input, s.flex]} value={lat} onChangeText={setLat} keyboardType="decimal-pad"
-                placeholder="Latitude (6.52)" placeholderTextColor={c.outline} accessibilityLabel="Shop latitude" />
+                placeholder="Latitude (6.52)" placeholderTextColor={c.outline} accessibilityLabel="Shop latitude"
+                maxFontSizeMultiplier={1.2} />
               <TextInput style={[s.input, s.flex]} value={lng} onChangeText={setLng} keyboardType="decimal-pad"
-                placeholder="Longitude (3.38)" placeholderTextColor={c.outline} accessibilityLabel="Shop longitude" />
+                placeholder="Longitude (3.38)" placeholderTextColor={c.outline} accessibilityLabel="Shop longitude"
+                maxFontSizeMultiplier={1.2} />
             </View>
             <TextInput style={s.input} value={perKm} onChangeText={setPerKm} keyboardType="decimal-pad"
               placeholder="Fuel cost per km, ₦ (e.g. 300)" placeholderTextColor={c.outline}
-              accessibilityLabel="Fuel cost per kilometre" />
+              accessibilityLabel="Fuel cost per kilometre" maxFontSizeMultiplier={1.2} />
           </View>
         )}
 
@@ -233,6 +281,74 @@ export const MarketIntelScreen: React.FC<Props> = ({ navigation, businessId }) =
           <Text accessibilityLiveRegion="polite" style={s.warn}>
             Saved on this device {staleAt}. There is no network right now, so these figures may have moved.
           </Text>
+        )}
+
+        {checkedProduct && (
+          <View style={s.historyCard}>
+            <Text style={s.historyTitle}>Price history · {checkedProduct}</Text>
+            <Text style={s.muted}>Trader-reported prices only. No estimated or generated prices.</Text>
+            <View style={s.historyControls}>
+              {([7, 30, 90] as const).map((days) => (
+                <TouchableOpacity
+                  key={days}
+                  onPress={() => setHistoryDays(days)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: historyDays === days }}
+                  style={[s.historyButton, historyDays === days && s.historyButtonOn]}
+                >
+                  <Text style={[s.chipText, historyDays === days && s.historyButtonTextOn]}>{days} days</Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            {historyLoading ? (
+              <ActivityIndicator color={c.primary} />
+            ) : history ? (
+              <>
+                {history.report_count === 0 && (
+                  <Text style={s.empty}>
+                    No trader-reported prices for {checkedProduct} in the last {historyDays} days.
+                  </Text>
+                )}
+                <Text style={s.historyValue}>
+                  Median: {history.median_price_minor === null ? 'Not available' : formatMinor(history.median_price_minor)}
+                  {history.unit ? ` / ${history.unit}` : ''}
+                </Text>
+                <Text style={s.muted}>
+                  {history.report_count} trader report{history.report_count === 1 ? '' : 's'} · source date: {history.source_date ?? 'not available'}
+                </Text>
+                {history.lowest_price_minor !== null && history.highest_price_minor !== null && (
+                  <Text style={s.muted}>
+                    Reported range: {formatMinor(history.lowest_price_minor)}–{formatMinor(history.highest_price_minor)}
+                  </Text>
+                )}
+                <Text style={history.thin_data ? s.warn : s.muted}>
+                  {history.thin_data ? 'Thin data. ' : ''}{history.reason}
+                </Text>
+                <View style={s.pointSummary}>
+                  <Text style={s.meta}>Most recent daily point</Text>
+                  {latestPoint ? (
+                    <Text style={s.muted}>
+                      {latestPoint.observed_at.slice(0, 10)} · {formatMinor(latestPoint.price_minor)}
+                      {history.unit ? ` / ${history.unit}` : ''} · {latestPoint.report_count} report
+                      {latestPoint.report_count === 1 ? '' : 's'}
+                      {latestPoint.market ? ` · ${latestPoint.market}` : ''}
+                    </Text>
+                  ) : (
+                    <Text style={s.muted}>No daily price point is available in this window.</Text>
+                  )}
+                </View>
+              </>
+            ) : (
+              <>
+                <Text style={s.empty}>
+                  {historyError
+                    ? `No trader-reported prices could be loaded for ${checkedProduct} right now.`
+                    : `No trader-reported prices for ${checkedProduct} in the last ${historyDays} days.`}
+                </Text>
+                {historyError && <Text style={s.warn}>{historyError}</Text>}
+              </>
+            )}
+          </View>
         )}
 
         {/* Results ------------------------------------------------------------ */}
@@ -292,7 +408,7 @@ export const MarketIntelScreen: React.FC<Props> = ({ navigation, businessId }) =
                     </Text>
                   </View>
 
-                  <TouchableOpacity onPress={() => toggleMarket(row.market_id, result.product)} accessibilityRole="button">
+                  <TouchableOpacity onPress={() => toggleMarket(row.market_id, result.product)} accessibilityRole="button" style={s.reportToggle}>
                     <Text style={s.link}>{open ? 'Hide reported prices' : 'See reported prices'}</Text>
                   </TouchableOpacity>
                   {open && (
@@ -339,38 +455,40 @@ export const MarketIntelScreen: React.FC<Props> = ({ navigation, businessId }) =
           confirm before you travel.
         </Text>
       </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 };
 
 type Colors = ReturnType<typeof useTradeFairColors>;
 
-function makeStyles(c: Colors) {
+function makeStyles(c: Colors, compact: boolean) {
   return StyleSheet.create({
     safe: { flex: 1, backgroundColor: c.background },
-    body: { padding: 16, gap: 12, paddingBottom: 40 },
+    keyboard: { flex: 1, minWidth: 0 },
+    body: { flexGrow: 1, minWidth: 0, padding: compact ? 14 : 16, gap: 12, paddingBottom: 40 },
     row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-    flex: { flex: 1 },
+    flex: { flex: 1, flexShrink: 1, minWidth: 0 },
     flexSpacer: { flex: 1 },
     h2: { fontSize: 15, fontWeight: '700', color: c.onSurface },
     muted: { fontSize: 13, color: c.onSurfaceVariant },
     link: { color: c.primary, fontWeight: '600', fontSize: 13 },
     input: {
-      borderWidth: 1, borderColor: c.divider, borderRadius: 12, padding: 12, fontSize: 16,
+      borderWidth: 1, borderColor: c.divider, borderRadius: 12, padding: 12, minHeight: 44, fontSize: 16,
       color: c.onSurface, backgroundColor: c.field,
     },
-    small: { width: 80, textAlign: 'center' },
+    small: { width: 80, minHeight: 44, textAlign: 'center' },
     chip: {
       borderWidth: 1, borderColor: c.divider, borderRadius: 18, paddingHorizontal: 12, paddingVertical: 7,
-      backgroundColor: c.surface,
+      backgroundColor: c.surface, minHeight: 44, justifyContent: 'center',
     },
     chipOn: { backgroundColor: c.primary, borderColor: c.primary },
     chipText: { color: c.onSurface, fontSize: 13 },
     chipOnText: { color: c.onPrimary, fontSize: 13, fontWeight: '700' },
-    disclosure: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6 },
+    disclosure: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, minHeight: 44 },
     card: { borderWidth: 1, borderColor: c.divider, borderRadius: 14, padding: 12, gap: 6, backgroundColor: c.surface },
-    button: { backgroundColor: c.primary, borderRadius: 12, padding: 14, alignItems: 'center' },
+    button: { backgroundColor: c.primary, borderRadius: 12, padding: 14, minHeight: 48, alignItems: 'center', justifyContent: 'center' },
     buttonText: { color: c.onPrimary, fontWeight: '700', fontSize: 15 },
     dim: { opacity: 0.5 },
     error: { color: c.error, fontSize: 13 },
@@ -387,8 +505,17 @@ function makeStyles(c: Colors) {
     landed: { fontSize: 17, fontWeight: '700', color: c.primary, fontVariant: ['tabular-nums'] },
     evidence: { flexDirection: 'row', alignItems: 'center', gap: 4 },
     reports: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.divider, paddingTop: 6, gap: 4 },
+    reportToggle: { minHeight: 44, justifyContent: 'center' },
     reportRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     reportPrice: { fontWeight: '700', color: c.onSurface, fontVariant: ['tabular-nums'] },
+    historyCard: { borderWidth: 1, borderColor: c.divider, borderRadius: 14, padding: 12, gap: 8, backgroundColor: c.surface, minWidth: 0 },
+    historyTitle: { fontSize: 16, fontWeight: '700', color: c.onSurface, flexShrink: 1 },
+    historyValue: { fontSize: 16, fontWeight: '700', color: c.primary, flexShrink: 1 },
+    historyControls: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+    historyButton: { minHeight: 44, minWidth: 72, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10, borderWidth: 1, borderColor: c.divider, borderRadius: 18 },
+    historyButtonOn: { backgroundColor: c.primary, borderColor: c.primary },
+    historyButtonTextOn: { color: c.onPrimary, fontWeight: '700' },
+    pointSummary: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.divider, paddingTop: 8, gap: 4 },
     footer: { fontSize: 12, color: c.onSurfaceVariant, marginTop: 8 },
     empty: { fontSize: 14, color: c.onSurfaceVariant, textAlign: 'center', marginTop: 16 },
   });

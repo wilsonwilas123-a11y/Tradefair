@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Animated, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Animated, StyleSheet, Text, TouchableOpacity, View, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { StackActions } from '@react-navigation/native';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
@@ -11,10 +11,17 @@ import CountryPicker, {
 import { AnimatedInput } from '@components/common';
 import { useAuthTokens, type AuthTokens } from '@theme/auth-tokens';
 import { useResponsive } from '@utils/scaling';
-import type { SignupData } from '@services/api';
+import type { AgePolicyFields as AgePolicyPayload, SignupData } from '@services/api';
 import { AuthLayout } from './AuthLayout';
 import { goBackSafe } from './authBack';
 import { GoogleLogo } from './AuthShared';
+import { AgeAssuranceNotice } from './AgeAssuranceNotice';
+import {
+  AgePolicyFields,
+  isValidDateOfBirth,
+  type AgePolicyFieldErrors,
+  type PolicyDocument,
+} from './AgePolicyFields';
 
 const COMMON_PASSWORDS = new Set([
   'password', 'password1', 'password123', 'passw0rd', '12345678', '123456789',
@@ -81,6 +88,7 @@ const PasswordRequirementRow: React.FC<PasswordRequirementRowProps> = ({
           showStatus && passed && styles.passwordCheckTextPassed,
           showStatus && !passed && styles.passwordCheckTextFailed,
         ]}
+        maxFontSizeMultiplier={1.2}
       >
         {label}
       </Text>
@@ -91,8 +99,8 @@ const PasswordRequirementRow: React.FC<PasswordRequirementRowProps> = ({
 interface SignupScreenProps {
   navigation: NavigationProp<ParamListBase>;
   onSignup: (data: SignupData) => Promise<void>;
-  onGoogleSignup?: () => Promise<void>;
-  onAppleSignup?: () => Promise<void>;
+  onGoogleSignup?: (fields: AgePolicyPayload) => Promise<void>;
+  onAppleSignup?: (fields: AgePolicyPayload) => Promise<void>;
   role?: 'business' | 'buyer';
 }
 
@@ -113,7 +121,9 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   const [password, setPassword] = useState('');
   const [passwordFocused, setPasswordFocused] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [dateOfBirth, setDateOfBirth] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
+  const [acceptedPrivacy, setAcceptedPrivacy] = useState(false);
   const [countryCode, setCountryCode] = useState<CountryCode>('NG');
   const [dialCode, setDialCode] = useState('234');
   const [countryPickerVisible, setCountryPickerVisible] = useState(false);
@@ -123,7 +133,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   const [phoneError, setPhoneError] = useState<string | undefined>(undefined);
   const [emailError, setEmailError] = useState<string | undefined>(undefined);
   const [passwordError, setPasswordError] = useState<string | undefined>(undefined);
-  const [termsError, setTermsError] = useState<string | undefined>(undefined);
+  const [policyErrors, setPolicyErrors] = useState<AgePolicyFieldErrors>({});
   const passwordLength = Array.from(password).length;
   const passwordChecks = [
     { label: 'At least 8 characters', passed: passwordLength >= 8 },
@@ -136,6 +146,26 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
     },
     { label: 'No more than 128 characters', passed: passwordLength > 0 && passwordLength <= 128 },
   ];
+
+  const validatePolicy = useCallback((): boolean => {
+    const errors: AgePolicyFieldErrors = {};
+    if (!isValidDateOfBirth(dateOfBirth)) {
+      errors.dateOfBirth = 'Enter a valid date in YYYY-MM-DD format (not a future date).';
+    }
+    if (!acceptedTerms) errors.terms = 'Accept the Terms of Service to continue.';
+    if (!acceptedPrivacy) errors.privacy = 'Accept the Privacy Policy to continue.';
+    setPolicyErrors(errors);
+    return Object.keys(errors).length === 0;
+  }, [dateOfBirth, acceptedTerms, acceptedPrivacy]);
+
+  const policyPayload = (): AgePolicyPayload => ({
+    date_of_birth: dateOfBirth,
+    terms_accepted: true,
+    privacy_accepted: true,
+  });
+
+  const openPolicy = (document: PolicyDocument) =>
+    navigation.navigate('Policy', { document });
 
   // NOTE: the old useEffect that reset dialCode to '234' on every country change
   // was removed. It overwrote the code the user had just picked.
@@ -195,15 +225,10 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
       setPasswordError(undefined);
     }
 
-    if (!acceptedTerms) {
-      setTermsError('Agree to the Terms of Service and Privacy Policy to continue.');
-      ok = false;
-    } else {
-      setTermsError(undefined);
-    }
+    if (!validatePolicy()) ok = false;
 
     return ok;
-  }, [fullName, phone, email, password, passwordLength, acceptedTerms, isBuyer]);
+  }, [fullName, phone, email, password, passwordLength, validatePolicy, isBuyer]);
 
   const handleSignup = async () => {
     if (loading) {
@@ -231,6 +256,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
         phone: phoneToSend,
         password,
         countryCode,
+        ...policyPayload(),
       });
     } catch (error: unknown) {
       // API failures only. Field problems are shown inline under the field.
@@ -242,6 +268,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   };
 
   const runOAuth = async (provider: 'google' | 'apple') => {
+    if (!validatePolicy()) return;
     const action = provider === 'google' ? onGoogleSignup : onAppleSignup;
     if (!action) {
       Alert.alert(
@@ -252,7 +279,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
     }
     setOauthLoading(provider);
     try {
-      await action();
+      await action(policyPayload());
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Please try again.';
       Alert.alert(`${provider === 'google' ? 'Google' : 'Apple'} sign-up failed`, message);
@@ -263,14 +290,14 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
 
   const footer = (
     <>
-      <Text style={styles.footerText}>Already have an account? </Text>
+      <Text style={styles.footerText} maxFontSizeMultiplier={1.2}>Already have an account? </Text>
       <TouchableOpacity
         onPress={() =>
           navigation.dispatch(StackActions.replace(isBuyer ? 'BuyerLogin' : 'Login'))
         }
         hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
       >
-        <Text style={styles.footerLink}>Sign in</Text>
+        <Text style={styles.footerLink} maxFontSizeMultiplier={1.15}>Sign in</Text>
       </TouchableOpacity>
     </>
   );
@@ -330,12 +357,14 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
                 accessibilityRole="button"
                 accessibilityLabel="Select country"
               >
-                <Text style={styles.countryFlag}>{getEmojiFlag(countryCode)}</Text>
-                <Text style={styles.countryDial}>+{dialCode}</Text>
+                <Text style={styles.countryFlag} maxFontSizeMultiplier={1.1}>{getEmojiFlag(countryCode)}</Text>
+                <Text style={styles.countryDial} maxFontSizeMultiplier={1.15}>+{dialCode}</Text>
                 <Ionicons name="chevron-down" size={scaleFont(12)} color={authTokens.colors.icon} />
               </TouchableOpacity>
             }
           />
+
+          <AgeAssuranceNotice countryCode={countryCode} />
 
           <AnimatedInput
             label="Email Address"
@@ -398,7 +427,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
               style={styles.passwordChecklist}
               accessibilityLabel="Password requirements"
             >
-              <Text style={styles.passwordChecklistTitle}>Password requirements</Text>
+              <Text style={styles.passwordChecklistTitle} maxFontSizeMultiplier={1.15}>Password requirements</Text>
               {passwordChecks.map((check) => (
                 <PasswordRequirementRow
                   key={check.label}
@@ -411,44 +440,25 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
             </Animated.View>
           )}
 
-          <View>
-            <TouchableOpacity
-              style={styles.termsRow}
-              onPress={() => {
-                setAcceptedTerms((accepted) => !accepted);
-                setTermsError(undefined);
-              }}
-              activeOpacity={0.75}
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked: acceptedTerms }}
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            >
-              <View
-                style={[
-                  styles.checkbox,
-                  acceptedTerms && styles.checkboxChecked,
-                  !!termsError && styles.checkboxError,
-                ]}
-              >
-                {acceptedTerms && (
-                  <Ionicons name="checkmark" size={14} color={authTokens.colors.buttonPrimaryText} />
-                )}
-              </View>
-              <Text style={styles.termsText}>
-                I agree to TradeFair&apos;s{' '}
-                <Text style={styles.termsLink}>Terms of Service</Text> and{' '}
-                <Text style={styles.termsLink}>Privacy Policy.</Text>
-              </Text>
-            </TouchableOpacity>
-
-            {/* The terms row is not an AnimatedInput, so its error is rendered here (once) */}
-            {termsError && (
-              <View style={styles.termsErrorRow}>
-                <Ionicons name="alert-circle-outline" size={16} color={authTokens.colors.textError} />
-                <Text style={styles.termsErrorText}>{termsError}</Text>
-              </View>
-            )}
-          </View>
+          <AgePolicyFields
+            dateOfBirth={dateOfBirth}
+            onDateOfBirthChange={(value) => {
+              setDateOfBirth(value);
+              setPolicyErrors((current) => ({ ...current, dateOfBirth: undefined }));
+            }}
+            termsAccepted={acceptedTerms}
+            onTermsAcceptedChange={(value) => {
+              setAcceptedTerms(value);
+              setPolicyErrors((current) => ({ ...current, terms: undefined }));
+            }}
+            privacyAccepted={acceptedPrivacy}
+            onPrivacyAcceptedChange={(value) => {
+              setAcceptedPrivacy(value);
+              setPolicyErrors((current) => ({ ...current, privacy: undefined }));
+            }}
+            errors={policyErrors}
+            onOpenPolicy={openPolicy}
+          />
 
           <TouchableOpacity
             style={[styles.primaryButton, loading && styles.disabled]}
@@ -457,7 +467,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
             activeOpacity={0.82}
             testID="signup-button"
           >
-            <Text style={styles.primaryButtonText}>
+            <Text style={styles.primaryButtonText} maxFontSizeMultiplier={1.15}>
               {loading ? 'Creating account…' : 'Create Account'}
             </Text>
             {!loading && (
@@ -467,7 +477,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
 
           <View style={styles.divider}>
             <View style={styles.dividerRule} />
-            <Text style={styles.dividerLabel}>or sign up with</Text>
+            <Text style={styles.dividerLabel} maxFontSizeMultiplier={1.2}>or sign up with</Text>
             <View style={styles.dividerRule} />
           </View>
 
@@ -479,21 +489,23 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
               activeOpacity={0.8}
             >
               <GoogleLogo size={scaleFont(17)} />
-              <Text style={styles.socialText}>
+              <Text style={styles.socialText} maxFontSizeMultiplier={1.15}>
                 {oauthLoading === 'google' ? 'Connecting…' : 'Google'}
               </Text>
             </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.socialButton}
-              onPress={() => runOAuth('apple')}
-              disabled={oauthLoading !== null}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="logo-apple" size={scaleFont(17)} color={authTokens.colors.textPrimary} />
-              <Text style={styles.socialText}>
-                {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
-              </Text>
-            </TouchableOpacity>
+            {Platform.OS === 'ios' ? (
+              <TouchableOpacity
+                style={styles.socialButton}
+                onPress={() => runOAuth('apple')}
+                disabled={oauthLoading !== null}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="logo-apple" size={scaleFont(17)} color={authTokens.colors.textPrimary} />
+                <Text style={styles.socialText} maxFontSizeMultiplier={1.15}>
+                  {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         </View>
       </AuthLayout>
@@ -571,43 +583,6 @@ const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
     alignSelf: 'stretch',
     justifyContent: 'center',
     alignItems: 'center',
-  },
-  termsRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 12,
-  },
-  checkbox: {
-    width: 22,
-    height: 22,
-    borderRadius: 6,
-    borderWidth: 1.5,
-    borderColor: authTokens.colors.textSecondary,
-    marginTop: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: authTokens.colors.buttonSecondaryBg,
-  },
-  checkboxChecked: {
-    backgroundColor: authTokens.colors.buttonPrimary,
-    borderColor: authTokens.colors.buttonPrimary,
-  },
-  checkboxError: {
-    borderColor: authTokens.colors.textError,
-  },
-  termsText: { flex: 1, minWidth: 0, color: authTokens.colors.textPrimary, fontSize: 15, lineHeight: 22 },
-  termsLink: { color: authTokens.colors.textPrimary, fontSize: 15, fontWeight: '700' },
-  termsErrorRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 8,
-  },
-  termsErrorText: {
-    flex: 1,
-    color: authTokens.colors.textError,
-    fontSize: 13,
-    fontWeight: '500',
   },
   primaryButton: {
     minHeight: 54,

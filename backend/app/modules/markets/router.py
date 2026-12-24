@@ -1,4 +1,6 @@
-from typing import Any
+from datetime import date, datetime
+from enum import IntEnum
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,6 +15,12 @@ from app.modules.trade.models import Product
 from sqlalchemy import select
 
 router = APIRouter(tags=["Market intelligence"])
+
+
+class PriceHistoryDays(IntEnum):
+    DAYS_7 = 7
+    DAYS_30 = 30
+    DAYS_90 = 90
 
 
 class _S(BaseModel):
@@ -46,6 +54,29 @@ class PlanIn(_S):
     max_age_days: int = Field(default=30, ge=1, le=180)
 
 
+class PriceHistoryPoint(_S):
+    observed_at: datetime
+    price_minor: int
+    market_id: str | None
+    market: str | None
+    report_count: int
+
+
+class PriceHistoryOut(_S):
+    product: str
+    unit: str | None
+    days: PriceHistoryDays
+    source_date: date | None
+    report_count: int
+    confidence: Literal["high", "medium", "low"] | None
+    median_price_minor: int | None
+    lowest_price_minor: int | None
+    highest_price_minor: int | None
+    thin_data: bool
+    reason: str
+    points: list[PriceHistoryPoint]
+
+
 def _market(m: Market) -> dict[str, Any]:
     return {"id": m.id, "name": m.name, "city": m.city, "state": m.state,
             "latitude": m.latitude, "longitude": m.longitude}
@@ -68,6 +99,21 @@ async def report_price(market_id: str, payload: PriceIn, user: User = Depends(ge
                        db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     r = await service.report_price(db, user, market_id, payload.model_dump())
     return {"id": r.id, "product": r.product_name, "unit": r.unit, "price_minor": r.price_minor, "observed_at": r.observed_at}
+
+
+@router.get("/markets/price-history", response_model=PriceHistoryOut)
+async def market_price_history(
+    product: str = Query(..., min_length=1, max_length=160),
+    unit: str | None = Query(default=None, min_length=1, max_length=16),
+    days: PriceHistoryDays = Query(default=PriceHistoryDays.DAYS_30),
+    market_id: str | None = Query(default=None, max_length=36),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Daily price history from exact product-key matches in trader reports."""
+    return await service.price_history(
+        db, product=product, unit=unit, days=int(days), market_id=market_id
+    )
 
 
 @router.get("/markets/{market_id}/prices")

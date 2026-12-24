@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, StyleSheet, Text, TouchableOpacity, View, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { StackActions } from '@react-navigation/native';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
@@ -14,6 +14,7 @@ import { useResponsive } from '@utils/scaling';
 import type { LoginCredentials, LoginIdentifierType } from '@services/api';
 import { AuthLayout } from './AuthLayout';
 import { GoogleLogo } from './AuthShared';
+import { AgeAssuranceNotice } from './AgeAssuranceNotice';
 
 
 interface LoginScreenProps {
@@ -226,6 +227,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             </TouchableOpacity>}
           </View>
 
+          <AgeAssuranceNotice countryCode={countryCode} />
+
           {mode === 'phone' && countryCode !== 'NG' && (
             <View style={styles.regionNote}>
               <Ionicons
@@ -326,17 +329,19 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 {oauthLoading === 'google' ? 'Connecting…' : 'Google'}
               </Text>
             </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.socialButton}
-              onPress={() => runOAuth('apple')}
-              disabled={oauthLoading !== null}
-              activeOpacity={0.8}
-            >
-              <Ionicons name="logo-apple" size={scaleFont(17)} color={authTokens.colors.textPrimary} />
-              <Text style={styles.socialText}>
-                {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
-              </Text>
-            </TouchableOpacity>
+            {Platform.OS === 'ios' ? (
+              <TouchableOpacity
+                style={styles.socialButton}
+                onPress={() => runOAuth('apple')}
+                disabled={oauthLoading !== null}
+                activeOpacity={0.8}
+              >
+                <Ionicons name="logo-apple" size={scaleFont(17)} color={authTokens.colors.textPrimary} />
+                <Text style={styles.socialText}>
+                  {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
           </View>
         </View>
       </AuthLayout>

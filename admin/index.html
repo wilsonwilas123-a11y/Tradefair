@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>TradeFair Admin</title>
+    <link rel="stylesheet" href="./styles.css">
+  </head>
+  <body>
+    <main id="app">
+      <section class="login-card" id="loginView">
+        <div class="brand">TradeFair Admin</div>
+        <p class="muted">Separate administrator console</p>
+        <form id="loginForm">
+          <label>Phone or email
+            <input id="identifier" autocomplete="username" required>
+          </label>
+          <label>Password
+            <input id="password" type="password" autocomplete="current-password" required>
+          </label>
+          <button type="submit">Sign in</button>
+        </form>
+        <p id="loginError" class="error" role="alert"></p>
+      </section>
+
+      <section id="adminView" hidden>
+        <header>
+          <div>
+            <div class="brand">TradeFair Admin</div>
+            <div id="adminName" class="muted"></div>
+          </div>
+          <button class="secondary" id="logoutButton">Sign out</button>
+        </header>
+
+        <section id="challengeView" class="card" hidden>
+          <h2>Security code required</h2>
+          <p>Enter the 6-digit code from your authenticator.</p>
+          <form id="challengeForm">
+            <input id="challengeCode" class="totp" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required>
+            <button type="submit">Continue</button>
+          </form>
+        </section>
+
+        <div id="adminContent" hidden>
+          <section class="card">
+            <h2>Dashboard</h2>
+            <div id="counts" class="counts"></div>
+          </section>
+
+          <section class="card">
+            <h2>Feature switches</h2>
+            <div id="switches"></div>
+          </section>
+
+          <section class="card">
+            <h2>Audit</h2>
+            <div id="audit"></div>
+          </section>
+
+          <section class="card">
+            <h2>Two-factor authentication</h2>
+            <div id="twoFactorStatus"></div>
+            <button id="setupTwoFactor">Set up 2FA</button>
+            <div id="setupBox" hidden>
+              <label>Setup secret
+                <input id="setupSecret" readonly>
+              </label>
+              <label>Authenticator code
+                <input id="verifyCode" class="totp" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="000000">
+              </label>
+              <button id="verifyTwoFactor">Verify and enable</button>
+            </div>
+            <div id="disableBox" hidden>
+              <label>Current authenticator code
+                <input id="disableCode" class="totp" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="000000">
+              </label>
+              <button class="danger" id="disableTwoFactor">Disable 2FA</button>
+            </div>
+          </section>
+
+          <p id="adminError" class="error" role="alert"></p>
+        </div>
+      </section>
+    </main>
+    <script src="./config.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>

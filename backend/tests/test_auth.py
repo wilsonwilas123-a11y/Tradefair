@@ -29,6 +29,9 @@ async def _register(
             "full_name": full_name,
             "password": password,
             "email": email,
+            "date_of_birth": "1990-01-01",
+            "terms_accepted": True,
+            "privacy_accepted": True,
         },
     )
     assert resp.status_code == 201, resp.text
@@ -72,6 +75,9 @@ async def test_signup_requires_both_phone_and_email(client: AsyncClient) -> None
             "phone": "08031234567",
             "full_name": "Adaeze Okafor",
             "password": PASSWORD,
+            "date_of_birth": "1990-01-01",
+            "terms_accepted": True,
+            "privacy_accepted": True,
         },
     )
     assert missing_email.status_code == 422
@@ -82,6 +88,9 @@ async def test_signup_requires_both_phone_and_email(client: AsyncClient) -> None
             "email": "adaeze@example.com",
             "full_name": "Adaeze Okafor",
             "password": PASSWORD,
+            "date_of_birth": "1990-01-01",
+            "terms_accepted": True,
+            "privacy_accepted": True,
         },
     )
     assert missing_phone.status_code == 422

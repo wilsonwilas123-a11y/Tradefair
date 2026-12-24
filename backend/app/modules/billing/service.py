@@ -105,6 +105,16 @@ async def create_plan(
     await db.flush()
     for feature in dict.fromkeys(features):  # dedupe, keep order
         db.add(PlanFeature(plan_id=plan.id, feature_key=feature))
+    from app.modules.admin.service import append_audit
+
+    await append_audit(
+        db,
+        actor,
+        action="billing_plan.created",
+        entity_type="plan",
+        entity_id=plan.id,
+        detail={"key": key, "is_default": is_default, "feature_count": len(set(features))},
+    )
     await db.commit()
     await db.refresh(plan)
     return plan
@@ -177,6 +187,20 @@ async def set_override(
     await audit_entitlement(
         db, user_id, f"override.{effect}", decision, actor_id=actor.id
     )
+    from app.modules.admin.service import append_audit
+
+    await append_audit(
+        db,
+        actor,
+        action="entitlement_override.created",
+        entity_type="entitlement_override",
+        entity_id=override.id,
+        detail={
+            "user_id": user_id,
+            "effect": effect,
+            "expires_at": override.expires_at.isoformat() if override.expires_at else None,
+        },
+    )
     await db.commit()
     await db.refresh(override)
     return override
@@ -193,6 +217,16 @@ async def revoke_override(db: AsyncSession, actor: User, override_id: str) -> No
     if target is not None:
         decision = await evaluate_entitlements(db, target)
         await audit_entitlement(db, target.id, "override.revoked", decision, actor_id=actor.id)
+    from app.modules.admin.service import append_audit
+
+    await append_audit(
+        db,
+        actor,
+        action="entitlement_override.revoked",
+        entity_type="entitlement_override",
+        entity_id=override.id,
+        detail={"user_id": override.user_id},
+    )
     await db.commit()
 
 

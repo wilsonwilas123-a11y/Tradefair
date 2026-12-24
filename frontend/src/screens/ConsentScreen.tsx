@@ -14,6 +14,7 @@ import { ActivityIndicator, ScrollView, StyleSheet, Switch, Text, TouchableOpaci
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
+import { useAppLocale } from '../i18n';
 import { apiService } from '../services/api';
 import { setBandwidthConsent } from '../services/bandwidth';
 
@@ -24,6 +25,7 @@ type Props = { navigation: NavigationProp<any>; onDone?: () => void };
 
 function Panel(props: Props) {
   const c = useTradeFairColors();
+  const { t } = useAppLocale();
   const s = makeStyles(c);
   const [loading, setLoading] = useState(true);
   const [sharing, setSharing] = useState(false);
@@ -51,11 +53,11 @@ function Panel(props: Props) {
       // Roll the switch back rather than showing a choice the server refused.
       if (kind === 'bandwidth_sharing') setSharing(!granted);
       else setMarketing(!granted);
-      setStatus(res.error ?? 'Could not save your choice. Check your connection.');
+      setStatus(res.error ?? t('consentSaveError'));
       return;
     }
     if (kind === 'bandwidth_sharing') setBandwidthConsent(granted);
-    setStatus(granted ? 'Saved. You can change this any time.' : 'Saved. Sharing is off.');
+    setStatus(granted ? t('consentSavedOn') : t('consentSavedOff'));
   };
 
   const choose = async (granted: boolean) => {
@@ -75,32 +77,29 @@ function Panel(props: Props) {
     <SafeAreaView style={s.safe}>
       <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
         <Text accessibilityRole="header" style={[typography.headlineMd, { color: c.onSurface }]}>
-          Keep TradeFair free
+          {t('consentTitle')}
         </Text>
         <Text style={[typography.bodyMd, { color: c.onSurfaceVariant }]}>
-          TradeFair is free for every business with a +234 number. Instead of selling your customers
-          ads, we can use a small amount of internet capacity your phone is not using, only while
-          TradeFair is open on screen. It stops the moment you close the app, so your battery and
-          your data bundle are not touched in the background.
+          {t('consentIntro')}
         </Text>
 
         {!sharing && (
           <View style={s.card}>
-            <Text style={[typography.titleMd, { color: c.onSurface }]}>Your choice</Text>
+            <Text style={[typography.titleMd, { color: c.onSurface }]}>{t('consentYourChoice')}</Text>
             <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
-              Both answers keep every ledger, marketplace and chat feature working exactly the same.
+              {t('consentChoiceNote')}
             </Text>
             <View style={s.choiceRow}>
               <TouchableOpacity style={s.choice} onPress={() => choose(true)} accessibilityRole="button">
-                <Text style={[typography.labelLg, { color: c.primary }]}>Yes, help keep it free</Text>
+                <Text style={[typography.labelLg, { color: c.primary }]}>{t('consentYesTitle')}</Text>
                 <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
-                  Unlocks Advanced Business Insights
+                  {t('consentYesSub')}
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity style={s.choice} onPress={() => choose(false)} accessibilityRole="button">
-                <Text style={[typography.labelLg, { color: c.onSurface }]}>No, keep my bandwidth</Text>
+                <Text style={[typography.labelLg, { color: c.onSurface }]}>{t('consentNoTitle')}</Text>
                 <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
-                  Everything else stays free too
+                  {t('consentNoSub')}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -109,27 +108,25 @@ function Panel(props: Props) {
 
         {sharing && (
           <View style={s.card}>
-            <Text style={[typography.titleMd, { color: c.onSurface }]}>Advanced Business Insights</Text>
+            <Text style={[typography.titleMd, { color: c.onSurface }]}>{t('consentInsightsTitle')}</Text>
             <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
-              Stock forecasts, demand trends, profit by product and purchasing suggestions — the
-              numbers your ledger already holds, worked out on your side and shown with the inputs
-              that produced them.
+              {t('consentInsightsDesc')}
             </Text>
             <TouchableOpacity
               style={s.primaryBtn}
               onPress={() => props.navigation.navigate('Insights')}
               accessibilityRole="button"
             >
-              <Text style={[typography.labelLg, { color: c.onPrimary }]}>Open insights</Text>
+              <Text style={[typography.labelLg, { color: c.onPrimary }]}>{t('consentOpenInsights')}</Text>
             </TouchableOpacity>
           </View>
         )}
 
         <View style={s.row}>
           <View style={s.rowText}>
-            <Text style={[typography.titleMd, { color: c.onSurface }]}>Share unused bandwidth</Text>
+            <Text style={[typography.titleMd, { color: c.onSurface }]}>{t('consentShareTitle')}</Text>
             <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
-              Foreground only. Switch off here at any time.
+              {t('consentShareSub')}
             </Text>
           </View>
           <Switch
@@ -137,16 +134,16 @@ function Panel(props: Props) {
             disabled={busy}
             onValueChange={(v) => save('bandwidth_sharing', v)}
             accessibilityRole="switch"
-            accessibilityLabel="Share unused bandwidth while the app is open"
+            accessibilityLabel={t('consentShareA11y')}
             accessibilityState={{ checked: sharing, disabled: busy }}
           />
         </View>
 
         <View style={s.row}>
           <View style={s.rowText}>
-            <Text style={[typography.titleMd, { color: c.onSurface }]}>Occasional product updates</Text>
+            <Text style={[typography.titleMd, { color: c.onSurface }]}>{t('consentMarketingTitle')}</Text>
             <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
-              News about TradeFair features. Never third-party offers.
+              {t('consentMarketingSub')}
             </Text>
           </View>
           <Switch
@@ -154,7 +151,7 @@ function Panel(props: Props) {
             disabled={busy}
             onValueChange={(v) => save('marketing', v)}
             accessibilityRole="switch"
-            accessibilityLabel="Occasional product updates"
+            accessibilityLabel={t('consentMarketingTitle')}
             accessibilityState={{ checked: marketing, disabled: busy }}
           />
         </View>
@@ -166,11 +163,10 @@ function Panel(props: Props) {
         )}
 
         <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
-          Your answer is stored against wording version {CONSENT_VERSION}. We never sell contact
-          details, and no bandwidth is shared before you switch this on.
+          {t('consentVersionNote', { version: CONSENT_VERSION })}
         </Text>
         <TouchableOpacity style={s.done} onPress={() => (props.onDone ? props.onDone() : props.navigation.goBack())}>
-          <Text style={[typography.labelLg, { color: c.primary }]}>Done</Text>
+          <Text style={[typography.labelLg, { color: c.primary }]}>{t('consentDone')}</Text>
         </TouchableOpacity>
       </ScrollView>
     </SafeAreaView>

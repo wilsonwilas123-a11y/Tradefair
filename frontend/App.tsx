@@ -47,10 +47,16 @@ import TeamInviteScreen from './src/screens/TeamInviteScreen';
 import InvitationCodeScreen from './src/screens/InvitationCodeScreen';
 import { rootStage } from './src/navigation/rootStage';
 import { ConsentScreen } from './src/screens/ConsentScreen';
+import { AgePolicyGateScreen } from './src/screens/AgePolicyGateScreen';
+import { PolicyScreen } from './src/screens/PolicyScreen';
 import { DeliveryScreen } from './src/screens/market/DeliveryScreen';
 import { InsightsScreen } from './src/screens/market/InsightsScreen';
 import { MarketIntelScreen } from './src/screens/market/MarketIntelScreen';
 import { CalculatorScreen } from './src/screens/CalculatorScreen';
+import { AssistantScreen } from './src/screens/AssistantScreen';
+import { AISettingsScreen } from './src/screens/AISettingsScreen';
+import { LanguageSettingsScreen } from './src/screens/LanguageSettingsScreen';
+import { LocaleProvider, useAppLocale } from './src/i18n';
 import { setBandwidthForeground } from './src/services/bandwidth';
 import { flush, listOps, resetOutbox } from './src/services/outbox';
 import { countUnsynced } from './src/utils/outbox';
@@ -63,8 +69,16 @@ function flushOutbox(businessId?: string): Promise<unknown> {
   return flush(businessId).catch(() => undefined);
 }
 import { apiService, buyerScopeFor } from './src/services/api';
+import { getAppleCredential, getGoogleCredential, signOutGoogle } from './src/services/socialAuth';
 import type { BusinessSetupFormData } from './src/types/design-system.types';
-import type { LoginCredentials, SignupData, User } from './src/services/api';
+import type {
+  AgePolicyFields,
+  AgePolicyStatus,
+  LoginCredentials,
+  OAuthLoginData,
+  SignupData,
+  User,
+} from './src/services/api';
 
 const Stack = createNativeStackNavigator();
 
@@ -77,8 +91,11 @@ function TradeFairStatusBar() {
   return <StatusBar barStyle={colors === darkColors ? 'light-content' : 'dark-content'} />;
 }
 
-function App(): React.JSX.Element {
+function AppContent(): React.JSX.Element {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [agePolicyComplete, setAgePolicyComplete] = useState(false);
+  // Unknown is treated as teen-safe until the server confirms the account's status.
+  const [serverIsUnder18, setServerIsUnder18] = useState(true);
   const [isRestoringSession, setIsRestoringSession] = useState(true);
   const [hasCompletedLaunchIntro, setHasCompletedLaunchIntro] = useState(false);
   // Driven by the server's `is_phone_verified`, not by a local "we showed the
@@ -139,6 +156,18 @@ function App(): React.JSX.Element {
   // and one that re-subscribes 40 times a minute.
   const buyerScope = buyerUser ? buyerScopeFor(buyerUser.id) : null;
 
+  const refreshAgePolicyStatus = async (): Promise<AgePolicyStatus> => {
+    const response = await apiService.getAgePolicyStatus();
+    if (response.success && response.data) {
+      setAgePolicyComplete(response.data.complete);
+      setServerIsUnder18(response.data.is_under_18);
+      return response.data;
+    }
+    setAgePolicyComplete(false);
+    setServerIsUnder18(true);
+    return { complete: false, is_under_18: true };
+  };
+
   // Lock-screen state. `lockDue` is decided once per launch from what the device remembers;
   // `offlineSession` marks a session that was opened by the stored verifier rather than by the server,
   // which is the difference between showing a stale-data notice and pretending everything is live.
@@ -197,6 +226,7 @@ function App(): React.JSX.Element {
         return;
       }
       setBuyerUser(restoredUser);
+      if (restoredUser) await refreshAgePolicyStatus();
       const business =
         restoredUser !== null ? await loadBusiness().catch(() => null) : null;
       if (!mounted) {
@@ -263,6 +293,7 @@ function App(): React.JSX.Element {
     setSyncScope({ userId: identity.userId ?? null, businessId: identity.businessId ?? null });
     const fresh = await apiService.restoreSession().catch(() => null);
     if (fresh) {
+      await refreshAgePolicyStatus();
       setBuyerUser(fresh);
       setIsAuthenticated(true);
       setPhoneVerified(fresh.is_phone_verified === true);
@@ -285,6 +316,7 @@ function App(): React.JSX.Element {
   const handleLogin = async (credentials: LoginCredentials) => {
     const response = await apiService.login(credentials);
     if (response.success && response.data) {
+      await refreshAgePolicyStatus();
       setBuyerUser(response.data.user);
       // The queue belongs to this account from now on, and the device gets a fresh verifier: the password
       // that just worked at the server is the one worth checking offline.
@@ -318,23 +350,60 @@ function App(): React.JSX.Element {
     }
   };
 
-  const handleGoogleLogin = async () => {
-    Alert.alert('Coming soon', 'Google Sign-In is unavailable in the Expo Go preview.');
+  const finishSocialLogin = async (
+    credential: OAuthLoginData | null,
+    policy?: AgePolicyFields,
+  ) => {
+    if (!credential) return; // The person closed the sheet.
+    const response = await apiService.oauthLogin(policy ? { ...credential, ...policy } : credential);
+    if (!response.success || !response.data) {
+      throw new Error(response.error || 'Sign-in failed');
+    }
+    const user = response.data.user;
+    await refreshAgePolicyStatus();
+    // There is no password to verify offline, and another trader's lock must not carry over.
+    await clearLock();
+    setBuyerUser(user);
+    setSyncScope({ userId: user.id, businessId: null });
+    const business = joinIntent ? null : await loadBusiness().catch(() => null);
+    if (business) setCurrentBusiness(business);
+    setSyncScope({ userId: user.id, businessId: business?.id ?? null });
+    setLockDue(false);
+    setOfflineSession(false);
+    setIsAuthenticated(true);
+    setPhoneVerified(user.is_phone_verified === true);
   };
 
-  const handleAppleLogin = async () => {
-    Alert.alert('Coming soon', 'Apple Sign-In is unavailable in the Expo Go preview.');
-  };
+  const handleGoogleLogin = async () => finishSocialLogin(await getGoogleCredential());
+  const handleAppleLogin = async () => finishSocialLogin(await getAppleCredential());
+  const handleGoogleSignup = async (policy: AgePolicyFields) =>
+    finishSocialLogin(await getGoogleCredential(), policy);
+  const handleAppleSignup = async (policy: AgePolicyFields) =>
+    finishSocialLogin(await getAppleCredential(), policy);
 
   const handleSignup = async (data: SignupData) => {
     const response = await apiService.signup(data);
     if (response.success && response.data) {
+      // Registration cannot succeed without all policy fields; this is the server's derived age.
+      setAgePolicyComplete(true);
+      setServerIsUnder18(response.data.user.is_under_18 ?? true);
       setBuyerUser(response.data.user);
       if (buyerMode) setShowBuyerSetup(true);
       setIsAuthenticated(true);
       setPhoneVerified(response.data.user.is_phone_verified === true);
     } else {
       throw new Error(response.error || 'Signup failed');
+    }
+  };
+
+  const handleAgePolicyComplete = async (fields: AgePolicyFields) => {
+    const response = await apiService.setAgePolicy(fields);
+    if (!response.success) {
+      throw new Error(response.error || 'Could not save your age and policy choices.');
+    }
+    const status = await refreshAgePolicyStatus();
+    if (!status.complete) {
+      throw new Error('Age details are still unconfirmed. Please try again or contact support.');
     }
   };
 
@@ -429,7 +498,10 @@ function App(): React.JSX.Element {
     setLockDue(false);
     setOfflineSession(false);
     await apiService.logout();
+    await signOutGoogle();
     setIsAuthenticated(false);
+    setAgePolicyComplete(false);
+    setServerIsUnder18(true);
     setPhoneVerified(false);
     setCurrentBusiness(null);
     setJoinIntent(false);
@@ -513,6 +585,34 @@ function App(): React.JSX.Element {
     );
   }
 
+  if (isAuthenticated && !agePolicyComplete) {
+    return (
+      <SafeAreaProvider>
+        <TradeFairStatusBar />
+        <NavigationContainer>
+          <Stack.Navigator
+            screenOptions={{
+              headerShown: false,
+              gestureEnabled: true,
+              animation: 'slide_from_right',
+            }}
+          >
+            <Stack.Screen name="AgePolicy">
+              {(props) => (
+                <AgePolicyGateScreen
+                  {...props}
+                  onComplete={handleAgePolicyComplete}
+                  onLogout={handleLogout}
+                />
+              )}
+            </Stack.Screen>
+            <Stack.Screen name="Policy" component={PolicyScreen as never} />
+          </Stack.Navigator>
+        </NavigationContainer>
+      </SafeAreaProvider>
+    );
+  }
+
   const baseStage = rootStage({
     isAuthenticated,
     hasBusiness: currentBusiness !== null,
@@ -547,7 +647,13 @@ function App(): React.JSX.Element {
   // Screens shared by the buyer-only area and the business workspace.
   const marketScreens = (onLogout?: () => void) => [
     <Stack.Screen key="MarketHome" name="MarketHome">
-      {(props) => <MarketHomeScreen {...props} onLogout={onLogout} />}
+      {(props) => (
+        <MarketHomeScreen
+          {...props}
+          onLogout={onLogout}
+          serverIsUnder18={serverIsUnder18}
+        />
+      )}
     </Stack.Screen>,
     <Stack.Screen key="ListingDetail" name="ListingDetail" component={ListingDetailScreen as never} />,
     <Stack.Screen key="SellerPage" name="SellerPage" component={SellerPageScreen as never} />,
@@ -557,6 +663,8 @@ function App(): React.JSX.Element {
     <Stack.Screen key="OrderDetail" name="OrderDetail" component={OrderDetailScreen as never} />,
     <Stack.Screen key="Messages" name="Messages" component={ChatInboxScreen} />,
     <Stack.Screen key="ChatThread" name="ChatThread" component={ChatThreadScreen as never} />,
+    <Stack.Screen key="LanguageSettings" name="LanguageSettings" component={LanguageSettingsScreen as never} />,
+    <Stack.Screen key="AISettings" name="AISettings" component={AISettingsScreen as never} />,
   ];
 
   return (
@@ -583,6 +691,7 @@ function App(): React.JSX.Element {
               <Stack.Screen name="Marketplace">
                 {(props) => <MarketplaceScreen {...props} onBuyerSelected={() => setBuyerMode(true)} />}
               </Stack.Screen>
+              <Stack.Screen name="LanguageSettings" component={LanguageSettingsScreen as never} />
               <Stack.Screen name="RoleSelection">
                 {(props) => (
                   <RoleSelectionScreen
@@ -612,6 +721,8 @@ function App(): React.JSX.Element {
                     {...props}
                     role="business"
                     onSignup={handleSignup}
+                    onGoogleSignup={handleGoogleSignup}
+                    onAppleSignup={handleAppleSignup}
                   />
                 )}
               </Stack.Screen>
@@ -641,9 +752,12 @@ function App(): React.JSX.Element {
                     {...props}
                     role="buyer"
                     onSignup={handleSignup}
+                    onGoogleSignup={handleGoogleSignup}
+                    onAppleSignup={handleAppleSignup}
                   />
                 )}
               </Stack.Screen>
+              <Stack.Screen name="Policy" component={PolicyScreen as never} />
             </>
           ) : stage === 'buyerSetup' ? (
             <Stack.Screen name="BuyerProfileSetup">
@@ -652,9 +766,13 @@ function App(): React.JSX.Element {
                 onBusiness={() => { setShowBuyerSetup(false); openMerchantWorkspace(); }} />}
             </Stack.Screen>
           ) : stage === 'buyer' ? (
-            <Stack.Screen name="BuyerMarket">
-              {(props) => <MarketplaceScreen {...props} buyer user={buyerUser} onLogout={handleLogout} onBusiness={openMerchantWorkspace} onEditProfile={() => setShowBuyerSetup(true)} />}
-            </Stack.Screen>
+            <>
+              <Stack.Screen name="BuyerMarket">
+                {(props) => <MarketplaceScreen {...props} buyer user={buyerUser} onLogout={handleLogout} onBusiness={openMerchantWorkspace} onEditProfile={() => setShowBuyerSetup(true)} />}
+              </Stack.Screen>
+              <Stack.Screen name="LanguageSettings" component={LanguageSettingsScreen as never} />
+              <Stack.Screen name="AISettings" component={AISettingsScreen as never} />
+            </>
           ) : stage === 'joining' ? (
             <Stack.Screen name="InvitationCode">
               {() => (
@@ -684,6 +802,9 @@ function App(): React.JSX.Element {
                     businessId={currentBusiness.id}
                   />
                 )}
+              </Stack.Screen>
+              <Stack.Screen name="Assistant">
+                {(props) => <AssistantScreen {...props} businessId={currentBusiness.id} />}
               </Stack.Screen>
               <Stack.Screen name="WorkspaceMarket">
                 {(props) => <MarketplaceScreen {...props} workspace onLogout={handleLogout} onBuyerMode={openBuyerMarketplace} />}
@@ -770,9 +891,17 @@ function App(): React.JSX.Element {
   );
 }
 
-export default App;
+function LocaleDirectionRoot(): React.JSX.Element {
+  const { isRTL } = useAppLocale();
+  return <View style={[styles.appLocaleRoot, { direction: isRTL ? 'rtl' : 'ltr' }]}><AppContent /></View>;
+}
+
+export default function App(): React.JSX.Element {
+  return <LocaleProvider><LocaleDirectionRoot /></LocaleProvider>;
+}
 
 const styles = StyleSheet.create({
+  appLocaleRoot: { flex: 1 },
   loadingScreen: {
     flex: 1,
     alignItems: 'center',

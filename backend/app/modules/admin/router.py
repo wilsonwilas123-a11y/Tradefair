@@ -1,0 +1,104 @@
+from fastapi import APIRouter, Depends, Query, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.deps import require_admin, require_admin_identity
+from app.db.session import get_db
+from app.modules.admin import service
+from app.modules.admin.schemas import (
+    AdminAuditOut,
+    AdminDashboardOut,
+    AdminTwoFactorSetupOut,
+    AdminTwoFactorChallengeOut,
+    AdminTwoFactorVerifyIn,
+    FeatureSwitchOut,
+    FeatureSwitchUpdate,
+)
+from app.modules.auth.models import User
+
+router = APIRouter(prefix="/admin", tags=["Administration"])
+
+
+@router.get("/dashboard", response_model=AdminDashboardOut)
+async def get_dashboard(
+    _: User = Depends(require_admin), db: AsyncSession = Depends(get_db)
+) -> AdminDashboardOut:
+    return AdminDashboardOut(**await service.dashboard(db))
+
+
+@router.get("/switches", response_model=list[FeatureSwitchOut])
+async def get_switches(
+    _: User = Depends(require_admin), db: AsyncSession = Depends(get_db)
+) -> list[FeatureSwitchOut]:
+    return [FeatureSwitchOut.model_validate(row) for row in await service.list_switches(db)]
+
+
+@router.get("/switches/{key}", response_model=FeatureSwitchOut)
+async def get_switch(
+    key: str, _: User = Depends(require_admin), db: AsyncSession = Depends(get_db)
+) -> FeatureSwitchOut:
+    return FeatureSwitchOut.model_validate(await service.get_switch(db, key))
+
+
+@router.patch("/switches/{key}", response_model=FeatureSwitchOut)
+async def patch_switch(
+    key: str,
+    payload: FeatureSwitchUpdate,
+    actor: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> FeatureSwitchOut:
+    return FeatureSwitchOut.model_validate(
+        await service.update_switch(db, actor, key, payload.enabled)
+    )
+
+
+@router.get("/audit", response_model=list[AdminAuditOut])
+async def get_audit(
+    actor_id: str | None = None,
+    action: str | None = Query(default=None, min_length=1, max_length=80),
+    limit: int = Query(default=50, ge=1, le=200),
+    _: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> list[AdminAuditOut]:
+    rows = await service.list_audit(db, actor_id=actor_id, action=action, limit=limit)
+    return [AdminAuditOut.model_validate(row) for row in rows]
+
+
+@router.post("/2fa/setup", response_model=AdminTwoFactorSetupOut)
+async def setup_two_factor(
+    response: Response,
+    actor: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> AdminTwoFactorSetupOut:
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    return AdminTwoFactorSetupOut(**await service.begin_two_factor(db, actor))
+
+
+@router.post("/2fa/verify", status_code=status.HTTP_204_NO_CONTENT)
+async def verify_two_factor(
+    payload: AdminTwoFactorVerifyIn,
+    actor: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    await service.confirm_two_factor(db, actor, payload.code)
+
+
+@router.post("/2fa/challenge", response_model=AdminTwoFactorChallengeOut)
+async def challenge_two_factor(
+    payload: AdminTwoFactorVerifyIn,
+    actor: User = Depends(require_admin_identity),
+    db: AsyncSession = Depends(get_db),
+) -> AdminTwoFactorChallengeOut:
+    challenge, expires_in = await service.create_admin_challenge(db, actor, payload.code)
+    return AdminTwoFactorChallengeOut(challenge=challenge, expires_in=expires_in)
+
+
+@router.post("/2fa/disable", status_code=status.HTTP_204_NO_CONTENT)
+async def disable_two_factor(
+    payload: AdminTwoFactorVerifyIn,
+    actor: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> None:
+    # require_admin verifies the header as the active access challenge; the body
+    # code is independently consumed to protect the security-setting mutation.
+    await service.disable_two_factor(db, actor, payload.code)

@@ -2,12 +2,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, FlatList, Image, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import type { NavigationProp } from '@react-navigation/native';
+import { MaterialIcons } from '@expo/vector-icons';
+import type { NavigationProp, ParamListBase } from '@react-navigation/native';
 import { colors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { apiService } from '../../services/api';
 import type { MarketListing, SellerSummary } from '../../services/api';
 import { Chip, Header, styles } from './common';
+import { AdBox } from '../../ads/AdBox';
+import { useFeedAd } from '../../ads/useFeedAd';
+import { AD_AFTER_ITEMS } from '../../ads/adConfig';
+import { useAppLocale } from '../../i18n';
 
 const PAGE = 20;
 const SORTS = [
@@ -16,9 +21,15 @@ const SORTS = [
   { id: 'price_desc', label: 'Price: high' },
 ];
 
-export const MarketHomeScreen: React.FC<{ navigation: NavigationProp<any>; onLogout?: () => void }> = ({
+export const MarketHomeScreen: React.FC<{
+  navigation: NavigationProp<ParamListBase>;
+  onLogout?: () => void;
+  /** Derived from the authenticated server age-policy status; defaults to teen-safe. */
+  serverIsUnder18?: boolean;
+}> = ({
   navigation,
   onLogout,
+  serverIsUnder18 = true,
 }) => {
   const [mode, setMode] = useState<'products' | 'sellers'>('products');
   const [q, setQ] = useState('');
@@ -32,6 +43,10 @@ export const MarketHomeScreen: React.FC<{ navigation: NavigationProp<any>; onLog
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { t } = useAppLocale();
+
+  const ad = useFeedAd(items.length > 0, serverIsUnder18);
+  const adIndex = Math.min(AD_AFTER_ITEMS, items.length) - 1;
 
   useEffect(() => {
     apiService.listCategories().then((r) => r.data && setCategories(r.data.map((c) => c.category)));
@@ -81,6 +96,10 @@ export const MarketHomeScreen: React.FC<{ navigation: NavigationProp<any>; onLog
                 <Text style={styles.link}>Log out</Text>
               </TouchableOpacity>
             ) : null}
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('languageSettings')}
+              onPress={() => navigation.navigate('LanguageSettings')} style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}>
+              <MaterialIcons name="language" size={22} color="#006D35" />
+            </TouchableOpacity>
           </View>
         }
       />
@@ -120,44 +139,48 @@ export const MarketHomeScreen: React.FC<{ navigation: NavigationProp<any>; onLog
         ListEmptyComponent={
           loading ? <ActivityIndicator color={colors.primary} /> : <Text style={styles.empty}>{error ?? 'Nothing found.'}</Text>
         }
-        renderItem={({ item }) =>
-          'id' in item ? (
-            <TouchableOpacity
-              style={[styles.card, styles.row]}
-              onPress={() => navigation.navigate('ListingDetail', { listingId: item.id })}
-            >
-              {item.photos[0] ? (
-                <Image source={{ uri: apiService.mediaUrl(item.photos[0].url) }} style={{ width: 64, height: 64, borderRadius: 10 }} />
-              ) : null}
-              <View style={styles.flex}>
-                <Text style={styles.text}>{item.name}</Text>
+        extraData={ad}
+        renderItem={({ item, index }) => (
+          <View style={{ gap: 12 }}>
+            {'id' in item ? (
+              <TouchableOpacity
+                style={[styles.card, styles.row]}
+                onPress={() => navigation.navigate('ListingDetail', { listingId: item.id })}
+              >
+                {item.photos[0] ? (
+                  <Image source={{ uri: apiService.mediaUrl(item.photos[0].url) }} style={{ width: 64, height: 64, borderRadius: 10 }} />
+                ) : null}
+                <View style={styles.flex}>
+                  <Text style={styles.text}>{item.name}</Text>
+                  <Text style={styles.muted}>
+                    {item.seller.name}
+                    {item.seller.city ? ` · ${item.seller.city}` : ''}
+                  </Text>
+                  <Text style={styles.price}>
+                    {item.retail_price_minor != null ? formatNaira(item.retail_price_minor / 100) : 'Ask for price'}
+                    {item.wholesale_tiers.length ? '  · wholesale' : ''}
+                    {item.in_stock ? '' : '  · out of stock'}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                style={styles.card}
+                onPress={() => navigation.navigate('SellerPage', { sellerCode: item.seller_code })}
+              >
+                <Text style={styles.text}>
+                  {item.name}
+                  {item.verified ? '  ✓' : ''}
+                </Text>
                 <Text style={styles.muted}>
-                  {item.seller.name}
-                  {item.seller.city ? ` · ${item.seller.city}` : ''}
+                  {[item.city, item.state].filter(Boolean).join(', ')} · {item.listings} products
                 </Text>
-                <Text style={styles.price}>
-                  {item.retail_price_minor != null ? formatNaira(item.retail_price_minor / 100) : 'Ask for price'}
-                  {item.wholesale_tiers.length ? '  · wholesale' : ''}
-                  {item.in_stock ? '' : '  · out of stock'}
-                </Text>
-              </View>
-            </TouchableOpacity>
-          ) : (
-            <TouchableOpacity
-              style={styles.card}
-              onPress={() => navigation.navigate('SellerPage', { sellerCode: item.seller_code })}
-            >
-              <Text style={styles.text}>
-                {item.name}
-                {item.verified ? '  ✓' : ''}
-              </Text>
-              <Text style={styles.muted}>
-                {[item.city, item.state].filter(Boolean).join(', ')} · {item.listings} products
-              </Text>
-              {item.tagline ? <Text style={styles.muted}>{item.tagline}</Text> : null}
-            </TouchableOpacity>
-          )
-        }
+                {item.tagline ? <Text style={styles.muted}>{item.tagline}</Text> : null}
+              </TouchableOpacity>
+            )}
+            {index === adIndex ? <AdBox ad={ad} /> : null}
+          </View>
+        )}
       />
     </SafeAreaView>
   );

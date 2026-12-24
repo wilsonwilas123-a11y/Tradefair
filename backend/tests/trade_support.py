@@ -38,6 +38,9 @@ async def register_verified(
             "full_name": full_name,
             "password": PASSWORD,
             "country_code": country_code,
+            "date_of_birth": "1990-01-01",
+            "terms_accepted": True,
+            "privacy_accepted": True,
         },
     )
     assert resp.status_code == 201, resp.text

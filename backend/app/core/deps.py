@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Callable
 
-from fastapi import Depends, HTTPException, Path, Request, status
+from fastapi import Depends, Header, HTTPException, Path, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
 from sqlalchemy import select
@@ -11,6 +11,7 @@ from sqlalchemy.orm import selectinload
 from app.core.entitlements import evaluate as evaluate_entitlements
 from app.core.security import decode_token
 from app.core.time import utc_now
+from app.core.rate_limit import login_attempt_limiter
 from app.db.session import get_db
 from app.modules.auth.models import User, UserSession
 from app.modules.businesses.models import Business, BusinessMembership, Invitation
@@ -235,16 +236,52 @@ def require_feature(feature: str) -> Callable[..., User]:
     return _dependency
 
 
-async def require_admin(
+async def require_admin_identity(
     current_user: User = Depends(get_current_user),
 ) -> User:
-    """Platform administrator. ``is_admin`` is set by an operator in the database,
-    never by an API payload — it is absent from every request schema."""
     if not current_user.is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Administrator access required.",
         )
+    return current_user
+
+
+async def require_admin(
+    current_user: User = Depends(require_admin_identity),
+    x_tradefair_totp: str | None = Header(default=None),
+    x_tradefair_admin_challenge: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """Platform administrator. ``is_admin`` is set by an operator in the database,
+    never by an API payload — it is absent from every request schema."""
+    from app.modules.admin.service import verify_admin_challenge_token, verify_admin_totp
+
+    if current_user.admin_totp_enabled:
+        totp_limit_key = f"admin_totp_access:{current_user.id}"
+        if await login_attempt_limiter.is_locked(totp_limit_key):
+            retry_after = await login_attempt_limiter.retry_after(totp_limit_key)
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many invalid administrator 2FA codes.",
+                headers={"Retry-After": str(retry_after)},
+            )
+    if (
+        x_tradefair_admin_challenge
+        and verify_admin_challenge_token(current_user.id, x_tradefair_admin_challenge)
+    ):
+        return current_user
+    if not await verify_admin_totp(db, current_user, x_tradefair_totp):
+        if current_user.admin_totp_enabled and x_tradefair_totp:
+            await login_attempt_limiter.record_failure(
+                f"admin_totp_access:{current_user.id}"
+            )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A valid X-TradeFair-TOTP code is required.",
+        )
+    if current_user.admin_totp_enabled:
+        await login_attempt_limiter.clear(f"admin_totp_access:{current_user.id}")
     return current_user
 
 

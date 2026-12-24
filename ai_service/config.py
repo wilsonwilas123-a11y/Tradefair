@@ -78,6 +78,9 @@ def _bool(name: str, default: bool = False) -> bool:
 @dataclass(frozen=True)
 class Settings:
     api_base_url: str
+    shared_secret: str
+    lm_studio_base_url: str
+    lm_studio_model: str
     ollama_base_url: str
     ollama_model: str
     whisper_model: str
@@ -107,6 +110,11 @@ class Settings:
             # The backend is the only source of numbers. There is no database URL here by design:
             # this service has no business opening a connection to the traders' data.
             api_base_url=_checked_url("TRADEFAIR_API_BASE_URL"),
+            shared_secret=_required("AI_SERVICE_SHARED_SECRET"),
+            # UI catalog translation runs through the private AI service, then to the LM Studio
+            # OpenAI-compatible endpoint. These settings belong to this service, not mobile clients.
+            lm_studio_base_url=_checked_url("LM_STUDIO_BASE_URL"),
+            lm_studio_model=_required("LM_STUDIO_MODEL"),
             # Ollama is expected to be private. A public URL is allowed (self-hosting on a LAN box is a
             # normal ARM64 setup) but it must be https, or http with the explicit insecure flag.
             ollama_base_url=_checked_url("OLLAMA_BASE_URL"),
@@ -125,7 +133,7 @@ class Settings:
             whisper_compute_type=os.environ.get("WHISPER_COMPUTE_TYPE", "int8").strip() or "int8",
             max_concurrent_transcriptions=_int("AI_MAX_CONCURRENT_TRANSCRIPTIONS", 1, minimum=1, maximum=8),
             transcription_queue_limit=_int("AI_TRANSCRIPTION_QUEUE_LIMIT", 4, minimum=1, maximum=64),
-            rate_limit_requests=_int("AI_RATE_LIMIT_REQUESTS", 20, minimum=1, maximum=10_000),
+            rate_limit_requests=_int("AI_RATE_LIMIT_REQUESTS", 10, minimum=1, maximum=10_000),
             rate_limit_window_seconds=_int("AI_RATE_LIMIT_WINDOW_SECONDS", 60, minimum=1, maximum=3600),
             cache_ttl_seconds=_int("AI_CACHE_TTL_SECONDS", 20, minimum=0, maximum=3600),
             cache_max_entries=_int("AI_CACHE_MAX_ENTRIES", 256, minimum=1, maximum=100_000),

@@ -213,7 +213,13 @@ async def test_partner_consent_and_insight_payloads_match_the_app(client, sessio
     assert completed.status_code == 200, completed.text
 
     consents = (await client.get("/api/v1/me/consents", headers=th)).json()
-    assert set(consents) == {"bandwidth_sharing", "marketing"}
+    assert set(consents) == {
+        "bandwidth_sharing",
+        "marketing",
+        "terms_of_service",
+        "privacy_policy",
+        "ai_assistant",
+    }
     assert consents["bandwidth_sharing"] is None          # "no answer yet" is not the same as "no"
     saved = await client.put("/api/v1/me/consents/bandwidth_sharing", headers=th,
                              json={"granted": True, "version": "v1"})

@@ -79,7 +79,11 @@ async def start_payment(db: AsyncSession, buyer: User, order_id: str,
                         channel_id: str = "paystack") -> dict[str, Any]:
     """Begin an online payment. `channel_id` decides who takes the money and where it lands."""
     channel = channels.resolve(channel_id)
-    order = await db.scalar(select(Order).where(Order.id == order_id, Order.buyer_id == buyer.id))
+    order = await db.scalar(
+        select(Order)
+        .where(Order.id == order_id, Order.buyer_id == buyer.id)
+        .with_for_update()
+    )
     if order is None:
         raise HTTPException(404, "Order not found.")
     if order.status not in (OrderStatus.APPROVED, OrderStatus.SHIPPED, OrderStatus.COMPLETED):
@@ -87,6 +91,14 @@ async def start_payment(db: AsyncSession, buyer: User, order_id: str,
     due = order.total_minor - await _paid(db, order.id)
     if due <= 0:
         raise HTTPException(409, "This order is already paid.")
+    existing = await db.scalar(
+        select(Payment.id).where(
+            Payment.order_id == order.id,
+            Payment.status == "initialized",
+        )
+    )
+    if existing is not None:
+        raise HTTPException(409, "A payment checkout is already in progress.")
     # Both rails need to know the seller's bank: Paystack to route the split, and OPay because the
     # money arrives with TradeFair and someone has to be paid out.
     account = await db.scalar(select(PayoutAccount).where(PayoutAccount.business_id == order.business_id))

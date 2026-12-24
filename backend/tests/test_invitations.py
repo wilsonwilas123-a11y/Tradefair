@@ -359,6 +359,9 @@ async def test_an_unverified_account_cannot_see_or_take_an_invitation(
             "email": INVITEE[1],
             "full_name": "Unverified Tunde",
             "password": "Str0ngPassw0rd!23",
+            "date_of_birth": "1990-01-01",
+            "terms_accepted": True,
+            "privacy_accepted": True,
         },
     )
     # INVITEE[0] was not registered by the helper in this test, so this is a fresh account whose

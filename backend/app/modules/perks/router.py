@@ -13,7 +13,14 @@ from app.modules.perks.models import Perk, PerkClick, UserConsent
 router = APIRouter(tags=["Perks and consent"])
 
 DISCLOSURE = "Partner offers. TradeFair may earn a commission if you sign up. It never costs you extra."
-CONSENT_KINDS = ("bandwidth_sharing", "marketing")
+CONSENT_KINDS = (
+    "bandwidth_sharing",
+    "marketing",
+    "terms_of_service",
+    "privacy_policy",
+    "ai_assistant",
+)
+AI_ASSISTANT_CONSENT_VERSION = "ai_v1"
 
 
 class PerkIn(BaseModel):
@@ -121,6 +128,11 @@ async def set_consent(kind: str, payload: ConsentIn, user: User = Depends(get_cu
                       db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     if kind not in CONSENT_KINDS:
         raise HTTPException(404, "Unknown consent type.")
+    if kind == "ai_assistant" and payload.version != AI_ASSISTANT_CONSENT_VERSION:
+        raise HTTPException(
+            status_code=422,
+            detail=f"AI assistant consent version must be {AI_ASSISTANT_CONSENT_VERSION}.",
+        )
     row = UserConsent(user_id=user.id, kind=kind, granted=payload.granted, version=payload.version)
     db.add(row)
     await db.commit()

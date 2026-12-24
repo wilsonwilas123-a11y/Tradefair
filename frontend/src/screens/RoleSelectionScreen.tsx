@@ -5,6 +5,7 @@ import type { ParamListBase } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { MaterialIcons } from '@expo/vector-icons';
 import { typography, useTradeFairColors } from '@theme';
+import { useAppLocale } from '../i18n';
 import { TradeFairMark } from './auth/AuthShared';
 
 type Role = 'business' | 'employee' | 'buyer';
@@ -12,14 +13,21 @@ interface Props {
   navigation: NativeStackNavigationProp<ParamListBase>;
   onRoleSelected?: (role: Role) => void;
 }
-const roles: { id: Role; title: string; badge: string; description: string; icon: React.ComponentProps<typeof MaterialIcons>['name'] }[] = [
-  { id: 'buyer', title: 'Shop & Source Wholesale', badge: 'Buyer', icon: 'shopping-bag', description: 'Discover verified Nigerian sellers, compare bulk pricing tiers, and chat directly.' },
-  { id: 'business', title: 'Sell & Run My Business', badge: 'Merchant', icon: 'storefront', description: 'Launch your storefront, track stock levels, issue invoices, and record POS sales.' },
-  { id: 'employee', title: 'Join as Team Employee', badge: 'Employee', icon: 'badge', description: 'Join an existing shop with an invite code to run POS checkouts and manage stock.' },
+const roles: {
+  id: Role;
+  titleKey: 'roleBuyerTitle' | 'roleBusinessTitle' | 'roleEmployeeTitle';
+  badgeKey: 'roleBuyerBadge' | 'roleBusinessBadge' | 'roleEmployeeBadge';
+  descKey: 'roleBuyerDesc' | 'roleBusinessDesc' | 'roleEmployeeDesc';
+  icon: React.ComponentProps<typeof MaterialIcons>['name'];
+}[] = [
+  { id: 'buyer', titleKey: 'roleBuyerTitle', badgeKey: 'roleBuyerBadge', icon: 'shopping-bag', descKey: 'roleBuyerDesc' },
+  { id: 'business', titleKey: 'roleBusinessTitle', badgeKey: 'roleBusinessBadge', icon: 'storefront', descKey: 'roleBusinessDesc' },
+  { id: 'employee', titleKey: 'roleEmployeeTitle', badgeKey: 'roleEmployeeBadge', icon: 'badge', descKey: 'roleEmployeeDesc' },
 ];
 
 export default function RoleSelectionScreen({ navigation, onRoleSelected }: Props) {
   const c = useTradeFairColors();
+  const { t } = useAppLocale();
   const [selected, setSelected] = useState<Role>('buyer');
   const proceed = () => {
     onRoleSelected?.(selected);
@@ -27,16 +35,16 @@ export default function RoleSelectionScreen({ navigation, onRoleSelected }: Prop
   };
   return <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
     <View style={[s.header, { borderColor: c.divider }]}>
-      <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back" style={s.iconButton}>
+      <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel={t('goBackLabel')} style={s.iconButton}>
         <MaterialIcons name="arrow-back" size={23} color={c.onSurface} />
       </TouchableOpacity>
       <TradeFairMark size={31} />
-      <Text style={[typography.labelLg, s.flex, { color: c.onSurface }]}>Step 1 of 3</Text>
-      <TouchableOpacity onPress={() => { onRoleSelected?.('business'); navigation.navigate('Login'); }} style={s.iconButton}><Text style={[typography.labelMd, { color: c.primary }]}>Sign in</Text></TouchableOpacity>
+      <Text style={[typography.labelLg, s.flex, { color: c.onSurface }]}>{t('roleStepHeader')}</Text>
+      <TouchableOpacity onPress={() => { onRoleSelected?.('business'); navigation.navigate('Login'); }} style={s.iconButton}><Text style={[typography.labelMd, { color: c.primary }]}>{t('roleSignIn')}</Text></TouchableOpacity>
     </View>
     <ScrollView contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>
-      <Text accessibilityRole="header" style={[typography.headlineMd, { color: c.onSurface }]}>How will you use TradeFair?</Text>
-      <Text style={[typography.bodyMd, { color: c.onSurfaceVariant }]}>Pick your primary mode. You can always switch between buying and selling later.</Text>
+      <Text accessibilityRole="header" style={[typography.headlineMd, { color: c.onSurface }]}>{t('roleTitle')}</Text>
+      <Text style={[typography.bodyMd, { color: c.onSurfaceVariant }]}>{t('roleSubtitle')}</Text>
       <View style={s.cards}>
         {roles.map(role => {
           const active = selected === role.id;
@@ -46,9 +54,9 @@ export default function RoleSelectionScreen({ navigation, onRoleSelected }: Prop
               <MaterialIcons name={role.icon} size={27} color={active ? c.onPrimaryContainer : c.primary} />
             </View>
             <View style={s.flex}>
-              <View style={s.row}><Text style={[typography.labelSm, { color: c.primary }]}>{active ? 'Selected' : role.badge}</Text></View>
-              <Text style={[typography.titleMd, { color: c.onSurface }]}>{role.title}</Text>
-              <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>{role.description}</Text>
+              <View style={s.row}><Text style={[typography.labelSm, { color: c.primary }]}>{active ? t('roleSelected') : t(role.badgeKey)}</Text></View>
+              <Text style={[typography.titleMd, { color: c.onSurface }]}>{t(role.titleKey)}</Text>
+              <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>{t(role.descKey)}</Text>
             </View>
             <View style={[s.radio, { borderColor: active ? c.primary : c.outlineVariant, backgroundColor: active ? c.primary : c.surface }]}>
               {active && <MaterialIcons name="check" size={13} color={c.onPrimary} />}
@@ -59,7 +67,7 @@ export default function RoleSelectionScreen({ navigation, onRoleSelected }: Prop
     </ScrollView>
     <View style={[s.footer, { borderColor: c.divider, backgroundColor: c.surface }]}>
       <TouchableOpacity onPress={proceed} accessibilityRole="button" style={[s.button, { backgroundColor: c.primaryContainer }]}>
-        <Text style={[typography.labelLg, { color: c.onPrimaryContainer }]}>Continue Setup</Text>
+        <Text style={[typography.labelLg, { color: c.onPrimaryContainer }]}>{t('roleContinueSetup')}</Text>
       </TouchableOpacity>
     </View>
   </SafeAreaView>;

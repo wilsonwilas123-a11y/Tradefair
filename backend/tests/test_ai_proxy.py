@@ -1,0 +1,186 @@
+import httpx
+import pytest
+
+from app.core.config import get_settings
+from tests.trade_support import headers, register_verified
+
+
+async def _grant_ai_consent(client, auth):
+    return await client.put(
+        "/api/v1/me/consents/ai_assistant",
+        headers=headers(auth["access_token"]),
+        json={"granted": True, "version": "ai_v1"},
+    )
+
+
+async def _set_ai_preferences(client, auth, *, name="Ayo", language="fr"):
+    return await client.put(
+        "/api/v1/ai/settings",
+        headers=headers(auth["access_token"]),
+        json={"assistant_name": name, "language": language},
+    )
+
+
+@pytest.mark.asyncio
+async def test_ai_proxy_relays_auth_language_and_private_key_without_returning_key(client, monkeypatch):
+    settings = get_settings()
+    settings.AI_SERVICE_URL = "http://127.0.0.1:8100"
+    settings.AI_SERVICE_SHARED_SECRET = "backend-only-test-secret"
+    observed = {}
+
+    class FakeAsyncClient:
+        def __init__(self, *, base_url, timeout):
+            observed["base_url"] = str(base_url)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, path, *, json, headers):
+            observed.update(path=path, json=json, headers=headers)
+            return httpx.Response(
+                200,
+                json={"answer": "Bonjour", "language": "fr"},
+                request=httpx.Request("POST", "http://127.0.0.1:8100/ask"),
+            )
+
+    monkeypatch.setattr("app.modules.ai.router.httpx.AsyncClient", FakeAsyncClient)
+    auth = await register_verified(
+        client, phone="08038009901", email="ai-proxy@example.com", full_name="AI Proxy"
+    )
+    assert (await _grant_ai_consent(client, auth)).status_code == 200
+    assert (await _set_ai_preferences(client, auth)).status_code == 200
+    response = await client.post(
+        "/api/v1/ai/ask",
+        headers=headers(auth["access_token"]),
+        json={"question": "Combien de ventes?", "business_id": "biz-123", "language": "fr"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"answer": "Bonjour", "language": "fr"}
+    assert observed["base_url"] == "http://127.0.0.1:8100"
+    assert observed["path"] == "/ask"
+    assert observed["json"]["language"] == "fr"
+    assert observed["headers"]["Accept-Language"] == "fr"
+    assert observed["headers"]["Authorization"] == f"Bearer {auth['access_token']}"
+    assert observed["headers"]["X-TradeFair-Service-Key"] == "backend-only-test-secret"
+    assert "backend-only-test-secret" not in response.text
+
+
+@pytest.mark.asyncio
+async def test_ai_ask_is_blocked_until_consent_and_setup_then_uses_saved_language(client, monkeypatch):
+    settings = get_settings()
+    settings.AI_SERVICE_URL = "http://127.0.0.1:8100"
+    settings.AI_SERVICE_SHARED_SECRET = "backend-only-test-secret"
+    calls = []
+
+    class FakeAsyncClient:
+        def __init__(self, *, base_url, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, path, *, json, headers):
+            calls.append((json, headers))
+            return httpx.Response(200, json={"answer": "Ẹ káàbọ̀"}, request=httpx.Request("POST", "http://ai/ask"))
+
+    monkeypatch.setattr("app.modules.ai.router.httpx.AsyncClient", FakeAsyncClient)
+    auth = await register_verified(
+        client, phone="08038009903", email="ai-opt-in@example.com", full_name="Opt In"
+    )
+    auth_headers = headers(auth["access_token"])
+    no_consent = await client.post(
+        "/api/v1/ai/ask", headers=auth_headers, json={"question": "How are sales?", "language": "en"}
+    )
+    assert no_consent.status_code == 403
+    assert no_consent.json()["detail"]["code"] == "ai_consent_required"
+    assert calls == []
+
+    granted = await _grant_ai_consent(client, auth)
+    assert granted.status_code == 200
+    needs_setup = await client.post(
+        "/api/v1/ai/ask", headers=auth_headers, json={"question": "How are sales?", "language": "en"}
+    )
+    assert needs_setup.status_code == 409
+    assert needs_setup.json()["detail"]["code"] == "ai_setup_required"
+    assert calls == []
+
+    saved = await _set_ai_preferences(client, auth, name="  Ayo  ", language="yo")
+    assert saved.status_code == 200
+    assert saved.json()["assistant_name"] == "Ayo"
+    assert saved.json()["enabled"] is True
+    answered = await client.post(
+        "/api/v1/ai/ask", headers=auth_headers, json={"question": "How are sales?", "language": "en"}
+    )
+    assert answered.status_code == 200
+    assert calls[0][0]["language"] == "yo"
+    assert calls[0][1]["Accept-Language"] == "yo"
+    assert "assistant_name" not in calls[0][0]
+    assert "X-TradeFair-Service-Key" not in answered.text
+
+    revoked = await client.put(
+        "/api/v1/me/consents/ai_assistant",
+        headers=auth_headers,
+        json={"granted": False, "version": "ai_v1"},
+    )
+    assert revoked.status_code == 200
+    blocked_after_revoke = await client.post(
+        "/api/v1/ai/ask", headers=auth_headers, json={"question": "How are sales?"}
+    )
+    assert blocked_after_revoke.status_code == 403
+    assert blocked_after_revoke.json()["detail"]["code"] == "ai_consent_required"
+    assert len(calls) == 1
+    current = (await client.get("/api/v1/ai/settings", headers=auth_headers)).json()
+    assert current["enabled"] is False
+    assert current["consent"]["granted"] is False
+
+
+@pytest.mark.asyncio
+async def test_ai_settings_require_consent_and_validate_trimmed_name(client):
+    auth = await register_verified(
+        client, phone="08038009904", email="ai-settings@example.com", full_name="Settings"
+    )
+    h = headers(auth["access_token"])
+    before_consent = await client.put(
+        "/api/v1/ai/settings", headers=h, json={"assistant_name": "Ayo", "language": "en"}
+    )
+    assert before_consent.status_code == 403
+    assert before_consent.json()["detail"]["code"] == "ai_consent_required"
+    await _grant_ai_consent(client, auth)
+    assert (await client.put(
+        "/api/v1/ai/settings", headers=h, json={"assistant_name": "   ", "language": "en"}
+    )).status_code == 422
+    assert (await client.put(
+        "/api/v1/ai/settings", headers=h, json={"assistant_name": "A" * 33, "language": "en"}
+    )).status_code == 422
+    initial = (await client.get("/api/v1/ai/settings", headers=h)).json()
+    assert initial == {
+        "enabled": False,
+        "assistant_name": None,
+        "language": None,
+        "setup_complete": False,
+        "consent": {
+            "granted": True,
+            "version": "ai_v1",
+            "decided_at": initial["consent"]["decided_at"],
+        },
+    }
+
+
+@pytest.mark.asyncio
+async def test_ai_proxy_rejects_unsupported_language(client):
+    auth = await register_verified(
+        client, phone="08038009902", email="ai-proxy-invalid-locale@example.com", full_name="Locale User"
+    )
+    response = await client.post(
+        "/api/v1/ai/ask",
+        headers=headers(auth["access_token"]),
+        json={"question": "How are sales?", "language": "de"},
+    )
+    assert response.status_code == 422

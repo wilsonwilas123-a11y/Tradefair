@@ -1,7 +1,7 @@
 import math
 import re
-import statistics
-from datetime import timedelta
+from datetime import date, datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
 
 from fastapi import HTTPException, status
@@ -21,6 +21,17 @@ MAX_REPORTS_PER_DAY = 100
 
 def product_key(name: str) -> str:
     return re.sub(r"\s+", " ", name.strip().lower())
+
+
+def integer_median(values: list[int]) -> int:
+    ordered = sorted(values)
+    if not ordered:
+        return 0
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    average = (Decimal(ordered[middle - 1]) + Decimal(ordered[middle])) / Decimal("2")
+    return int(average.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 
 def km_between(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -72,6 +83,89 @@ async def prices(db: AsyncSession, market_id: str, product: str | None) -> list[
     return list(await db.scalars(stmt.limit(100)))
 
 
+async def price_history(
+    db: AsyncSession,
+    *,
+    product: str,
+    unit: str | None,
+    days: int,
+    market_id: str | None,
+) -> dict[str, Any]:
+    """Aggregate only exact-key trader reports into daily observed-price points."""
+    key = product_key(product)
+    if not key:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Product must not be blank.")
+
+    cutoff = utc_now() - timedelta(days=days)
+    stmt = (
+        select(PriceReport, Market.name)
+        .join(Market, Market.id == PriceReport.market_id)
+        .where(PriceReport.product_key == key, PriceReport.observed_at >= cutoff)
+        .order_by(PriceReport.observed_at)
+    )
+    if unit:
+        stmt = stmt.where(PriceReport.unit == unit.strip().lower())
+    if market_id:
+        stmt = stmt.where(PriceReport.market_id == market_id)
+
+    rows = (await db.execute(stmt)).all()
+    by_day: dict[date, list[tuple[PriceReport, str]]] = {}
+    timestamps: list[datetime] = []
+    for report, market_name in rows:
+        observed_at = as_utc(report.observed_at)
+        if observed_at is None:
+            continue
+        timestamps.append(observed_at)
+        by_day.setdefault(observed_at.date(), []).append((report, market_name))
+
+    points: list[dict[str, Any]] = []
+    for observed_date, day_rows in sorted(by_day.items()):
+        reports = [row[0] for row in day_rows]
+        market_ids = {report.market_id for report in reports}
+        # Daily medians combine all matching reports. Identify the market only if unambiguous.
+        only_market = len(market_ids) == 1
+        points.append({
+            "observed_at": max(as_utc(report.observed_at) for report in reports),
+            "price_minor": integer_median([report.price_minor for report in reports]),
+            "market_id": reports[0].market_id if only_market else None,
+            "market": day_rows[0][1] if only_market else None,
+            "report_count": len(reports),
+        })
+
+    report_count = len(timestamps)
+    confidence = _confidence(report_count) if report_count else None
+    thin_data = report_count < 5
+    observed_units = {report.unit for report, _market_name in rows}
+    if unit:
+        resolved_unit = unit.strip().lower()
+    elif len(observed_units) == 1:
+        resolved_unit = next(iter(observed_units))
+    else:
+        resolved_unit = None
+    if not report_count:
+        reason = "No trader-reported prices were found for this product in the selected period."
+    elif report_count < 5:
+        reason = f"Thin data: {report_count} trader report(s); at least 5 are needed for high confidence."
+    else:
+        reason = f"Based on {report_count} trader reports in the selected period."
+
+    values = [report.price_minor for report, _market_name in rows]
+    return {
+        "product": product.strip(),
+        "unit": resolved_unit,
+        "days": days,
+        "source_date": max(timestamps).date() if timestamps else None,
+        "report_count": report_count,
+        "confidence": confidence,
+        "median_price_minor": integer_median(values) if values else None,
+        "lowest_price_minor": min(values) if values else None,
+        "highest_price_minor": max(values) if values else None,
+        "thin_data": thin_data,
+        "reason": reason,
+        "points": points,
+    }
+
+
 async def _market_prices(db: AsyncSession, key: str, unit: str | None, max_age_days: int) -> dict[str, list[PriceReport]]:
     stmt = select(PriceReport).where(PriceReport.product_key == key,
                                      PriceReport.observed_at >= utc_now() - timedelta(days=max_age_days))
@@ -97,10 +191,22 @@ async def recommend(db: AsyncSession, *, product: str, unit: str | None, quantit
         if mid not in markets:
             continue
         m = markets[mid]
-        median = int(statistics.median(r.price_minor for r in reports))  # one wild report cannot move it
+        median = integer_median([r.price_minor for r in reports])
         km = km_between(origin, (m.latitude, m.longitude)) if origin else None
-        transport = int(km * cost_per_km_minor * 2) if km is not None else None  # there and back
-        goods = int(median * quantity)
+        transport = (
+            int(
+                (Decimal(str(km)) * Decimal(cost_per_km_minor) * Decimal("2")).quantize(
+                    Decimal("1"), rounding=ROUND_HALF_UP
+                )
+            )
+            if km is not None
+            else None
+        )  # there and back
+        goods = int(
+            (Decimal(median) * Decimal(str(quantity))).quantize(
+                Decimal("1"), rounding=ROUND_HALF_UP
+            )
+        )
         rows.append({
             "market_id": mid, "market": m.name, "city": m.city, "state": m.state,
             "median_price_minor": median, "lowest_price_minor": min(r.price_minor for r in reports),
@@ -133,7 +239,12 @@ def plan_route(origin: tuple[float, float], stops: list[Market], cost_per_km_min
         back = km_between(here, origin)
         order.append({"market_id": None, "market": "Back to start", "city": None, "leg_km": round(back, 1)})
         total += back
-    return {"stops": order, "total_km": round(total, 1), "transport_cost_minor": int(total * cost_per_km_minor)}
+    transport_cost = int(
+        (Decimal(str(total)) * Decimal(cost_per_km_minor)).quantize(
+            Decimal("1"), rounding=ROUND_HALF_UP
+        )
+    )
+    return {"stops": order, "total_km": round(total, 1), "transport_cost_minor": transport_cost}
 
 
 async def shopping_plan(db: AsyncSession, business_id: str, *, items: list[dict[str, Any]],

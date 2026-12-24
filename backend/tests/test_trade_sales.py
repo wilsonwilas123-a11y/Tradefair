@@ -403,6 +403,30 @@ async def test_sub_kobo_unit_price_rounds_once_and_stays_consistent(
     assert odd["items"][0]["line_total_minor"] == 29970
 
 
+async def test_fractional_quantity_cogs_rounds_half_up(
+    client: AsyncClient, session_factory: SessionFactory
+) -> None:
+    business_id, token, auth = await _setup(client)
+    product = await seed_product(
+        client, token, business_id, name="Low-cost item", price=10, cost=1
+    )
+    await receive(
+        client, token, business_id,
+        [{"product_id": product["id"], "quantity": 2, "unit_price_minor": 1}],
+    )
+    sale = await _sell(
+        client, auth, business_id,
+        [{"product_id": product["id"], "quantity": 1.5}],
+    )
+    assert sale.status_code == 201, sale.text
+
+    profit = await client.get(
+        f"/api/v1/businesses/{business_id}/insights/profit", headers=auth
+    )
+    assert profit.status_code == 200, profit.text
+    assert profit.json()["cogs_minor"] == 2
+
+
 async def test_financial_rows_have_no_update_or_delete_route(
     client: AsyncClient, session_factory: SessionFactory
 ) -> None:
@@ -479,7 +503,8 @@ async def test_sale_requires_full_access(
     typed = await client.post(
         "/api/v1/auth/register",
         json={"phone": "08031234444", "email": "typed@example.com",
-              "full_name": "Typed Number", "password": "StrongPassword123"},
+              "full_name": "Typed Number", "password": "StrongPassword123",
+              "date_of_birth": "1990-01-01", "terms_accepted": True, "privacy_accepted": True},
     )
     assert typed.status_code == 201
     headers_typed = headers(typed.json()["access_token"])

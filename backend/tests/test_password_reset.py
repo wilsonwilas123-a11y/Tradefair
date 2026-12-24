@@ -18,6 +18,9 @@ REGISTER = {
     "phone": "+2348031234567",
     "full_name": "Bisi Adeleke",
     "password": "Trading2026",
+    "date_of_birth": "1990-01-01",
+    "terms_accepted": True,
+    "privacy_accepted": True,
 }
 
 

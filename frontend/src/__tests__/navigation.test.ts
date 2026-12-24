@@ -93,4 +93,18 @@ describe('dashboard navigation', () => {
     // MarketIntel calls /businesses/{id}/market-intel/*, so it cannot work without the id prop.
     expect(/name="MarketIntel"[\s\S]{0,200}businessId=\{currentBusiness\.id\}/.test(APP)).toBe(true);
   });
+
+  it('registers AI settings for signed-in buyer and business profiles', () => {
+    expect(registered.has('AISettings')).toBe(true);
+    const marketplace = screenSource('src/screens/MarketplaceScreen.tsx');
+    expect(matches(marketplace, /navigation\.navigate\('AISettings'\)/g).length).toBe(2);
+    expect(APP).toContain('<Stack.Screen key="AISettings" name="AISettings"');
+  });
+
+  it('routes the assistant through settings before allowing chat', () => {
+    const assistant = screenSource('src/screens/AssistantScreen.tsx');
+    expect(assistant).toContain("navigation.navigate('AISettings', { returnToAssistant: true })");
+    expect(assistant).toContain('!response.data.enabled || !response.data.setup_complete');
+    expect(assistant).toContain("apiService.askAI({");
+  });
 });

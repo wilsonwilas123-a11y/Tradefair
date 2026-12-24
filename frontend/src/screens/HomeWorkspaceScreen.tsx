@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
+import { KeyboardAvoidingView, Platform, RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View, useWindowDimensions } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import { SyncStrip } from '../components/SyncStrip';
@@ -10,6 +10,7 @@ import { apiService } from '../services/api';
 import { MarketNavigation, type MarketTab } from './MarketNavigation';
 import { BusinessCalculator } from '../components/common/BusinessCalculator';
 import { SuggestionCards } from '../components/SuggestionCards';
+import { useAppLocale } from '../i18n';
 
 interface Props { navigation: NavigationProp<any>; businessName: string; businessId: string }
 type IconName = React.ComponentProps<typeof MaterialIcons>['name'];
@@ -34,11 +35,14 @@ const actions: { title: string; icon: IconName; route: string }[] = [
   { title: 'Where to buy', icon: 'location-searching', route: 'MarketIntel' },
   // One tap to the calculator pad, rather than scrolling the workspace to the embedded panel.
   { title: 'Calculator', icon: 'calculate', route: 'Calculator' },
+  { title: 'AI Assistant', icon: 'support-agent', route: 'Assistant' },
+  { title: 'App language', icon: 'language', route: 'LanguageSettings' },
 ];
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' });
 
 export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Props) {
   const c = useTradeFairColors();
+  const { t } = useAppLocale();
   const { width } = useWindowDimensions();
   const [refreshing, setRefreshing] = useState(false);
   // Bumped by pull-to-refresh so the suggestion cards reload with everything else. They keep their own
@@ -85,8 +89,10 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
     ['Debts due', stats.debts === null ? '—' : formatNaira(stats.debts), 'DebtBook'],
   ];
   return <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
+    <KeyboardAvoidingView style={s.safe} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <SyncStrip businessId={businessId} onSynced={load} />
-    <ScrollView refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={c.primary} />}
+    <ScrollView style={s.scroll} contentContainerStyle={s.scrollContent} keyboardShouldPersistTaps="handled"
+      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={c.primary} />}
       showsVerticalScrollIndicator={false}>
       <View style={[s.hero, { backgroundColor: c.primaryContainer }]}>
         <View style={s.heroRow}>
@@ -121,7 +127,9 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
           {actions.map(a => <TouchableOpacity key={a.title} onPress={() => go(a.route)} accessibilityRole="button"
             style={[s.action, { width: width >= 600 ? '23%' : '31%', backgroundColor: c.subtle, borderColor: c.divider }]}>
             <MaterialIcons name={a.icon} size={25} color={c.primary} />
-            <Text style={[typography.labelMd, s.actionText, { color: c.onSurface }]}>{a.title}</Text>
+            <Text maxFontSizeMultiplier={1.1} style={[typography.labelMd, s.actionText, { color: c.onSurface }]}>
+              {a.title === 'AI Assistant' ? t('assistantTitle') : a.title === 'App language' ? t('languageSettings') : a.title}
+            </Text>
           </TouchableOpacity>)}
         </View>
       </View>
@@ -141,11 +149,12 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
         </TouchableOpacity>
       </View>
     </ScrollView>
-    <MarketNavigation selected="Business" onSelect={selectTab} />
+    <MarketNavigation selected="Business" onSelect={selectTab} onLanguagePress={() => go('LanguageSettings')} />
+    </KeyboardAvoidingView>
   </SafeAreaView>;
 }
 const s = StyleSheet.create({
-  safe: { flex: 1 }, flex: { flex: 1, minWidth: 0 }, hero: { padding: 16, gap: 16 },
+  safe: { flex: 1 }, scroll: { flex: 1, minHeight: 0 }, scrollContent: { flexGrow: 1 }, flex: { flex: 1, minWidth: 0 }, hero: { padding: 16, gap: 16 },
   heroRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   sale: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 9, borderRadius: 8, backgroundColor: '#FFFFFF' },
   metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

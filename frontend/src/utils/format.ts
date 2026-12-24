@@ -4,6 +4,8 @@
  * Currency, number, and date formatting for Nigerian locale
  */
 
+import { toIntlLocale, type AppLocale } from '../i18n/types';
+
 /**
  * Format a number as Nigerian Naira currency
  * @example formatNaira(148500) // "₦148,500"
@@ -22,8 +24,12 @@ export function formatNaira(amount: number, includeDecimals: boolean = false): s
  * Format a number with comma separators (no currency symbol)
  * @example formatNumber(148500) // "148,500"
  */
-export function formatNumber(value: number): string {
-  return value.toLocaleString('en-NG');
+export function formatNumber(value: number, locale: AppLocale = 'en'): string {
+  try {
+    return value.toLocaleString(toIntlLocale(locale));
+  } catch {
+    return value.toLocaleString('en-NG');
+  }
 }
 
 /**
@@ -42,9 +48,11 @@ export function parseNaira(value: string): number {
  */
 export function formatDate(
   date: Date | string,
-  style: 'short' | 'medium' | 'long' = 'medium'
+  style: 'short' | 'medium' | 'long' = 'medium',
+  locale: AppLocale = 'en'
 ): string {
   const dateObj = typeof date === 'string' ? new Date(date) : date;
+  const intlLocale = toIntlLocale(locale);
 
   if (style === 'short') {
     const day = dateObj.getDate().toString().padStart(2, '0');
@@ -54,39 +62,61 @@ export function formatDate(
   }
 
   if (style === 'long') {
-    return dateObj.toLocaleDateString('en-NG', {
-      day: 'numeric',
-      month: 'long',
-      year: 'numeric',
-    });
+    try {
+      return dateObj.toLocaleDateString(intlLocale, {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      });
+    } catch {
+      return dateObj.toLocaleDateString('en-NG', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+      });
+    }
   }
 
   // medium
-  return dateObj.toLocaleDateString('en-NG', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  });
+  try {
+    return dateObj.toLocaleDateString(intlLocale, {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+  } catch {
+    return dateObj.toLocaleDateString('en-NG', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
+  }
 }
 
 /**
  * Format a datetime for Lagos timezone
  * @example formatDateTime(new Date()) // "9 Dec 2026, 10:40 PM"
  */
-export function formatDateTime(date: Date | string): string {
+export function formatDateTime(date: Date | string, locale: AppLocale = 'en'): string {
   const dateObj = typeof date === 'string' ? new Date(date) : date;
+  const intlLocale = toIntlLocale(locale);
 
-  const datePart = dateObj.toLocaleDateString('en-NG', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  });
+  const datePart = formatDate(dateObj, 'medium', locale);
 
-  const timePart = dateObj.toLocaleTimeString('en-NG', {
-    hour: 'numeric',
-    minute: '2-digit',
-    hour12: true,
-  });
+  let timePart: string;
+  try {
+    timePart = dateObj.toLocaleTimeString(intlLocale, {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    });
+  } catch {
+    timePart = dateObj.toLocaleTimeString('en-NG', {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    });
+  }
 
   return `${datePart}, ${timePart}`;
 }
@@ -95,14 +125,23 @@ export function formatDateTime(date: Date | string): string {
  * Format a time for Lagos timezone
  * @example formatTime(new Date()) // "10:40 PM"
  */
-export function formatTime(date: Date | string): string {
+export function formatTime(date: Date | string, locale: AppLocale = 'en'): string {
   const dateObj = typeof date === 'string' ? new Date(date) : date;
+  const intlLocale = toIntlLocale(locale);
 
-  return dateObj.toLocaleTimeString('en-NG', {
-    hour: 'numeric',
-    minute: '2-digit',
-    hour12: true,
-  });
+  try {
+    return dateObj.toLocaleTimeString(intlLocale, {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    });
+  } catch {
+    return dateObj.toLocaleTimeString('en-NG', {
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    });
+  }
 }
 
 /**

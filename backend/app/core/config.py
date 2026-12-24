@@ -207,6 +207,8 @@ class Settings(BaseSettings):
     MARKETPLACE_SERVICE_URL: str | None = None
     COMMUNICATION_SERVICE_URL: str | None = None
     ANALYTICS_SERVICE_URL: str | None = None
+    AI_SERVICE_URL: str | None = None
+    AI_SERVICE_SHARED_SECRET: str | None = None
 
 
 @lru_cache

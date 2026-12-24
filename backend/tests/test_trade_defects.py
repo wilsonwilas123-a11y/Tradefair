@@ -318,6 +318,69 @@ async def test_top_products_add_up_to_revenue_after_a_discount(
     assert by_name["Beans 1kg"] == 200000
 
 
+async def test_discount_rounding_residual_is_assigned_to_a_line(
+    client: AsyncClient, session_factory: SessionFactory
+) -> None:
+    business_id, token, auth = await _shop(client)
+    products = [
+        await seed_product(
+            client, token, business_id, name=f"Small line {index}", price=2, track_stock=False
+        )
+        for index in range(3)
+    ]
+    sale = await client.post(
+        f"/api/v1/businesses/{business_id}/sales",
+        headers=auth,
+        json={
+            "lines": [{"product_id": product["id"], "quantity": 1} for product in products],
+            "discount_minor": 2,
+        },
+    )
+    assert sale.status_code == 201, sale.text
+
+    board = (await client.get(
+        f"/api/v1/businesses/{business_id}/dashboard", headers=auth
+    )).json()
+    assert board["revenue_minor"] == 4
+    assert sum(row["revenue_minor"] for row in board["top_products"]) == 4
+
+
+async def test_discount_allocation_handles_zero_value_lines_after_positive_lines(
+    client: AsyncClient, session_factory: SessionFactory
+) -> None:
+    business_id, token, auth = await _shop(client)
+    positive = await seed_product(
+        client, token, business_id, name="Positive line", price=1000, track_stock=False
+    )
+    zero_lines = [
+        await seed_product(
+            client, token, business_id, name=f"Sub-kobo line {index}", price=1,
+            track_stock=False,
+        )
+        for index in range(2)
+    ]
+    sale = await client.post(
+        f"/api/v1/businesses/{business_id}/sales",
+        headers=auth,
+        json={
+            "lines": [
+                {"product_id": positive["id"], "quantity": 1},
+                *[
+                    {"product_id": product["id"], "quantity": 0.1}
+                    for product in zero_lines
+                ],
+            ],
+            "discount_minor": 1,
+        },
+    )
+    assert sale.status_code == 201, sale.text
+    board = (await client.get(
+        f"/api/v1/businesses/{business_id}/dashboard", headers=auth
+    )).json()
+    assert board["revenue_minor"] == 999
+    assert sum(row["revenue_minor"] for row in board["top_products"]) == 999
+
+
 async def test_average_sale_rounds_rather_than_truncates(
     client: AsyncClient, session_factory: SessionFactory
 ) -> None:

@@ -16,6 +16,9 @@ from ai_service import config as cfg
 
 ENV = {
     "TRADEFAIR_API_BASE_URL": "http://localhost:8000/api/v1",
+    "AI_SERVICE_SHARED_SECRET": "test-only-shared-secret",
+    "LM_STUDIO_BASE_URL": "http://127.0.0.1:1234/v1",
+    "LM_STUDIO_MODEL": "gemma-2-2b-it",
     "OLLAMA_BASE_URL": "http://127.0.0.1:11434",
     "AI_BACKEND_TIMEOUT_SECONDS": "3",
     "AI_MAX_AUDIO_BYTES": "65536",

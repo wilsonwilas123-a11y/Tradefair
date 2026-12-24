@@ -1,6 +1,6 @@
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.time import utc_now
@@ -13,6 +13,9 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     phone: Mapped[str | None] = mapped_column(String(20), unique=True, index=True, nullable=True)
     email: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)
+    assistant_name: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    assistant_language: Mapped[str | None] = mapped_column(String(12), nullable=True)
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     pin_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -36,6 +39,12 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     # Platform administrator: may create/remove entitlement overrides and read
     # the eligibility audit trail. Never settable through an API payload.
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    admin_totp_secret_encrypted: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    admin_totp_temp_secret_encrypted: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    admin_totp_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    admin_totp_last_counter: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     # Password reset: the token is stored hashed (Argon2), never in the clear,
     # and is single-use. See docs/KEY_MANAGEMENT.md.

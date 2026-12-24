@@ -1,7 +1,7 @@
 export interface User {
   id: string;
-  phone: string;
-  email: string;
+  phone: string | null;
+  email: string | null;
   phone_verified: boolean;
   email_verified: boolean;
   role?: 'buyer' | 'seller';

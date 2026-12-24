@@ -42,6 +42,9 @@ async def _register(client: AsyncClient, phone: str, email: str) -> dict:
             "full_name": "Idris Bello",
             "password": PASSWORD,
             "email": email,
+            "date_of_birth": "1990-01-01",
+            "terms_accepted": True,
+            "privacy_accepted": True,
         },
     )
     assert resp.status_code == 201, resp.text

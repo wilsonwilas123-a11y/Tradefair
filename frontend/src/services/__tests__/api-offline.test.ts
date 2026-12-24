@@ -124,6 +124,78 @@ describe('recordSale on a working network', () => {
   });
 });
 
+describe('the in-app assistant API client', () => {
+  it('sends the documented request through the backend API client', async () => {
+    http.setHandler(() => Promise.resolve({
+      data: {
+        answer: 'Your stock is ready.',
+        tool: 'stock',
+        source: 'backend',
+        confidence: 1,
+        ask_options: [],
+        unmatched: false,
+        cached: false,
+        language: 'pcm',
+        requested_language: 'pcm',
+        language_fallback: true,
+        business: { id: 'biz-1', name: 'My Shop', role: 'owner' },
+      },
+    }));
+
+    const response = await apiService.askAI({
+      question: 'How much rice is left?',
+      business_id: 'biz-1',
+      language: 'pcm',
+    });
+
+    expect(response.success).toBe(true);
+    expect(response.data?.requested_language).toBe('pcm');
+    expect(response.data?.language_fallback).toBe(true);
+    expect(http.requests.length).toBe(1);
+    expect(http.requests[0].method).toBe('post');
+    expect(http.requests[0].url).toBe('/ai/ask');
+    expect(http.requests[0].data).toEqual({
+      question: 'How much rice is left?',
+      business_id: 'biz-1',
+      language: 'pcm',
+    });
+  });
+
+  it('serializes the documented AI settings read and update contract', async () => {
+    const settings = {
+      enabled: true,
+      assistant_name: 'Nia',
+      language: 'yo',
+      setup_complete: true,
+      consent: { granted: true, version: 'ai_v1', decided_at: '2026-01-01T00:00:00Z' },
+    };
+    http.setHandler(() => Promise.resolve({ data: settings }));
+
+    const current = await apiService.getAISettings();
+    const updated = await apiService.updateAISettings({ assistant_name: 'Nia', language: 'yo' });
+
+    expect(current.data).toEqual(settings);
+    expect(updated.data).toEqual(settings);
+    expect(http.requests.map(({ method, url }) => ({ method, url }))).toEqual([
+      { method: 'get', url: '/ai/settings' },
+      { method: 'put', url: '/ai/settings' },
+    ]);
+    expect(http.requests[1].data).toEqual({ assistant_name: 'Nia', language: 'yo' });
+  });
+
+  it('sends explicit AI consent acceptance and decline with the consent version', async () => {
+    http.setHandler(() => Promise.resolve({ data: { granted: true, version: 'ai_v1' } }));
+
+    await apiService.setConsent('ai_assistant', true, 'ai_v1');
+    await apiService.setConsent('ai_assistant', false, 'ai_v1');
+
+    expect(http.requests.map(({ method, url, data }) => ({ method, url, data }))).toEqual([
+      { method: 'put', url: '/me/consents/ai_assistant', data: { granted: true, version: 'ai_v1' } },
+      { method: 'put', url: '/me/consents/ai_assistant', data: { granted: false, version: 'ai_v1' } },
+    ]);
+  });
+});
+
 describe('recordSale with no network', () => {
   it('queues the sale and says so', async () => {
     http.setHandler(noAnswer);

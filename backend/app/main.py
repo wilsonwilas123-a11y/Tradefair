@@ -15,6 +15,7 @@ from app.core.time import lagos_now
 from app.db.base import Base
 from app.db.session import engine
 from app.modules.auth.router import router as auth_router
+from app.modules.admin.router import router as admin_router
 from app.modules.billing.router import router as billing_router
 from app.modules.communication.router import router as chat_router
 from app.modules.markets.router import router as markets_router
@@ -32,6 +33,7 @@ from app.modules.invitations.router import (
     public_router as invitations_public_router,
 )
 from app.modules.system.router import router as system_router
+from app.modules.ai.router import router as ai_router
 
 # Ensure all models are registered on Base.metadata
 import app.core.throttle  # noqa: F401
@@ -42,6 +44,7 @@ import app.modules.partners.models  # noqa: F401
 import app.modules.payments.models  # noqa: F401
 import app.modules.perks.models  # noqa: F401
 import app.modules.auth.models  # noqa: F401
+import app.modules.admin.models  # noqa: F401
 import app.modules.billing.models  # noqa: F401  (plans, subscriptions, audit trail)
 import app.modules.trade.models  # noqa: F401  (products, stock, sales, expenses, bills)
 import app.modules.businesses.models  # noqa: F401
@@ -186,6 +189,7 @@ def create_app() -> FastAPI:
         }
 
     app.include_router(auth_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(admin_router, prefix=settings.API_V1_PREFIX)
     app.include_router(businesses_router, prefix=settings.API_V1_PREFIX)
     app.include_router(billing_router, prefix=settings.API_V1_PREFIX)
     app.include_router(trade_router, prefix=settings.API_V1_PREFIX)
@@ -197,6 +201,7 @@ def create_app() -> FastAPI:
     app.include_router(partners_router, prefix=settings.API_V1_PREFIX)
     app.include_router(payments_router, prefix=settings.API_V1_PREFIX)
     app.include_router(perks_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(ai_router, prefix=settings.API_V1_PREFIX)
     # Invitations live in their own module but wear three prefixes: the owner surface hangs off
     # /businesses/{id}, the invitee surface is /me/invitations, and the invite link resolves
     # without any authentication. Mounted after the businesses router so the existing
