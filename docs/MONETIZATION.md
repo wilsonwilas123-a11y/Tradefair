@@ -13,8 +13,8 @@ Seller simultaneously.
 | **AdMob ads** in feeds (native ads) | AdMob revenue share | `MarketHomeScreen` (after 4 items), legacy Feed/Discover (under the category chips). Hidden for `ads:none`. |
 | **AI tiers** | see catalog | Daily AI allowance enforced on `/ai/chat`, `/ai/ask`, `/ai/voice-ask` |
 | **Chat Saver** | ₦4,000/month | `chat:persist` — free chats clear after 5 hours; paid chats stay saved |
-| **Remove Ads** | ₦500 one-time | `ads:none` — ad slots stop requesting |
-| **Verified Seller** | ₦200 one-time | `seller:verified` — badge on listings + verified sellers sort first in default browse |
+| **Remove Ads** | ₦500/month | `ads:none` — ad slots stop requesting |
+| **Verified Seller** | ₦1,000 one-time | `seller:verified` — badge on listings + verified sellers sort first in default browse |
 | **Order platform fee** | 1% (min ₦50, max ₦1,000) | Marketplace orders paid in-app (`payments` module, config `PLATFORM_FEE_*`) |
 | **Delivery booking fee** | ₦500 flat | Added to every delivery request on top of the partner's own fee (`PLATFORM_DELIVERY_FEE_MINOR`), recorded per booking and reported in partner billing as `platform_fees_minor` |
 | **Logistics partner commission** | per partner contract | Partner fees exist (`fee_flat_minor` + `fee_bps`); the commission *to* TradeFair is a commercial term with each partner — see Logistics below |
@@ -35,8 +35,8 @@ python backend/scripts/seed_billing_catalog.py
 | `ai-max` | ₦1,000 | month | `ai:daily:1000` |
 | `ai-unlimited` | ₦3,000 | month | `ai:daily:unlimited` |
 | `chat-persist` | ₦4,000 | month | `chat:persist` |
-| `remove-ads` | ₦500 | one-time | `ads:none` |
-| `verified-seller` | ₦200 | one-time | `seller:verified` |
+| `remove-ads` | ₦500 | month | `ads:none` |
+| `verified-seller` | ₦1,000 | one-time | `seller:verified` |
 
 ## Access model
 

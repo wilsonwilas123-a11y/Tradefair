@@ -61,8 +61,9 @@ async def test_seed_catalog_is_idempotent_and_complete(session_factory) -> None:
     assert by_key["ai-lite"].price_minor_units == 50000 and by_key["ai-lite"].currency == "NGN"
     assert by_key["ai-lite"].billing_interval == "month"
     assert by_key["chat-persist"].price_minor_units == 400000
-    assert by_key["remove-ads"].billing_interval == "none"  # one-time purchase
-    assert by_key["verified-seller"].price_minor_units == 20000
+    assert by_key["remove-ads"].billing_interval == "month"  # subscription, not one-time
+    assert by_key["verified-seller"].price_minor_units == 100000  # N1,000, one-time
+    assert by_key["verified-seller"].billing_interval == "none"
 
 
 async def test_entitlements_union_live_subscriptions(client, session_factory) -> None:
