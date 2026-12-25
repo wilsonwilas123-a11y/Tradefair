@@ -662,6 +662,7 @@ export interface Product {
   unit: string;
   track_stock: boolean;
   sale_price_minor: number | null;
+  cost_price_minor?: number | null;
   on_hand: number | null;
   reorder_level: number | null;
 }
@@ -737,6 +738,122 @@ export interface SupplierPayable {
   currency: string | null;
 }
 
+/** Mirrors `CustomerOut` (trade/schemas.py) — the customer directory in the Debt Ledger. */
+export interface Customer {
+  id: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  address: string | null;
+  note: string | null;
+  is_active: boolean;
+  created_at: string;
+}
+
+/** Mirrors `GET /businesses/{id}/customers/{customer_id}/balance`. */
+export interface CustomerBalance {
+  customer_id: string;
+  invoices: number;
+  invoiced_minor: number;
+  received_minor: number;
+  outstanding_minor: number;
+  currency: string | null;
+}
+
+/** Mirrors `GET /businesses/{id}/customers/{customer_id}/statement` (trade/reports.py). */
+export interface CustomerStatement {
+  customer: { id: string; name: string };
+  currency: string;
+  opening_balance_minor: number;
+  closing_balance_minor: number;
+  entries: {
+    at: string; type: string; reference: string;
+    debit_minor: number; credit_minor: number; balance_minor: number;
+  }[];
+}
+
+/** Mirrors `SaleOut` (trade/schemas.py) — a recorded POS sale / invoice. */
+export interface TradeSale {
+  id: string;
+  receipt_number: string;
+  client_reference: string | null;
+  customer_id: string | null;
+  customer_name: string | null;
+  status: string;
+  currency: string;
+  subtotal_minor: number;
+  discount_minor: number;
+  total_minor: number;
+  received_minor: number;
+  balance_minor: number;
+  notes: string | null;
+  occurred_at: string;
+  created_at: string;
+  items: {
+    id: string; product_id: string; description: string; quantity: number;
+    unit_price_minor: number; line_total_minor: number; unit_cost_minor: number | null; track_stock: boolean;
+  }[];
+  payments: {
+    id: string; amount_minor: number; method: string; paid_at: string;
+    reference: string | null; note: string | null;
+  }[];
+}
+
+/** Mirrors `ExpenseOut` (trade/schemas.py). */
+export interface TradeExpense {
+  id: string;
+  category: string;
+  description: string | null;
+  amount_minor: number;
+  currency: string;
+  method: string;
+  incurred_at: string;
+  paid_at: string | null;
+  is_paid: boolean;
+  supplier_id: string | null;
+  status: string;
+  void_reason: string | null;
+  created_at: string;
+}
+
+export type PaymentMethod = 'cash' | 'transfer' | 'card' | 'voucher' | 'other';
+
+export interface ExpenseCreateBody {
+  category: string;
+  description?: string;
+  amount_minor: number;
+  method?: PaymentMethod;
+  paid?: boolean;
+  client_reference: string;
+}
+
+/** Mirrors `BillOut` (trade/schemas.py) — a supplier bill in the ledger. */
+export interface SupplierBill {
+  id: string;
+  bill_number: string;
+  supplier_id: string;
+  description: string | null;
+  amount_minor: number;
+  currency: string;
+  paid_minor: number;
+  balance_minor: number;
+  status: string;
+  bill_date: string;
+  due_date: string | null;
+  received_into_stock: boolean;
+  payments: { id: string; amount_minor: number; method: string; paid_at: string }[];
+}
+
+export interface BillCreateBody {
+  supplier_id: string;
+  amount_minor: number;
+  description?: string;
+  due_date?: string;
+  amount_paid_now_minor?: number;
+  method?: PaymentMethod;
+  client_reference: string;
+}
+
 /**
  * One completion from `GET /locations/suggest`. Location words only: the endpoint never returns the
  * business that typed it, its shop number, or any contact field — see the docstring in
@@ -776,6 +893,7 @@ export interface Product {
   unit: string;
   track_stock: boolean;
   sale_price_minor: number | null;
+  cost_price_minor?: number | null;
   on_hand: number | null;
   reorder_level: number | null;
 }
@@ -1742,9 +1860,101 @@ class APIService {
     return this.call<Supplier[]>(() =>
       this.client.get(`/businesses/${businessId}/suppliers`));
   }
+  createSupplier(businessId: string, body: { name: string; phone?: string; contact_name?: string; category?: string }) {
+    return this.call<Supplier>(() =>
+      this.client.post(`/businesses/${businessId}/suppliers`, body));
+  }
   supplierPayable(businessId: string, supplierId: string) {
     return this.call<SupplierPayable>(() =>
       this.client.get(`/businesses/${businessId}/suppliers/${supplierId}/payable`));
+  }
+
+  // ---- Customers, recent sales, expenses & bills (Debt Ledger panels, POS) ----
+  // Expense/bill creation goes through the offline outbox (recordExpense/recordBill):
+  // the backend dedupes by client_reference, and installSenders() below replays them.
+
+  listCustomers(businessId: string) {
+    return this.call<Customer[]>(() =>
+      this.client.get(`/businesses/${businessId}/customers`));
+  }
+  createCustomer(businessId: string, body: { name: string; phone?: string }) {
+    return this.call<Customer>(() =>
+      this.client.post(`/businesses/${businessId}/customers`, body));
+  }
+  customerBalance(businessId: string, customerId: string) {
+    return this.call<CustomerBalance>(() =>
+      this.client.get(`/businesses/${businessId}/customers/${customerId}/balance`));
+  }
+  customerStatement(businessId: string, customerId: string) {
+    return this.call<CustomerStatement>(() =>
+      this.client.get(`/businesses/${businessId}/customers/${customerId}/statement`));
+  }
+  listSales(businessId: string, params: { date_from?: string; date_to?: string; limit?: number } = {}) {
+    return this.call<TradeSale[]>(() =>
+      this.client.get(`/businesses/${businessId}/sales`, { params }));
+  }
+  getSale(businessId: string, saleId: string) {
+    return this.call<TradeSale>(() =>
+      this.client.get(`/businesses/${businessId}/sales/${saleId}`));
+  }
+  /** Record money received against an existing sale (e.g. a credit sale paid later). */
+  recordSalePayment(businessId: string, saleId: string, body: { amount_minor: number; method?: PaymentMethod }) {
+    return this.call<unknown>(() =>
+      this.client.post(`/businesses/${businessId}/sales/${saleId}/payments`, body));
+  }
+  listExpenses(businessId: string, limit = 30) {
+    return this.call<TradeExpense[]>(() =>
+      this.client.get(`/businesses/${businessId}/expenses`, { params: { limit } }));
+  }
+  createExpense(businessId: string, body: ExpenseCreateBody) {
+    return this.call<TradeExpense>(() =>
+      this.client.post(`/businesses/${businessId}/expenses`, body));
+  }
+  recordExpense(businessId: string, body: ExpenseCreateBody, label: string): Promise<RecordOutcome> {
+    return recordOfflineFirst('expense', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+      this.createExpense(businessId, body));
+  }
+  payExpense(businessId: string, expenseId: string, method?: PaymentMethod) {
+    return this.call<TradeExpense>(() =>
+      this.client.post(`/businesses/${businessId}/expenses/${expenseId}/pay`, method ? { method } : {}));
+  }
+  listBills(businessId: string, limit = 30) {
+    return this.call<SupplierBill[]>(() =>
+      this.client.get(`/businesses/${businessId}/bills`, { params: { limit } }));
+  }
+  createBill(businessId: string, body: BillCreateBody) {
+    return this.call<SupplierBill>(() =>
+      this.client.post(`/businesses/${businessId}/bills`, body));
+  }
+  recordBill(businessId: string, body: BillCreateBody, label: string): Promise<RecordOutcome> {
+    return recordOfflineFirst('bill', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+      this.createBill(businessId, body));
+  }
+  payBill(businessId: string, billId: string, body: { amount_minor: number; method?: PaymentMethod }) {
+    return this.call<SupplierBill>(() =>
+      this.client.post(`/businesses/${businessId}/bills/${billId}/payments`, body));
+  }
+
+  // ---- Product edit & stock receive (Inventory) --------------------------------
+
+  updateProduct(
+    businessId: string,
+    productId: string,
+    patch: {
+      name?: string; sku?: string | null; category?: string | null;
+      sale_price_minor?: number; cost_price_minor?: number;
+      reorder_level?: number | null; track_stock?: boolean; note?: string | null;
+    },
+  ) {
+    return this.call<Product>(() =>
+      this.client.patch(`/businesses/${businessId}/products/${productId}`, patch));
+  }
+  receiveStock(
+    businessId: string,
+    body: { lines: { product_id: string; quantity: number; unit_price_minor?: number | null }[]; note?: string },
+  ) {
+    return this.call<unknown>(() =>
+      this.client.post(`/businesses/${businessId}/stock/receive`, body));
   }
 
   // ---- Chat -------------------------------------------------------------------
@@ -2174,15 +2384,20 @@ function installSenders(): void {
     const res =
       op.kind === 'order'
         ? apiService.placeOrder(op.body as unknown as { lines: { listing_id: string; quantity: number }[]; note?: string; client_reference: string })
-        : apiService.createSale(op.businessId, op.body as unknown as SaleBody);
+        : op.kind === 'expense'
+          ? apiService.createExpense(op.businessId, op.body as unknown as ExpenseCreateBody)
+          : op.kind === 'bill'
+            ? apiService.createBill(op.businessId, op.body as unknown as BillCreateBody)
+            : apiService.createSale(op.businessId, op.body as unknown as SaleBody);
     return res.then((r) => ({ success: r.success, status: r.status, error: r.error, detail: r.detail }));
   };
   registerSender('sale', attempt);
   registerSender('order', attempt);
+  registerSender('expense', attempt);
+  registerSender('bill', attempt);
 }
 
-// Coverage note: senders exist only for the kinds this build can actually make. `OpKind` also allows
-// 'expense' and 'bill' — the backend dedupes both — but this frontend has no screen that posts either
-// (grep finds them only in comments and in the insights read-model), so there is nothing to send.
-// Queueing a kind with no sender is not silent either: replay() holds it and says so.
+// Coverage note: senders exist for every kind this build can make — sale, order, expense and bill.
+// Expense/bill creation (Debt Ledger panel) goes through recordExpense/recordBill, so a trader
+// offline in the shop still records the cost; replay dedupes by client_reference server-side.
 installSenders();

@@ -7,7 +7,7 @@
  * aging. Quote/RFQ actions from the mockup have no backend and are omitted.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { typography, useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
@@ -18,6 +18,8 @@ function makeStyles(c: ReturnType<typeof useTradeFairColors>) {
   return StyleSheet.create({
     card: { backgroundColor: c.subtle, borderWidth: 1, borderColor: c.divider, borderRadius: 14, padding: 14, gap: 4 },
     detail: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.divider, paddingTop: 10, marginTop: 6, gap: 3 },
+    input: { borderWidth: 1, borderRadius: 10, padding: 12, fontSize: 15 },
+    addBtn: { borderRadius: 9, padding: 12, alignItems: 'center' },
     muted: { color: c.onSurfaceVariant },
     error: { color: c.error },
     center: { alignItems: 'center', paddingVertical: 16 },
@@ -32,6 +34,10 @@ export const SuppliersPanel: React.FC<{ businessId: string }> = ({ businessId })
   const [aging, setAging] = useState<PayablesAging | null>(null);
   const [error, setError] = useState('');
   const [openId, setOpenId] = useState<string | null>(null);
+  const [newName, setNewName] = useState('');
+  const [newPhone, setNewPhone] = useState('');
+  const [newCategory, setNewCategory] = useState('');
+  const [addingSupplier, setAddingSupplier] = useState(false);
   const [details, setDetails] = useState<Record<string, SupplierPayable>>({});
 
   const load = useCallback(async () => {
@@ -65,6 +71,29 @@ export const SuppliersPanel: React.FC<{ businessId: string }> = ({ businessId })
     }
   };
 
+  const addSupplier = async () => {
+    if (newName.trim().length < 1) {
+      setError('Enter the supplier name.');
+      return;
+    }
+    setAddingSupplier(true);
+    setError('');
+    const res = await apiService.createSupplier(businessId, {
+      name: newName.trim(),
+      ...(newPhone.trim() ? { phone: newPhone.trim() } : {}),
+      ...(newCategory.trim() ? { category: newCategory.trim() } : {}),
+    });
+    setAddingSupplier(false);
+    if (!res.success || !res.data) {
+      setError(res.error ?? 'Could not add the supplier.');
+      return;
+    }
+    setNewName('');
+    setNewPhone('');
+    setNewCategory('');
+    await load();
+  };
+
   const overdueMinor = aging
     ? aging.buckets_minor['31_60'] + aging.buckets_minor['61_90'] + aging.buckets_minor['over_90']
     : null;
@@ -80,6 +109,18 @@ export const SuppliersPanel: React.FC<{ businessId: string }> = ({ businessId })
         </Text>
       </View>
       {!!error ? <Text style={s.error}>{error}</Text> : null}
+      <View style={s.card}>
+        <Text style={[typography.labelMd, { color: c.onSurface }]}>Add a supplier</Text>
+        <TextInput value={newName} onChangeText={setNewName} placeholder="Supplier name" placeholderTextColor={c.outline}
+          style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Supplier name" />
+        <TextInput value={newPhone} onChangeText={setNewPhone} placeholder="Phone (optional)" placeholderTextColor={c.outline} keyboardType="phone-pad"
+          style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Supplier phone" />
+        <TextInput value={newCategory} onChangeText={setNewCategory} placeholder="Category (optional)" placeholderTextColor={c.outline}
+          style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Supplier category" />
+        <TouchableOpacity disabled={addingSupplier} onPress={addSupplier} style={[s.addBtn, { backgroundColor: c.primaryContainer }]} accessibilityRole="button">
+          <Text style={[typography.labelMd, { color: c.onPrimaryContainer }]}>{addingSupplier ? 'Adding…' : 'Add supplier'}</Text>
+        </TouchableOpacity>
+      </View>
       {suppliers === null ? (
         <View style={s.center}><ActivityIndicator color={c.primary} /></View>
       ) : suppliers.length === 0 ? (

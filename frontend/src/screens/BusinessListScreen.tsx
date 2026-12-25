@@ -8,6 +8,8 @@ import { formatNaira, parseNaira } from '@utils/format';
 import { apiService, type Product } from '../services/api';
 import { BusinessCalculator } from '../components/common/BusinessCalculator';
 import { SuppliersPanel } from './market/SuppliersPanel';
+import { CustomersPanel } from './market/CustomersPanel';
+import { ExpensesPanel } from './market/ExpensesPanel';
 
 /**
  * Inventory & Stock (Stitch #12) and Customer & Debt Ledger (Stitch #27), in
@@ -39,6 +41,19 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
   const [counted, setCounted] = useState('');
   const [reason, setReason] = useState('');
   const [adjustError, setAdjustError] = useState('');
+  const [segment, setSegment] = useState<'receivables' | 'suppliers' | 'expenses'>('receivables');
+  const [receiving, setReceiving] = useState<Product | null>(null);
+  const [receiveQty, setReceiveQty] = useState('');
+  const [receiveCost, setReceiveCost] = useState('');
+  const [receiveNote, setReceiveNote] = useState('');
+  const [receiveError, setReceiveError] = useState('');
+  const [editing, setEditing] = useState<Product | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPrice, setEditPrice] = useState('');
+  const [editCost, setEditCost] = useState('');
+  const [editSku, setEditSku] = useState('');
+  const [editReorder, setEditReorder] = useState('');
+  const [editError, setEditError] = useState('');
 
   const load = useCallback(async () => {
     setError('');
@@ -91,6 +106,68 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
     setAdjusting(null); setCounted(''); setReason(''); await load();
   };
 
+  const openReceive = (product: Product) => {
+    setReceiving(product); setReceiveQty(''); setReceiveCost(''); setReceiveNote(''); setReceiveError('');
+  };
+
+  const submitReceive = async () => {
+    if (!receiving) return;
+    const qty = Number(receiveQty.replace(',', '.'));
+    if (!Number.isFinite(qty) || qty <= 0) { setReceiveError('Enter a quantity above zero.'); return; }
+    let unitPrice: number | undefined;
+    if (receiveCost.trim()) {
+      const minor = Math.round(parseNaira(receiveCost) * 100);
+      if (!Number.isFinite(minor) || minor < 0) { setReceiveError('Enter a valid unit cost, or leave it blank.'); return; }
+      unitPrice = minor;
+    }
+    setBusy(true); setReceiveError('');
+    const res = await apiService.receiveStock(businessId, {
+      lines: [{ product_id: receiving.id, quantity: qty, ...(unitPrice !== undefined ? { unit_price_minor: unitPrice } : {}) }],
+      ...(receiveNote.trim() ? { note: receiveNote.trim() } : {}),
+    });
+    setBusy(false);
+    if (!res.success) { setReceiveError(res.error ?? 'Could not receive stock.'); return; }
+    setReceiving(null); await load();
+  };
+
+  const openEdit = (product: Product) => {
+    setEditing(product);
+    setEditName(product.name);
+    setEditPrice(product.sale_price_minor == null ? '' : String(product.sale_price_minor / 100));
+    setEditCost(product.cost_price_minor == null ? '' : String(product.cost_price_minor / 100));
+    setEditSku(product.sku ?? '');
+    setEditReorder(product.reorder_level == null ? '' : String(product.reorder_level));
+    setEditError('');
+  };
+
+  const submitEdit = async () => {
+    if (!editing) return;
+    if (editName.trim().length < 1) { setEditError('Enter a product name.'); return; }
+    const patch: { name: string; sku: string | null; sale_price_minor?: number; cost_price_minor?: number; reorder_level?: number } = {
+      name: editName.trim(), sku: editSku.trim() || null,
+    };
+    if (editPrice.trim()) {
+      const minor = Math.round(parseNaira(editPrice) * 100);
+      if (!Number.isFinite(minor) || minor < 0) { setEditError('Enter a valid sale price, or clear it.'); return; }
+      patch.sale_price_minor = minor;
+    }
+    if (editCost.trim()) {
+      const minor = Math.round(parseNaira(editCost) * 100);
+      if (!Number.isFinite(minor) || minor < 0) { setEditError('Enter a valid cost price, or clear it.'); return; }
+      patch.cost_price_minor = minor;
+    }
+    if (editReorder.trim()) {
+      const level = Number(editReorder.replace(',', '.'));
+      if (!Number.isFinite(level) || level < 0) { setEditError('Enter a reorder level of zero or more, or clear it.'); return; }
+      patch.reorder_level = level;
+    }
+    setBusy(true); setEditError('');
+    const res = await apiService.updateProduct(businessId, editing.id, patch);
+    setBusy(false);
+    if (!res.success) { setEditError(res.error ?? 'Could not save the product.'); return; }
+    setEditing(null); await load();
+  };
+
   const low = rows?.filter(r => r.warn).length ?? 0;
   const inStockCount = rows?.filter(r => r.inStock).length ?? 0;
   const filterOptions: { key: 'All' | 'Low Stock' | 'In Stock'; label: string }[] = inventory
@@ -124,6 +201,11 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
           <Text style={[typography.labelMd, { color: filter === opt.key ? c.onPrimaryContainer : c.onSurface }]}>{opt.label}</Text>
         </TouchableOpacity>)}</View>
       </> : <>
+        <View style={s.wrap}>{([['receivables', 'Owed to me'], ['suppliers', 'Suppliers'], ['expenses', 'Expenses & bills']] as const).map(([key, label]) => <TouchableOpacity key={key} onPress={() => setSegment(key)} accessibilityRole="button" accessibilityState={{ selected: segment === key }}
+          style={[s.chip, { borderColor: segment === key ? c.primary : c.divider, backgroundColor: segment === key ? c.primaryContainer : c.surface }]}>
+          <Text style={[typography.labelMd, { color: segment === key ? c.onPrimaryContainer : c.onSurface }]}>{label}</Text>
+        </TouchableOpacity>)}</View>
+        {segment === 'receivables' && <>
         <View style={[s.summary, { backgroundColor: c.primaryContainer }]}>
           <View style={s.flex}><Text style={[typography.labelMd, { color: c.onPrimaryContainer }]}>Total Debts Due</Text>
             <Text style={[typography.headlineMd, s.money, { color: c.onPrimaryContainer }]}>{total === null ? '—' : formatNaira(total)}</Text>
@@ -134,8 +216,9 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
           <MaterialIcons name="search" size={21} color={c.onSurfaceVariant} />
           <TextInput value={query} onChangeText={setQuery} placeholder="Search customers" placeholderTextColor={c.outline} style={[s.flex, { color: c.onSurface, fontSize: 15 }]} accessibilityLabel="Search customers" />
         </View>
+        </>}
       </>}
-      {error ? <View style={s.center}><Text style={{ color: c.error }}>{error}</Text>
+      {(inventory || segment === 'receivables') ? (error ? <View style={s.center}><Text style={{ color: c.error }}>{error}</Text>
         <TouchableOpacity onPress={load} accessibilityRole="button"><Text style={{ color: c.primary }}>Try again</Text></TouchableOpacity></View>
         : rows === null ? <ActivityIndicator color={c.primary} />
         : visible.length === 0 ? <Text style={[typography.bodyMd, s.empty, { color: c.onSurfaceVariant }]}>{inventory ? 'No matching products yet.' : 'No outstanding customer balances.'}</Text>
@@ -147,16 +230,30 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
             <Text style={[typography.bodySm, { color: r.warn ? c.error : c.onSurfaceVariant }]}>
               {inventory && r.product?.track_stock ? `${r.product.on_hand ?? 0} left · ${r.detail}` : r.detail}
             </Text>
+            {inventory && r.product ? (
+              <View style={s.actionRow}>
+                {r.product.track_stock ? <>
+                  <TouchableOpacity onPress={() => { setAdjusting(r.product!); setAdjustError(''); }} accessibilityRole="button"
+                    style={[s.adjust, { borderColor: c.divider, backgroundColor: c.surface }]}>
+                    <Text style={[typography.labelMd, { color: c.primary }]}>Adjust</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => openReceive(r.product!)} accessibilityRole="button"
+                    style={[s.adjust, { borderColor: c.divider, backgroundColor: c.surface }]}>
+                    <Text style={[typography.labelMd, { color: c.primary }]}>Receive</Text>
+                  </TouchableOpacity>
+                </> : null}
+                <TouchableOpacity onPress={() => openEdit(r.product!)} accessibilityRole="button"
+                  style={[s.adjust, { borderColor: c.divider, backgroundColor: c.surface }]}>
+                  <Text style={[typography.labelMd, { color: c.primary }]}>Edit</Text>
+                </TouchableOpacity>
+              </View>
+            ) : null}
           </View>
           {!!r.amount && <Text style={[typography.labelLg, s.money, { color: c.onSurface }]}>{r.amount}</Text>}
-          {inventory && r.product?.track_stock ? (
-            <TouchableOpacity onPress={() => { setAdjusting(r.product!); setAdjustError(''); }} accessibilityRole="button"
-              style={[s.adjust, { borderColor: c.divider, backgroundColor: c.surface }]}>
-              <Text style={[typography.labelMd, { color: c.primary }]}>Adjust</Text>
-            </TouchableOpacity>
-          ) : null}
-        </View>)}
-      {!inventory && <View style={{ marginTop: 12 }}><SuppliersPanel businessId={businessId} /></View>}
+        </View>)) : null}
+      {!inventory && segment === 'receivables' && <View style={{ marginTop: 12 }}><CustomersPanel businessId={businessId} /></View>}
+      {!inventory && segment === 'suppliers' && <SuppliersPanel businessId={businessId} />}
+      {!inventory && segment === 'expenses' && <ExpensesPanel businessId={businessId} />}
     </ScrollView>
 
     {/* Add SKU (Stitch #24 entry point kept from the original screen) */}
@@ -208,6 +305,62 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
         </ScrollView>
       </SafeAreaView>
     </Modal>
+
+    {/* Receive stock: POST /stock/receive with one line for this product */}
+    <Modal visible={receiving !== null} animationType="slide" onRequestClose={() => { if (!busy) setReceiving(null); }}>
+      <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
+        <View style={[s.header, { borderColor: c.divider }]}>
+          <TouchableOpacity onPress={() => !busy && setReceiving(null)}><MaterialIcons name="close" size={24} color={c.onSurface} /></TouchableOpacity>
+          <Text style={[typography.titleLg, { color: c.onSurface }]}>Receive stock</Text><View style={{ width: 24 }} />
+        </View>
+        <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
+          {!!receiving && <>
+            <Text style={[typography.titleMd, { color: c.onSurface }]}>{receiving.name}</Text>
+            <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
+              On hand now: {receiving.on_hand ?? 0} {receiving.unit}. Enter what arrived — stock goes up by that quantity.
+            </Text>
+            <View style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>Quantity received</Text>
+              <TextInput value={receiveQty} onChangeText={setReceiveQty} keyboardType="decimal-pad" placeholder="e.g. 10"
+                placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Quantity received" /></View>
+            <View style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>Unit cost (NGN, optional)</Text>
+              <TextInput value={receiveCost} onChangeText={setReceiveCost} keyboardType="decimal-pad" placeholder="What you paid per unit"
+                placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Unit cost" /></View>
+            <View style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>Note (optional)</Text>
+              <TextInput value={receiveNote} onChangeText={setReceiveNote} placeholder="e.g. Delivery from Kano Roast"
+                placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Receive note" /></View>
+            {!!receiveError && <Text style={{ color: c.error }}>{receiveError}</Text>}
+            <TouchableOpacity disabled={busy} onPress={submitReceive} style={[s.save, { backgroundColor: c.primaryContainer }]}>
+              <Text style={[typography.labelLg, { color: c.onPrimaryContainer }]}>{busy ? 'Saving…' : 'Receive stock'}</Text>
+            </TouchableOpacity>
+          </>}
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+
+    {/* Edit product: PATCH /products/{id} */}
+    <Modal visible={editing !== null} animationType="slide" onRequestClose={() => { if (!busy) setEditing(null); }}>
+      <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
+        <View style={[s.header, { borderColor: c.divider }]}>
+          <TouchableOpacity onPress={() => !busy && setEditing(null)}><MaterialIcons name="close" size={24} color={c.onSurface} /></TouchableOpacity>
+          <Text style={[typography.titleLg, { color: c.onSurface }]}>Edit product</Text><View style={{ width: 24 }} />
+        </View>
+        <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
+          {!!editing && <>
+            {([['Product name', editName, setEditName, 'default'], ['Sale price (NGN)', editPrice, setEditPrice, 'decimal-pad'], ['Cost price (NGN)', editCost, setEditCost, 'decimal-pad'], ['SKU (optional)', editSku, setEditSku, 'default'], ['Reorder level (optional)', editReorder, setEditReorder, 'decimal-pad']] as const).map(([label, value, setter, kb]) =>
+              <View key={label} style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>{label}</Text>
+                <TextInput value={value} onChangeText={setter} keyboardType={kb}
+                  placeholder={label} placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel={label} /></View>)}
+            <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
+              Leave a price blank to keep the current one. Stock on hand is changed with Adjust/Receive, not here.
+            </Text>
+            {!!editError && <Text style={{ color: c.error }}>{editError}</Text>}
+            <TouchableOpacity disabled={busy} onPress={submitEdit} style={[s.save, { backgroundColor: c.primaryContainer }]}>
+              <Text style={[typography.labelLg, { color: c.onPrimaryContainer }]}>{busy ? 'Saving…' : 'Save changes'}</Text>
+            </TouchableOpacity>
+          </>}
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
   </SafeAreaView>;
 }
 const s = StyleSheet.create({
@@ -218,7 +371,8 @@ const s = StyleSheet.create({
   summary: { borderRadius: 12, padding: 16, flexDirection: 'row', alignItems: 'center', gap: 10 },
   search: { flexDirection: 'row', alignItems: 'center', gap: 8, borderRadius: 22, borderWidth: 1, paddingHorizontal: 12, minHeight: 44 },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 }, chip: { borderWidth: 1, borderRadius: 18, paddingHorizontal: 12, paddingVertical: 7 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: 12, padding: 12 },
+  row: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, borderWidth: 1, borderRadius: 12, padding: 12 },
+  actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
   rowIcon: { width: 40, height: 40, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   adjust: { borderWidth: 1, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7 },
   empty: { textAlign: 'center', marginTop: 24 }, center: { alignItems: 'center', gap: 8, padding: 16 },
