@@ -24,6 +24,7 @@ import { put as putCache } from '../services/cache';
 import { apiService } from '../services/api';
 import type { Product } from '../services/api';
 import { BusinessCalculator } from '../components/common/BusinessCalculator';
+import { RecentSalesPanel } from './market/RecentSalesPanel';
 
 interface Props {
   navigation: NavigationProp<any>;
@@ -244,6 +245,7 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, route, businessI
         <TouchableOpacity style={[styles.primary, { backgroundColor: colors.primaryContainer }, busy && styles.dim]} onPress={complete} disabled={busy}>
           <Text style={[typography.labelLg, { color: colors.onPrimaryContainer }]}>{busy ? 'Saving…' : 'Complete sale'}</Text>
         </TouchableOpacity>
+        <RecentSalesPanel businessId={businessId} navigation={navigation} />
       </ScrollView>
     </SafeAreaView>
   );

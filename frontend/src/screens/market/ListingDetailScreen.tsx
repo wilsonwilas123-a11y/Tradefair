@@ -3,11 +3,12 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Image, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
-import { colors } from '@theme';
+import { useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { apiService } from '../../services/api';
 import type { MarketListing } from '../../services/api';
 import { lineTotalMinor, nextTier, unitPriceFor } from '../../utils/pricing';
+import { isSaved, loadWatchlist, toggleSaved } from '../../services/watchlist';
 import { Button, Header, styles } from './common';
 
 type Props = {
@@ -18,12 +19,25 @@ type Props = {
 const newReference = () => `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
+  const c = useTradeFairColors();
   const [listing, setListing] = useState<MarketListing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [qty, setQty] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
   const reference = useRef(newReference());
+
+  // Watchlist plug state (Stitch #26): rechecked on focus so unsaving from the
+  // Saved screen is reflected when the buyer comes back to this listing.
+  useEffect(() => {
+    const check = () => {
+      loadWatchlist().then((list) => setSaved(isSaved(list, route.params.listingId))).catch(() => undefined);
+    };
+    check();
+    const unsubscribe = navigation.addListener('focus', check);
+    return unsubscribe;
+  }, [navigation, route.params.listingId]);
 
   useEffect(() => {
     apiService.getListing(route.params.listingId).then((res) => {
@@ -89,6 +103,17 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
     else Alert.alert('Could not open chat', res.error ?? 'Try again.');
   };
 
+  const toggleSave = async () => {
+    const next = await toggleSaved({
+      listing_id: listing.id,
+      name: listing.name,
+      seller_name: listing.seller.name,
+      saved_price_minor: listing.retail_price_minor,
+      saved_at: new Date().toISOString(),
+    });
+    setSaved(isSaved(next, listing.id));
+  };
+
   return (
     <SafeAreaView style={styles.safe}>
       <Header title={listing.name} onBack={() => navigation.goBack()} />
@@ -124,6 +149,7 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
           Minimum order {listing.min_order_quantity} {listing.unit}
           {listing.in_stock ? '' : ' · currently out of stock'}
         </Text>
+        <Button label={saved ? 'Saved — tap to remove' : 'Save for later'} tone="plain" onPress={toggleSave} />
 
         <Text style={styles.h2}>Quantity</Text>
         <TextInput
@@ -132,7 +158,7 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
           onChangeText={setQty}
           keyboardType="decimal-pad"
           accessibilityLabel="Quantity"
-          placeholderTextColor={colors.outline}
+          placeholderTextColor={c.outline}
         />
         {!valid ? <Text style={styles.error}>The minimum order is {listing.min_order_quantity}.</Text> : null}
         {unit !== null ? (
@@ -152,7 +178,7 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
           value={note}
           onChangeText={setNote}
           placeholder="Note to the seller (optional)"
-          placeholderTextColor={colors.outline}
+          placeholderTextColor={c.outline}
           maxLength={500}
         />
         <Button label={busy ? 'Sending…' : 'Request order'} onPress={order} disabled={busy || !valid || unit === null} />

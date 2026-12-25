@@ -9,32 +9,37 @@ import { formatNaira } from '@utils/format';
 import { apiService } from '../services/api';
 import { MarketNavigation, type MarketTab } from './MarketNavigation';
 import { BusinessCalculator } from '../components/common/BusinessCalculator';
+import { NotificationsPanel } from './market/NotificationsPanel';
+import { SalesAnalyticsPanel } from './market/SalesAnalyticsPanel';
 import { SuggestionCards } from '../components/SuggestionCards';
 import { useAppLocale } from '../i18n';
 
 interface Props { navigation: NavigationProp<any>; businessName: string; businessId: string }
 type IconName = React.ComponentProps<typeof MaterialIcons>['name'];
+// Core shortcuts only — the everyday doors. Everything else lives either as a
+// panel inside this screen (Latest updates, Sales analytics below) or as a
+// quiet row under Business tools, like a normal app: few big buttons, rest in a list.
 const actions: { title: string; icon: IconName; route: string }[] = [
   { title: 'Record Sale', icon: 'receipt-long', route: 'RecordSale' },
   { title: 'Inventory', icon: 'inventory-2', route: 'Inventory' },
-  { title: 'Open POS', icon: 'point-of-sale', route: 'RecordSale' },
-  { title: 'Team Access', icon: 'group', route: 'TeamInvite' },
-  { title: 'Storefront', icon: 'storefront', route: 'Storefront' },
-  { title: 'Debt Ledger', icon: 'account-balance-wallet', route: 'DebtBook' },
-  { title: 'Invitations', icon: 'mail-outline', route: 'Invitations' },
-  // The marketplace doors. Registered in App.tsx's workspace stage; without these
-  // tiles the buyer-side screens exist but nothing in the workspace can reach them.
-  { title: 'Order requests', icon: 'shopping-bag', route: 'SellerOrders' },
-  { title: 'Sell on marketplace', icon: 'sell', route: 'MyListings' },
-  { title: 'Browse marketplace', icon: 'explore', route: 'MarketHome' },
-  { title: 'Get paid online', icon: 'account-balance', route: 'PayoutAccount' },
-  { title: 'Tools & perks', icon: 'redeem', route: 'Perks' },
+  { title: 'Orders', icon: 'shopping-bag', route: 'SellerOrders' },
+  { title: 'Marketplace', icon: 'explore', route: 'MarketHome' },
   { title: 'Messages', icon: 'chat', route: 'Messages' },
-  { title: 'Delivery jobs', icon: 'local-shipping', route: 'Delivery' },
-  { title: 'Business insights', icon: 'insights', route: 'Insights' },
-  { title: 'Where to buy', icon: 'location-searching', route: 'MarketIntel' },
-  // One tap to the calculator pad, rather than scrolling the workspace to the embedded panel.
+  { title: 'Debt Ledger', icon: 'account-balance-wallet', route: 'DebtBook' },
+  { title: 'Insights', icon: 'insights', route: 'Insights' },
   { title: 'Calculator', icon: 'calculate', route: 'Calculator' },
+];
+
+// Secondary doors as simple list rows (Business tools section below), not tiles.
+const toolRows: { title: string; icon: IconName; route: string }[] = [
+  { title: 'Storefront', icon: 'storefront', route: 'Storefront' },
+  { title: 'Sell on marketplace', icon: 'sell', route: 'MyListings' },
+  { title: 'Get paid online', icon: 'account-balance', route: 'PayoutAccount' },
+  { title: 'Delivery jobs', icon: 'local-shipping', route: 'Delivery' },
+  { title: 'Team access', icon: 'group', route: 'TeamInvite' },
+  { title: 'Invitations', icon: 'mail-outline', route: 'Invitations' },
+  { title: 'Tools & perks', icon: 'redeem', route: 'Perks' },
+  { title: 'Where to buy', icon: 'location-searching', route: 'MarketIntel' },
   { title: 'AI Assistant', icon: 'support-agent', route: 'Assistant' },
   { title: 'App language', icon: 'language', route: 'LanguageSettings' },
 ];
@@ -122,7 +127,7 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
         <Text style={[typography.labelMd, { color: '#370E00' }]}>View stock →</Text>
       </TouchableOpacity>}
       <View style={[s.section, { borderColor: c.divider }]}>
-        <Text accessibilityRole="header" style={[typography.titleLg, { color: c.onSurface }]}>Quick actions</Text>
+        <Text accessibilityRole="header" style={[typography.titleLg, { color: c.onSurface }]}>Shortcuts</Text>
         <View style={s.grid}>
           {actions.map(a => <TouchableOpacity key={a.title} onPress={() => go(a.route)} accessibilityRole="button"
             style={[s.action, { width: width >= 600 ? '23%' : '31%', backgroundColor: c.subtle, borderColor: c.divider }]}>
@@ -132,6 +137,22 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
             </Text>
           </TouchableOpacity>)}
         </View>
+      </View>
+      <View style={[s.section, { borderColor: c.divider }]}>
+        <Text accessibilityRole="header" style={[typography.titleLg, { color: c.onSurface }]}>Latest updates</Text>
+        <NotificationsPanel navigation={navigation} businessId={businessId} limit={4} />
+      </View>
+      <View style={[s.section, { borderColor: c.divider }]}>
+        <Text accessibilityRole="header" style={[typography.titleLg, { color: c.onSurface }]}>Sales analytics</Text>
+        <SalesAnalyticsPanel businessId={businessId} refreshKey={suggestKey} />
+      </View>
+      <View style={[s.section, { borderColor: c.divider }]}>
+        <Text accessibilityRole="header" style={[typography.titleLg, { color: c.onSurface }]}>Business tools</Text>
+        {toolRows.map(r => <TouchableOpacity key={r.title} onPress={() => go(r.route)} style={[s.saleRow, { borderColor: c.divider, backgroundColor: c.subtle }]} accessibilityRole="button">
+          <MaterialIcons name={r.icon} size={24} color={c.primary} />
+          <Text style={[typography.labelLg, s.flex, { color: c.onSurface }]}>{r.title}</Text>
+          <MaterialIcons name="chevron-right" size={22} color={c.onSurfaceVariant} />
+        </TouchableOpacity>)}
       </View>
       {/* Recommendations sit above the calculator: they are the one part of this screen that tells the
           trader something they did not already know, and it has to be seen before the arithmetic. */}

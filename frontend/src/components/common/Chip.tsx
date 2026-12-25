@@ -4,14 +4,14 @@
  * Platform-aware chip with Material 3 (Android) and iOS styling
  */
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   TouchableOpacity,
   Text,
   StyleSheet,
   ViewStyle,
 } from 'react-native';
-import { colors, typography, spacing, borderRadius } from '@theme';
+import { typography, spacing, borderRadius, useTradeFairColors, type TradeFairColors } from '@theme';
 import { platformSelect } from '@utils/platform';
 
 export interface ChipProps {
@@ -27,6 +27,8 @@ export const Chip: React.FC<ChipProps> = ({
   onPress,
   style,
 }) => {
+  const colors = useTradeFairColors();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
   return (
     <TouchableOpacity
       style={[
@@ -46,7 +48,8 @@ export const Chip: React.FC<ChipProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+function makeStyles(colors: TradeFairColors) {
+  return StyleSheet.create({
   base: {
     minHeight: 40,
     paddingHorizontal: platformSelect({
@@ -77,4 +80,5 @@ const styles = StyleSheet.create({
     ...typography.labelMd,
     color: colors.onSurface,
   },
-});
+  });
+}

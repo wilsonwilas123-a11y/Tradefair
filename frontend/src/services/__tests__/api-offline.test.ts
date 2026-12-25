@@ -161,6 +161,45 @@ describe('the in-app assistant API client', () => {
     });
   });
 
+  it('sends a recording to the voice-ask route and keeps the transcript with the answer', async () => {
+    http.setHandler(() => Promise.resolve({
+      data: {
+        answer: 'You have three debtors.',
+        transcript: 'who dey owe me?',
+        voice: { seconds: 2.1, duration: 2.1, detected_language: 'en', model: 'tiny' },
+      },
+    }));
+
+    const response = await apiService.voiceAsk('file:///recordings/question.m4a', {
+      businessId: 'biz-1',
+      language: 'pcm',
+    });
+
+    expect(response.success).toBe(true);
+    expect(response.data?.transcript).toBe('who dey owe me?');
+    expect(http.requests.length).toBe(1);
+    expect(http.requests[0].method).toBe('post');
+    expect(http.requests[0].url).toBe('/ai/voice-ask');
+    // Transcription can queue on the shop box; the plug must not give up at the text route's timeout.
+    expect((http.requests[0] as { timeout?: number }).timeout).toBe(120_000);
+    expect(http.requests[0].data instanceof FormData).toBe(true);
+  });
+
+  it('surfaces the AI service’s own sentence when a recording cannot be heard', async () => {
+    http.setHandler(() => Promise.reject({
+      isAxiosError: true,
+      response: {
+        status: 422,
+        data: { answer: 'I could not hear anything in that recording. Try again, closer to the phone.', code: 'audio_unusable' },
+      },
+    }));
+
+    const response = await apiService.voiceAsk('file:///recordings/question.m4a');
+
+    expect(response.success).toBe(false);
+    expect(response.error).toBe('I could not hear anything in that recording. Try again, closer to the phone.');
+  });
+
   it('serializes the documented AI settings read and update contract', async () => {
     const settings = {
       enabled: true,

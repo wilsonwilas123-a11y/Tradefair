@@ -30,21 +30,12 @@ function sources(dir: string): string[] {
   return out;
 }
 
-/** Files that still import the light-only alias. Nothing here is *correct*; the list is the debt. */
-const KNOWN_OFFENDERS = [
-  'components/common/Button.tsx',
-  'components/common/Chip.tsx',
-  'components/common/Input.tsx',
-  'components/common/Picker.tsx',
-  'screens/ChatScreens.tsx',
-  'screens/market/ListingDetailScreen.tsx',
-  'screens/market/MarketHomeScreen.tsx',
-  'screens/market/MyListingsScreen.tsx',
-  'screens/market/OrderScreens.tsx',
-  'screens/market/PerksAndPayoutScreens.tsx',
-  // A shared stylesheet, so this one matters more than the screens above: every market screen that
-  // spreads these styles inherits a light-only colour, including the ones that already call the hook.
-  'screens/market/common.tsx',
+/** Files that still import the light-only alias. Nothing here is *correct*; the list is the debt.
+ *  White is now the default theme, so these render the default correctly — but they will not follow
+ *  an explicit Dark/System choice until they are converted like the files below. */
+const KNOWN_OFFENDERS: string[] = [
+  // Every screen that imported the light-only alias has been converted to the
+  // theme hook. The ratchet now enforces zero: any new static import fails.
 ];
 
 describe('the light-only `colors` alias', () => {
@@ -58,6 +49,17 @@ describe('the light-only `colors` alias', () => {
       'components/common/SelectField.tsx',
       'components/common/ProgressBar.tsx',
       'components/common/BusinessTypeSelector.tsx',
+      'components/common/Button.tsx',
+      'components/common/Chip.tsx',
+      'components/common/Input.tsx',
+      'components/common/Picker.tsx',
+      'screens/market/common.tsx',
+      'screens/market/PerksAndPayoutScreens.tsx',
+      'screens/market/OrderScreens.tsx',
+      'screens/market/MyListingsScreen.tsx',
+      'screens/market/MarketHomeScreen.tsx',
+      'screens/market/ListingDetailScreen.tsx',
+      'screens/ChatScreens.tsx',
     ]) {
       const full = join(ROOT, converted);
       const source = readFileSync(full, 'utf8');

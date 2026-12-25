@@ -3,13 +3,14 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, FlatList, Linking, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp } from '@react-navigation/native';
-import { colors } from '@theme';
+import { useTradeFairColors } from '@theme';
 import { apiService } from '../../services/api';
 import { setBandwidthConsent } from '../../services/bandwidth';
 import type { Perk } from '../../services/api';
 import { Button, Header, styles } from './common';
 
 export const PerksScreen: React.FC<{ navigation: NavigationProp<any> }> = ({ navigation }) => {
+  const c = useTradeFairColors();
   const [items, setItems] = useState<Perk[] | null>(null);
   const [disclosure, setDisclosure] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -84,6 +85,7 @@ export const PayoutAccountScreen: React.FC<{ navigation: NavigationProp<any>; bu
   navigation,
   businessId,
 }) => {
+  const c = useTradeFairColors();
   const [current, setCurrent] = useState<string | null>(null);
   const [banks, setBanks] = useState<{ code: string; name: string }[]>([]);
   const [filter, setFilter] = useState('');
@@ -134,7 +136,7 @@ export const PayoutAccountScreen: React.FC<{ navigation: NavigationProp<any>; bu
           value={filter}
           onChangeText={setFilter}
           placeholder="Search your bank"
-          placeholderTextColor={colors.outline}
+          placeholderTextColor={c.outline}
         />
         {shown.map((b) => (
           <TouchableOpacity key={b.code} onPress={() => setBank(b)}>
@@ -147,7 +149,7 @@ export const PayoutAccountScreen: React.FC<{ navigation: NavigationProp<any>; bu
           onChangeText={(v) => setNumber(v.replace(/\D/g, '').slice(0, 10))}
           keyboardType="number-pad"
           placeholder="Account number"
-          placeholderTextColor={colors.outline}
+          placeholderTextColor={c.outline}
         />
         <Button label={busy ? 'Saving…' : current ? 'Change account' : 'Save account'} onPress={save} disabled={busy} />
       </View>

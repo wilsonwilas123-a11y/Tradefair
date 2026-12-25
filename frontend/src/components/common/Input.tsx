@@ -4,7 +4,7 @@
  * Platform-aware input with Material 3 (Android) and iOS styling
  */
 
-import React, { ReactNode, useState } from 'react';
+import React, { ReactNode, useMemo, useState } from 'react';
 import {
   View,
   TextInput as RNTextInput,
@@ -13,7 +13,7 @@ import {
   TextInputProps,
   ViewStyle,
 } from 'react-native';
-import { colors, typography, spacing } from '@theme';
+import { typography, spacing, useTradeFairColors, type TradeFairColors } from '@theme';
 import { platformSelect, isIOS, isAndroid } from '@utils/platform';
 import { getMaxFontSizeMultiplier } from '@utils/scaling';
 
@@ -36,6 +36,8 @@ export const Input: React.FC<InputProps> = ({
   onBlur,
   ...props
 }) => {
+  const colors = useTradeFairColors();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
   const [isFocused, setIsFocused] = useState(false);
   const isIOSPlatform = isIOS();
   const hasAdornment = Boolean(rightAdornment || leftAdornment);
@@ -93,7 +95,8 @@ export const Input: React.FC<InputProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+function makeStyles(colors: TradeFairColors) {
+  return StyleSheet.create({
   container: {
     width: '100%',
   },
@@ -189,4 +192,5 @@ const styles = StyleSheet.create({
     color: colors.error,
     marginTop: spacing.gutterXs,
   },
-});
+  });
+}

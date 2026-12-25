@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
-import { lightColors, useTradeFairColors } from './colors';
+import { lightColors } from './colors';
+import { useTradeFairColors } from './ThemePreference';
 
 function authColors(c: typeof lightColors) {
   return {

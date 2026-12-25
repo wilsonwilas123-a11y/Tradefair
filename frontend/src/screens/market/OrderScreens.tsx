@@ -3,13 +3,14 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, FlatList, Linking, RefreshControl, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
-import { colors } from '@theme';
+import { useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { canBookDelivery } from '../../utils/delivery';
 import { SyncStrip } from '../../components/SyncStrip';
 import { apiService } from '../../services/api';
 import type { MarketOrder, OnlinePayment, PaymentChannel } from '../../services/api';
 import { Button, Chip, Header, STATUS_LABEL, styles } from './common';
+import { OrderTrackingPanel } from './OrderTrackingPanel';
 
 const FILTERS = [undefined, 'requested', 'approved', 'shipped', 'completed', 'rejected', 'cancelled'] as const;
 
@@ -20,6 +21,7 @@ interface ListProps {
 }
 
 export const OrderListScreen: React.FC<ListProps> = ({ navigation, businessId }) => {
+  const c = useTradeFairColors();
   const [status, setStatus] = useState<string | undefined>(businessId ? 'requested' : undefined);
   const [orders, setOrders] = useState<MarketOrder[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -99,6 +101,7 @@ const PAID: { label: string; value?: string }[] = [
 ];
 
 export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) => {
+  const c = useTradeFairColors();
   const { orderId, side, businessId } = route.params;
   const [order, setOrder] = useState<MarketOrder | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -222,6 +225,8 @@ export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) 
             {h.note ? ` — ${h.note}` : ''}
           </Text>
         ))}
+        <Text style={styles.h2}>Tracking</Text>
+        <OrderTrackingPanel order={order} side={side} businessId={businessId} />
 
         {(side === 'seller' && ['requested', 'approved', 'shipped'].includes(s)) ||
         (side === 'buyer' && s === 'requested') ? (
@@ -230,7 +235,7 @@ export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) 
             value={note}
             onChangeText={setNote}
             placeholder={side === 'seller' ? 'Note or reason' : 'Reason (optional)'}
-            placeholderTextColor={colors.outline}
+            placeholderTextColor={c.outline}
             maxLength={500}
           />
         ) : null}

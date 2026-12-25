@@ -4,7 +4,7 @@ import { ActivityIndicator, FlatList, Image, Text, TextInput, TouchableOpacity, 
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
-import { colors } from '@theme';
+import { useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { apiService } from '../../services/api';
 import type { MarketListing, SellerSummary } from '../../services/api';
@@ -31,6 +31,7 @@ export const MarketHomeScreen: React.FC<{
   onLogout,
   serverIsUnder18 = true,
 }) => {
+  const c = useTradeFairColors();
   const [mode, setMode] = useState<'products' | 'sellers'>('products');
   const [q, setQ] = useState('');
   const [submitted, setSubmitted] = useState('');
@@ -111,7 +112,7 @@ export const MarketHomeScreen: React.FC<{
           onSubmitEditing={() => setSubmitted(q.trim())}
           returnKeyType="search"
           placeholder={mode === 'products' ? 'Search products' : 'Search sellers'}
-          placeholderTextColor={colors.outline}
+          placeholderTextColor={c.outline}
         />
         <View style={styles.wrap}>
           <Chip label="Products" on={mode === 'products'} onPress={() => setMode('products')} />
@@ -137,7 +138,7 @@ export const MarketHomeScreen: React.FC<{
         onEndReachedThreshold={0.4}
         onEndReached={() => !loading && items.length < total && load(items.length)}
         ListEmptyComponent={
-          loading ? <ActivityIndicator color={colors.primary} /> : <Text style={styles.empty}>{error ?? 'Nothing found.'}</Text>
+          loading ? <ActivityIndicator color={c.primary} /> : <Text style={styles.empty}>{error ?? 'Nothing found.'}</Text>
         }
         extraData={ad}
         renderItem={({ item, index }) => (

@@ -1,5 +1,5 @@
 /** Inbox and thread. Live over a socket, with polling as the safety net. */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, Alert, FlatList, KeyboardAvoidingView, Platform, StyleSheet, Text, TextInput,
   TouchableOpacity, View,
@@ -11,13 +11,15 @@ import {
 import type { AudioPlayer } from 'expo-audio';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
-import { colors } from '@theme';
+import { useTradeFairColors, type TradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { apiService } from '../services/api';
 import { formatDuration, MAX_VOICE_SECONDS, MIN_VOICE_SECONDS } from '../utils/duration';
 import type { ChatMessage, Conversation } from '../services/api';
 
 export const ChatInboxScreen: React.FC<{ navigation: NavigationProp<any> }> = ({ navigation }) => {
+  const c = useTradeFairColors();
+  const styles = useMemo(() => makeStyles(c), [c]);
   const [rows, setRows] = useState<Conversation[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,7 +62,7 @@ export const ChatInboxScreen: React.FC<{ navigation: NavigationProp<any> }> = ({
         </View>
       ) : rows === null ? (
         <View style={styles.center}>
-          <ActivityIndicator color={colors.primary} />
+          <ActivityIndicator color={c.primary} />
         </View>
       ) : (
         <FlatList
@@ -96,6 +98,8 @@ export const ChatInboxScreen: React.FC<{ navigation: NavigationProp<any> }> = ({
 
 /** Plays one voice note. The player is created on first tap, so a long thread loads nothing up front. */
 const VoiceBubble: React.FC<{ attachmentId: string; mine: boolean }> = ({ attachmentId, mine }) => {
+  const c = useTradeFairColors();
+  const styles = useMemo(() => makeStyles(c), [c]);
   const player = useRef<AudioPlayer | null>(null);
   const [playing, setPlaying] = useState(false);
   const [seconds, setSeconds] = useState<number | null>(null);
@@ -150,6 +154,8 @@ interface ThreadProps {
 }
 
 export const ChatThreadScreen: React.FC<ThreadProps> = ({ navigation, route }) => {
+  const c = useTradeFairColors();
+  const styles = useMemo(() => makeStyles(c), [c]);
   const conversation = route.params.conversation;
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [text, setText] = useState('');
@@ -318,7 +324,7 @@ export const ChatThreadScreen: React.FC<ThreadProps> = ({ navigation, route }) =
               value={text}
               onChangeText={setText}
               placeholder="Write a message"
-              placeholderTextColor={colors.outline}
+              placeholderTextColor={c.outline}
               maxLength={2000}
               multiline
             />
@@ -343,7 +349,8 @@ export const ChatThreadScreen: React.FC<ThreadProps> = ({ navigation, route }) =
   );
 };
 
-const styles = StyleSheet.create({
+function makeStyles(colors: TradeFairColors) {
+  return StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#FFFFFF' },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16 },
   title: { fontSize: 18, fontWeight: '700', color: colors.onSurface },
@@ -371,4 +378,5 @@ const styles = StyleSheet.create({
   recording: { color: '#B91C1C', fontWeight: '600' },
   composer: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderTopWidth: 1, borderTopColor: colors.outlineVariant },
   input: { borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 12, padding: 10, maxHeight: 100, color: colors.onSurface },
-});
+  });
+}
