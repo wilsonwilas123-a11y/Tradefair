@@ -1193,19 +1193,10 @@ class APIService {
         return response;
       },
       (error: AxiosError) => {
-        // Dev-only, and status + server code only: FastAPI validation errors
-        // echo the submitted input (a failed login would otherwise write the
-        // password to the device log).
-        if (__DEV__) {
-          if (error.response) {
-            const data = error.response.data as { code?: string; message?: string } | undefined;
-            console.error('API Error:', error.response.status, data?.code ?? data?.message ?? '');
-          } else if (error.request) {
-            console.error('Network Error:', error.message);
-          } else {
-            console.error('Request Error:', error.message);
-          }
-        }
+        // Deliberately silent: the server keeps the access/security logs, and
+        // nothing about a request or response (headers, signatures, bodies —
+        // validation errors echo submitted input) is ever written to the
+        // device log, in any build. The rejection itself is the signal.
         return Promise.reject(error);
       }
     );

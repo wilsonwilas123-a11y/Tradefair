@@ -14,7 +14,8 @@ from app.core.request_signing import RequestSigningMiddleware
 from app.core.security_middleware import SecurityMiddleware, rate_limit_middleware
 from app.core.time import lagos_now
 from app.db.base import Base
-from app.db.session import engine
+from app.core.log_retention import purge_expired_admin_logs
+from app.db.session import AsyncSessionLocal, engine
 from app.modules.auth.router import router as auth_router
 from app.modules.admin.router import router as admin_router
 from app.modules.billing.router import router as billing_router
@@ -75,6 +76,24 @@ async def _jwks_refresh_loop() -> None:
         await asyncio.sleep(interval)
 
 
+async def _admin_log_retention_loop(app: FastAPI) -> None:
+    """Sweep admin-facing logs (platform audit + signing-checker flags) older
+    than ``ADMIN_LOG_RETENTION_HOURS`` (24 h by default). Runs once at boot —
+    so a restart also clears anything that aged out while down — then hourly.
+    Server-side only; the swept rows are never sent to any device."""
+    factory = getattr(app.state, "session_factory", None) or AsyncSessionLocal
+    while True:
+        try:
+            swept = await purge_expired_admin_logs(factory)
+            if swept:
+                log.info("admin log retention swept %d expired rows", swept)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - housekeeping must not kill the app
+            log.warning("admin log retention sweep failed: %s", exc)
+        await asyncio.sleep(3600)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
@@ -90,9 +109,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         except Exception as exc:  # noqa: BLE001
             log.warning("initial JWKS fetch failed (%s); verification falls back to the local keyset", exc)
         task = asyncio.create_task(_jwks_refresh_loop())
+    retention_task: asyncio.Task | None = None
+    if settings.ADMIN_LOG_RETENTION_HOURS > 0:
+        retention_task = asyncio.create_task(_admin_log_retention_loop(_app))
     yield
     if task is not None:
         task.cancel()
+    if retention_task is not None:
+        retention_task.cancel()
 
 
 def create_app() -> FastAPI:
@@ -141,6 +165,11 @@ def create_app() -> FastAPI:
         redoc_url=None if settings.APP_ENV == "production" else "/redoc",
         openapi_url=None if settings.APP_ENV == "production" else "/openapi.json",
     )
+
+    # Session factory handle for middleware that must record server-side
+    # security events (request signing flags). Tests point this at their own
+    # engine; production uses the real factory.
+    app.state.session_factory = AsyncSessionLocal
 
     # Add security middleware (must be first to catch all requests)
     app.add_middleware(

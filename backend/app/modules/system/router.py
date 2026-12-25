@@ -47,7 +47,7 @@ async def _caller_sees_topology(request: Request, db: AsyncSession) -> bool:
         user_id = UUID(str(subject))
     except ValueError:
         return False
-    user = await db.get(User, user_id)
+    user = await db.get(User, str(user_id))
     return bool(user and user.is_admin)
 
 

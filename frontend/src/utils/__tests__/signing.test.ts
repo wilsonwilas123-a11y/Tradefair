@@ -1,3 +1,5 @@
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { bodyHashHex, computeSignature, createNonce, signRequest, verifySignature } from '../signing';
 
 // Vector computed independently (Python hmac/hashlib) from the documented
@@ -39,5 +41,17 @@ describe('request signing', () => {
   it('nonces never repeat within a session', () => {
     const seen = new Set(Array.from({ length: 500 }, () => createNonce()));
     expect(seen.size).toBe(500);
+  });
+});
+
+// The checker is server-side: nothing in the signing or HTTP layer may write
+// to the device log (signatures, headers or echoed bodies must never land
+// in a logcat/console a debug build or a bug report could carry away).
+describe('checker stays off the device', () => {
+  it('signing and API layers contain no console logging', () => {
+    const signing = readFileSync(join(__dirname, '..', 'signing.ts'), 'utf8');
+    const api = readFileSync(join(__dirname, '..', '..', 'services', 'api.ts'), 'utf8');
+    expect(signing).not.toContain('console.');
+    expect(api).not.toContain('console.');
   });
 });

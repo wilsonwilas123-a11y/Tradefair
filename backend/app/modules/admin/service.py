@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.rate_limit import login_attempt_limiter
 from app.core.time import utc_now
-from app.modules.admin.models import FeatureSwitch, PlatformAdminAudit
+from app.modules.admin.models import FeatureSwitch, PlatformAdminAudit, SecurityEvent
 from app.modules.auth.models import User
 from app.modules.businesses.models import Business
 
@@ -111,6 +111,18 @@ async def list_audit(
         query = query.where(PlatformAdminAudit.action == action)
     rows = await db.scalars(
         query.order_by(PlatformAdminAudit.created_at.desc(), PlatformAdminAudit.id.desc())
+        .limit(limit)
+    )
+    return list(rows)
+
+
+async def list_security_events(db: AsyncSession, *, limit: int) -> list[SecurityEvent]:
+    """Newest signing-checker flags first. Retention (24 h by default) is
+    enforced by the sweep in app/core/log_retention.py, so this list is
+    naturally a rolling day of flags."""
+    rows = await db.scalars(
+        select(SecurityEvent)
+        .order_by(SecurityEvent.created_at.desc(), SecurityEvent.id.desc())
         .limit(limit)
     )
     return list(rows)

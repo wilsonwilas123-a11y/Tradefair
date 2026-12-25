@@ -27,8 +27,13 @@ The model
   timestamp window and that the nonce has never been seen (replay cache:
   Redis when ``REDIS_URL`` is set, in-process otherwise — with more than one
   worker the Redis store is what makes replay protection deployment-wide).
-  Any failure is rejected with a generic 401 and logged as a security flag
-  with the reason kept server-side only.
+  Any failure is rejected with a generic 401, logged server-side, and
+  recorded as a security event for the platform admin surface
+  (``GET /admin/security-events``) with the reason kept server-side only —
+  the device receives nothing but the generic 401, and no flag is ever
+  written to device logs or storage. Security events and the platform
+  admin audit are swept after ``ADMIN_LOG_RETENTION_HOURS`` (24 h default)
+  by ``app/core/log_retention.py``.
 
 Rollout
 -------
@@ -225,16 +230,8 @@ def _bootstrap_paths(prefix: str) -> frozenset[str]:
 
 
 def _rejected(request, reason: str, user_id: str | None = None) -> JSONResponse:
-    # The reason is logged for the security trail but never returned: telling
-    # an attacker *which* check failed is a free oracle for fixing it.
-    log.warning(
-        "request signature rejected: reason=%s method=%s path=%s user=%s ip=%s",
-        reason,
-        request.method,
-        request.url.path,
-        user_id or "-",
-        request.client.host if request.client else "unknown",
-    )
+    # The reason is kept server-side (flagged below) but never returned:
+    # telling an attacker *which* check failed is a free oracle for fixing it.
     response = JSONResponse(
         status_code=401,
         content={
@@ -243,6 +240,49 @@ def _rejected(request, reason: str, user_id: str | None = None) -> JSONResponse:
         },
     )
     return apply_security_headers(response, get_settings())
+
+
+async def _flag(request, reason: str, user_id: str | None = None) -> JSONResponse:
+    """Record a rejected request in the server-side security log (the admin
+    surface's rolling 24 h of flags) and refuse it. Best-effort: a failed
+    insert never changes the refusal, and nothing about the flag is sent to
+    the device beyond the generic 401."""
+    ip = request.client.host if request.client else "unknown"
+    log.warning(
+        "request signature rejected: reason=%s method=%s path=%s user=%s ip=%s",
+        reason,
+        request.method,
+        request.url.path,
+        user_id or "-",
+        ip,
+    )
+    try:
+        from uuid import UUID
+
+        from app.db.session import AsyncSessionLocal
+        from app.modules.admin.models import SecurityEvent
+
+        factory = getattr(request.app.state, "session_factory", None) or AsyncSessionLocal
+        parsed_user_id: str | None = None
+        if user_id:
+            try:
+                parsed_user_id = str(UUID(str(user_id)))
+            except ValueError:
+                parsed_user_id = None
+        async with factory() as db:
+            db.add(
+                SecurityEvent(
+                    reason=reason[:64],
+                    method=request.method[:10],
+                    path=request.url.path[:512],
+                    user_id=parsed_user_id,
+                    ip_address=ip[:64],
+                )
+            )
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001 - recording must never block the refusal
+        log.warning("security event record failed: %s", exc)
+    return _rejected(request, reason, user_id)
 
 
 class RequestSigningMiddleware(BaseHTTPMiddleware):
@@ -267,25 +307,25 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
         )
         if not signature:
             if must_sign:
-                return _rejected(request, "unsigned_request")
+                return await _flag(request, "unsigned_request")
             return await call_next(request)
 
         timestamp_raw = request.headers.get(HEADER_TIMESTAMP, "")
         nonce = request.headers.get(HEADER_NONCE, "")
         if not timestamp_raw or not nonce:
-            return _rejected(request, "missing_timestamp_or_nonce")
+            return await _flag(request, "missing_timestamp_or_nonce")
         try:
             timestamp = int(timestamp_raw)
         except ValueError:
-            return _rejected(request, "malformed_timestamp")
+            return await _flag(request, "malformed_timestamp")
 
         skew = settings.REQUEST_SIGNING_MAX_SKEW_SECONDS
         if abs(int(time.time()) - timestamp) > skew:
-            return _rejected(request, "stale_timestamp")
+            return await _flag(request, "stale_timestamp")
 
         user_id = subject_from_authorization(request.headers.get("authorization"))
         if not user_id:
-            return _rejected(request, "missing_subject")
+            return await _flag(request, "missing_subject")
 
         content_type = request.headers.get("content-type", "")
         if content_type.startswith("multipart/form-data"):
@@ -295,13 +335,13 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
 
         signing_key = derive_user_signing_key(user_id)
         if not verify_signature(signing_key, request.method, path, timestamp, nonce, body, signature):
-            return _rejected(request, "bad_signature", user_id)
+            return await _flag(request, "bad_signature", user_id)
 
         # A nonce stays claimable for the whole window its timestamp could be
         # replayed in: first seen up to `skew` ahead of the clock, replayed up
         # to `skew` behind it.
         if not await get_nonce_store().claim(f"tf:signing:nonce:{user_id}:{nonce}", 2 * skew + 60):
-            return _rejected(request, "replayed_nonce", user_id)
+            return await _flag(request, "replayed_nonce", user_id)
 
         request.state.tf_signature_verified = True
         return await call_next(request)

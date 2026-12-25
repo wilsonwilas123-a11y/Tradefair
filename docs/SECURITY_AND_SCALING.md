@@ -22,10 +22,12 @@ Last audited against commit `bb4e1b4` + the signing changeset that follows it.
   cached catalogues/summaries, buyer preferences, and the offline outbox
   (queued sale/expense records awaiting sync — business data the user
   created, protected by device encryption, never credentials).
-- **Logs no longer leak request data.** The API error interceptor used to
+- **The device log stays silent.** The API error interceptor used to
   `console.error` the full error response; FastAPI validation errors echo
   submitted input, so a failed login could write the password to the device
-  log. It now logs (dev builds only) status + server error code only.
+  log. It now logs nothing at all, in any build — a regression test
+  (`signing.test.ts`) asserts the signing and HTTP layers contain no
+  `console.` calls. Flagged requests exist only in server-side logs.
 
 Route-level: deep links and share URLs carry invite codes by design (they
 are bearer invitations, single-purpose and expiring); no route puts tokens
@@ -56,6 +58,13 @@ Already in place before this changeset:
   unauthenticated liveness probe (always 200, modes reported), but remote
   service `base_url`s are redacted outside local environments unless the
   caller is a platform admin.
+- **Admin logs clear every 24 hours.** The platform admin audit
+  (`platform_admin_audit`) and the signing checker's security flags
+  (`security_events`, listed at `GET /admin/security-events` for admins)
+  are swept by a retention loop at boot and hourly
+  (`app/core/log_retention.py`): rows older than
+  `ADMIN_LOG_RETENTION_HOURS` (24 by default, `0` disables) are deleted.
+  Business audit trails are *not* swept — they belong to traders.
 
 ## 3. The request lock + checker (request signing)
 

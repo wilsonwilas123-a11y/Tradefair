@@ -163,7 +163,7 @@ def test_upgrade_on_sqlite_is_a_noop_but_records_revision(tmp_path, monkeypatch)
         # The baseline schema came through, and the new revision was recorded...
         assert {"users", "businesses", "branches", "roles", "business_memberships"} <= tables
         # The schemas revision must have run (as a no-op) and head must be recorded.
-        assert version == {"20261224_20"}, f"unexpected alembic head: {version}"
+        assert version == {"20261224_21"}, f"unexpected alembic head: {version}"
         # Every revision applies on SQLite too (no PG-only DDL in any of them). The 07 revision in
         # particular reaches this engine through batch_alter_table: SQLite cannot ALTER a
         # constraint, so a plain create_foreign_key would have raised NotImplementedError here.
@@ -405,7 +405,7 @@ def test_owner_role_backfill_roundtrips(tmp_path, monkeypatch) -> None:
         )
         assert got["r_custom"] == ["sales:read"]
         head = _version(db_file)
-        assert head == {"20261224_20"}, head
+        assert head == {"20261224_21"}, head
 
         command.downgrade(cfg, "20261215_05")
         back = _read_roles(db_file)

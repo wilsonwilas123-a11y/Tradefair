@@ -12,6 +12,7 @@ from app.modules.admin.schemas import (
     AdminTwoFactorVerifyIn,
     FeatureSwitchOut,
     FeatureSwitchUpdate,
+    SecurityEventOut,
 )
 from app.modules.auth.models import User
 
@@ -61,6 +62,22 @@ async def get_audit(
 ) -> list[AdminAuditOut]:
     rows = await service.list_audit(db, actor_id=actor_id, action=action, limit=limit)
     return [AdminAuditOut.model_validate(row) for row in rows]
+
+
+@router.get("/security-events", response_model=list[SecurityEventOut])
+async def get_security_events(
+    limit: int = Query(default=50, ge=1, le=200),
+    _: User = Depends(require_admin_identity),
+    db: AsyncSession = Depends(get_db),
+) -> list[SecurityEventOut]:
+    """Requests the signing checker flagged (bad/absent/replayed signature).
+
+    Admin-only and server-side: flagged traffic is never echoed to the
+    device beyond the generic 401. Rows older than
+    ``ADMIN_LOG_RETENTION_HOURS`` (24 h by default) are swept automatically.
+    """
+    rows = await service.list_security_events(db, limit=limit)
+    return [SecurityEventOut.model_validate(row) for row in rows]
 
 
 @router.post("/2fa/setup", response_model=AdminTwoFactorSetupOut)

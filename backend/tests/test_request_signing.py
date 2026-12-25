@@ -9,9 +9,15 @@ refused while bootstrap auth, guest reads and provider webhooks stay open.
 
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
 
 from app.core.config import get_settings
+from app.core.log_retention import purge_expired_admin_logs
 from app.core.request_signing import compute_signature, derive_user_signing_key
+from app.modules.admin.models import PlatformAdminAudit, SecurityEvent
+from app.modules.auth.models import User
 from tests.trade_support import PASSWORD, headers, register_verified
 
 HEADER_TS = "X-TF-Timestamp"
@@ -153,3 +159,87 @@ async def test_required_mode_locks_everything_except_bootstrap_guest_and_webhook
         "/api/v1/billing/webhooks/paystack", content=b"{}", headers={"Content-Type": "application/json"}
     )
     assert webhook.status_code != 401 or webhook.json().get("code") != "request_signature_invalid"
+
+
+async def _bad_signature(client, phone: str, email: str) -> dict:
+    owner = await register_verified(client, phone=phone, email=email)
+    forged = _signed(owner["access_token"], owner["signing_key"], "GET", ME, signature="00" * 32)
+    resp = await client.get(ME, headers=forged)
+    assert resp.status_code == 401, resp.text
+    return owner
+
+
+async def test_rejection_is_recorded_in_the_admin_security_log(client, session_factory) -> None:
+    owner = await _bad_signature(client, "08067000010", "signed-flag@example.com")
+    async with session_factory() as db:
+        rows = list(await db.scalars(select(SecurityEvent)))
+    flagged = [r for r in rows if r.reason == "bad_signature"]
+    assert len(flagged) == 1
+    assert flagged[0].user_id == owner["user"]["id"]
+    assert flagged[0].path == ME
+
+
+async def test_admin_security_events_endpoint_is_admin_only(client, session_factory) -> None:
+    owner = await _bad_signature(client, "08067000011", "signed-adminlog@example.com")
+
+    denied = await client.get(
+        "/api/v1/admin/security-events", headers=headers(owner["access_token"])
+    )
+    assert denied.status_code == 403, denied.text
+
+    async with session_factory() as db:
+        user = await db.get(User, owner["user"]["id"])
+        user.is_admin = True
+        await db.commit()
+
+    listed = await client.get(
+        "/api/v1/admin/security-events", headers=headers(owner["access_token"])
+    )
+    assert listed.status_code == 200, listed.text
+    assert any(row["reason"] == "bad_signature" for row in listed.json())
+
+
+async def test_retention_sweep_clears_admin_logs_older_than_24h(client, session_factory) -> None:
+    owner = await register_verified(client, phone="08067000012", email="signed-retention@example.com")
+    naive_now = datetime.now(timezone.utc).replace(tzinfo=None)
+    old = naive_now - timedelta(hours=25)
+    fresh = naive_now - timedelta(hours=1)
+    uid = owner["user"]["id"]
+    async with session_factory() as db:
+        db.add_all([
+            SecurityEvent(reason="bad_signature", method="GET", path="/old-flag",
+                          user_id=uid, ip_address="127.0.0.1", created_at=old),
+            SecurityEvent(reason="bad_signature", method="GET", path="/fresh-flag",
+                          user_id=uid, ip_address="127.0.0.1", created_at=fresh),
+            PlatformAdminAudit(id=str(uuid.uuid4()), actor_id=uid, action="old.action",
+                               entity_type="thing", entity_id=None, detail={}, created_at=old),
+            PlatformAdminAudit(id=str(uuid.uuid4()), actor_id=uid, action="fresh.action",
+                               entity_type="thing", entity_id=None, detail={}, created_at=fresh),
+        ])
+        await db.commit()
+
+    swept = await purge_expired_admin_logs(session_factory)
+    assert swept == 2
+
+    async with session_factory() as db:
+        flags = {r.path for r in await db.scalars(select(SecurityEvent))}
+        audits = {r.action for r in await db.scalars(select(PlatformAdminAudit))}
+    assert flags == {"/fresh-flag"}
+    assert audits == {"fresh.action"}
+
+
+async def test_retention_disabled_when_hours_are_zero(client, session_factory, monkeypatch) -> None:
+    owner = await register_verified(client, phone="08067000013", email="signed-keep@example.com")
+    naive_now = datetime.now(timezone.utc).replace(tzinfo=None)
+    async with session_factory() as db:
+        db.add(SecurityEvent(reason="bad_signature", method="GET", path="/keep-me",
+                             user_id=owner["user"]["id"], ip_address="127.0.0.1",
+                             created_at=naive_now - timedelta(hours=72)))
+        await db.commit()
+
+    monkeypatch.setattr(get_settings(), "ADMIN_LOG_RETENTION_HOURS", 0)
+    assert await purge_expired_admin_logs(session_factory) == 0
+
+    async with session_factory() as db:
+        rows = list(await db.scalars(select(SecurityEvent)))
+    assert [r.path for r in rows] == ["/keep-me"]

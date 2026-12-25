@@ -262,6 +262,12 @@ class Settings(BaseSettings):
     REQUEST_SIGNING_REQUIRED: bool = False
     REQUEST_SIGNING_MAX_SKEW_SECONDS: int = 300
 
+    # Admin-facing logs (platform admin audit + request-signing security
+    # flags) are operational noise with a short useful life: rows older than
+    # this many hours are purged by the retention loop in app/main.py.
+    # Set to 0 to disable the sweep and keep the rows indefinitely.
+    ADMIN_LOG_RETENTION_HOURS: int = 24
+
     # Registration abuse control
     SIGNUP_MAX_PER_IP: int = 5
     SIGNUP_WINDOW_SECONDS: int = 3600
