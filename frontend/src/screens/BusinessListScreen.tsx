@@ -4,7 +4,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
-import { formatNaira, parseNaira } from '@utils/format';
+import { formatNaira } from '@utils/format';
+import { parseDecimalText, sanitizeDecimalText } from '@utils/input';
 import { apiService, type Product, type StockMovement } from '../services/api';
 import { BusinessCalculator } from '../components/common/BusinessCalculator';
 import { SuppliersPanel } from './market/SuppliersPanel';
@@ -104,7 +105,7 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
   useEffect(() => { load(); }, [load]);
 
   const add = async () => {
-    const minor = Math.round(parseNaira(price) * 100);
+    const minor = Math.round((parseDecimalText(price) ?? 0) * 100);
     if (name.trim().length < 2 || !Number.isFinite(minor) || minor <= 0) { setFormError('Enter a product name and a price above zero.'); return; }
     setBusy(true); setFormError('');
     const res = await apiService.createProduct(businessId, { name: name.trim(), sale_price_minor: minor, track_stock: true });
@@ -115,7 +116,7 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
 
   const submitAdjust = async () => {
     if (!adjusting) return;
-    const qty = Number(counted.replace(',', '.'));
+    const qty = (parseDecimalText(counted) ?? NaN);
     if (!Number.isFinite(qty) || qty < 0) { setAdjustError('Enter the quantity you counted, e.g. 28.'); return; }
     if (reason.trim().length < 3) { setAdjustError('Say why the count changed (at least 3 characters).'); return; }
     setBusy(true); setAdjustError('');
@@ -133,11 +134,11 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
 
   const submitReceive = async () => {
     if (!receiving) return;
-    const qty = Number(receiveQty.replace(',', '.'));
+    const qty = (parseDecimalText(receiveQty) ?? NaN);
     if (!Number.isFinite(qty) || qty <= 0) { setReceiveError('Enter a quantity above zero.'); return; }
     let unitPrice: number | undefined;
     if (receiveCost.trim()) {
-      const minor = Math.round(parseNaira(receiveCost) * 100);
+      const minor = Math.round((parseDecimalText(receiveCost) ?? 0) * 100);
       if (!Number.isFinite(minor) || minor < 0) { setReceiveError('Enter a valid unit cost, or leave it blank.'); return; }
       unitPrice = minor;
     }
@@ -171,17 +172,17 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
       category: editCategory.trim() || null, barcode: editBarcode.trim() || null,
     };
     if (editPrice.trim()) {
-      const minor = Math.round(parseNaira(editPrice) * 100);
+      const minor = Math.round((parseDecimalText(editPrice) ?? 0) * 100);
       if (!Number.isFinite(minor) || minor < 0) { setEditError('Enter a valid sale price, or clear it.'); return; }
       patch.sale_price_minor = minor;
     }
     if (editCost.trim()) {
-      const minor = Math.round(parseNaira(editCost) * 100);
+      const minor = Math.round((parseDecimalText(editCost) ?? 0) * 100);
       if (!Number.isFinite(minor) || minor < 0) { setEditError('Enter a valid cost price, or clear it.'); return; }
       patch.cost_price_minor = minor;
     }
     if (editReorder.trim()) {
-      const level = Number(editReorder.replace(',', '.'));
+      const level = (parseDecimalText(editReorder) ?? NaN);
       if (!Number.isFinite(level) || level < 0) { setEditError('Enter a reorder level of zero or more, or clear it.'); return; }
       patch.reorder_level = level;
     }
@@ -327,7 +328,7 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
           <Text style={[typography.titleMd, { color: c.onSurface }]}>Listing details</Text>
           {([['Product name', name, setName], ['Sale price (NGN)', price, setPrice]] as const).map(([label, value, setter]) =>
             <View key={label} style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>{label}</Text>
-              <TextInput value={value} onChangeText={setter} keyboardType={label.includes('price') ? 'decimal-pad' : 'default'}
+              <TextInput value={value} onChangeText={(v) => setter(label.includes('price') ? sanitizeDecimalText(v) : v)} keyboardType={label.includes('price') ? 'decimal-pad' : 'default'}
                 placeholder={label} placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} /></View>)}
           <BusinessCalculator onApply={value => setPrice(String(Math.round(value * 100) / 100))} applyLabel="Use as sale price" />
           {!!formError && <Text style={{ color: c.error }}>{formError}</Text>}
@@ -352,7 +353,7 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
               System shows {adjusting.on_hand ?? 0} {adjusting.unit}. Enter what you counted on the shelf — the difference is recorded as a stock adjustment with your reason.
             </Text>
             <View style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>Counted quantity</Text>
-              <TextInput value={counted} onChangeText={setCounted} keyboardType="decimal-pad" placeholder={String(adjusting.on_hand ?? 0)}
+              <TextInput value={counted} onChangeText={(v) => setCounted(sanitizeDecimalText(v))} keyboardType="decimal-pad" placeholder={String(adjusting.on_hand ?? 0)}
                 placeholderTextColor={c.outline} style={[s.input, s.money, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Counted quantity" /></View>
             <View style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>Reason</Text>
               <TextInput value={reason} onChangeText={setReason} placeholder="e.g. Damaged units removed"
@@ -380,10 +381,10 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
               On hand now: {receiving.on_hand ?? 0} {receiving.unit}. Enter what arrived — stock goes up by that quantity.
             </Text>
             <View style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>Quantity received</Text>
-              <TextInput value={receiveQty} onChangeText={setReceiveQty} keyboardType="decimal-pad" placeholder="e.g. 10"
+              <TextInput value={receiveQty} onChangeText={(v) => setReceiveQty(sanitizeDecimalText(v))} keyboardType="decimal-pad" placeholder="e.g. 10"
                 placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Quantity received" /></View>
             <View style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>Unit cost (NGN, optional)</Text>
-              <TextInput value={receiveCost} onChangeText={setReceiveCost} keyboardType="decimal-pad" placeholder="What you paid per unit"
+              <TextInput value={receiveCost} onChangeText={(v) => setReceiveCost(sanitizeDecimalText(v))} keyboardType="decimal-pad" placeholder="What you paid per unit"
                 placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Unit cost" /></View>
             <View style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>Note (optional)</Text>
               <TextInput value={receiveNote} onChangeText={setReceiveNote} placeholder="e.g. Delivery from Kano Roast"
@@ -408,7 +409,7 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
           {!!editing && <>
             {([['Product name', editName, setEditName, 'default'], ['Sale price (NGN)', editPrice, setEditPrice, 'decimal-pad'], ['Cost price (NGN)', editCost, setEditCost, 'decimal-pad'], ['SKU (optional)', editSku, setEditSku, 'default'], ['Reorder level (optional)', editReorder, setEditReorder, 'decimal-pad'], ['Category (optional)', editCategory, setEditCategory, 'default'], ['Barcode (optional)', editBarcode, setEditBarcode, 'default']] as const).map(([label, value, setter, kb]) =>
               <View key={label} style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>{label}</Text>
-                <TextInput value={value} onChangeText={setter} keyboardType={kb}
+                <TextInput value={value} onChangeText={(v) => setter(kb === 'decimal-pad' ? sanitizeDecimalText(v) : v)} keyboardType={kb}
                   placeholder={label} placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel={label} /></View>)}
             <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
               Leave a price blank to keep the current one. Stock on hand is changed with Adjust/Receive, not here.

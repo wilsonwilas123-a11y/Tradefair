@@ -15,7 +15,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { typography, useTradeFairColors } from '@theme';
-import { formatNaira, parseNaira } from '@utils/format';
+import { formatNaira } from '@utils/format';
+import { parseDecimalText, sanitizeDecimalText } from '@utils/input';
 import { newReference } from '../../utils/reference';
 import { shareCsvFile } from '../../utils/shareCsv';
 import { apiService } from '../../services/api';
@@ -96,7 +97,7 @@ export const ExpensesPanel: React.FC<{ businessId: string }> = ({ businessId }) 
   }, [load]);
 
   const minorOf = (text: string) => {
-    const minor = Math.round(parseNaira(text) * 100);
+    const minor = Math.round((parseDecimalText(text) ?? 0) * 100);
     return Number.isFinite(minor) && minor > 0 ? minor : null;
   };
 
@@ -287,7 +288,7 @@ export const ExpensesPanel: React.FC<{ businessId: string }> = ({ businessId }) 
         <Text style={[typography.titleMd, { color: c.onSurface }]}>Record an expense</Text>
         <TextInput value={category} onChangeText={setCategory} placeholder="Category (e.g. Transport)" placeholderTextColor={c.outline} style={s.input} accessibilityLabel="Expense category" />
         <TextInput value={description} onChangeText={setDescription} placeholder="Description (optional)" placeholderTextColor={c.outline} style={s.input} accessibilityLabel="Expense description" />
-        <TextInput value={amount} onChangeText={setAmount} placeholder="Amount (NGN)" placeholderTextColor={c.outline} keyboardType="decimal-pad" style={s.input} accessibilityLabel="Expense amount" />
+        <TextInput value={amount} onChangeText={(v) => setAmount(sanitizeDecimalText(v))} placeholder="Amount (NGN)" placeholderTextColor={c.outline} keyboardType="decimal-pad" style={s.input} accessibilityLabel="Expense amount" />
         <View style={s.chips}>{methodChips}</View>
         <View style={s.chips}>
           {([['Paid now', true], ['Not yet paid', false]] as const).map(([label, value]) => (
@@ -381,7 +382,7 @@ export const ExpensesPanel: React.FC<{ businessId: string }> = ({ businessId }) 
         ) : (
           <Text style={[typography.bodySm, s.muted]}>Add a supplier first (Suppliers tab) to record a bill.</Text>
         )}
-        <TextInput value={billAmount} onChangeText={setBillAmount} placeholder="Bill amount (NGN)" placeholderTextColor={c.outline} keyboardType="decimal-pad" style={s.input} accessibilityLabel="Bill amount" />
+        <TextInput value={billAmount} onChangeText={(v) => setBillAmount(sanitizeDecimalText(v))} placeholder="Bill amount (NGN)" placeholderTextColor={c.outline} keyboardType="decimal-pad" style={s.input} accessibilityLabel="Bill amount" />
         <TextInput value={billDesc} onChangeText={setBillDesc} placeholder="Description (optional)" placeholderTextColor={c.outline} style={s.input} accessibilityLabel="Bill description" />
         <TouchableOpacity disabled={busy || !suppliers.length} onPress={submitBill} style={s.saveBtn} accessibilityRole="button">
           <Text style={[typography.labelMd, { color: c.onPrimaryContainer }]}>{busy ? 'Saving…' : 'Record bill'}</Text>
@@ -412,7 +413,7 @@ export const ExpensesPanel: React.FC<{ businessId: string }> = ({ businessId }) 
                 <>
                   <TextInput
                     value={payAmount}
-                    onChangeText={setPayAmount}
+                    onChangeText={(v) => setPayAmount(sanitizeDecimalText(v))}
                     placeholder={`Amount (NGN) — blank pays full ${formatNaira(bill.balance_minor / 100)}`}
                     placeholderTextColor={c.outline}
                     keyboardType="decimal-pad"

@@ -157,7 +157,9 @@ export const AnimatedInput: React.FC<AnimatedInputProps> = ({
     : isFocused
       ? authTokens.colors.borderFocus
       : authTokens.colors.border;
-  const borderWidth = isFocused ? scale(2) : scale(1);
+  // Constant width: only the colour changes on focus/error, so the field
+  // never grows by a pixel (and pushes everything below it) when tapped.
+  const borderWidth = scale(1.5);
 
   const baseBorderStyle = {
     borderColor,

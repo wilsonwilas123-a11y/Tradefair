@@ -27,6 +27,7 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useTradeFairColors } from '@theme';
+import { sanitizePhoneText } from '@utils/input';
 import { StorefrontPreview } from './StorefrontPreview';
 import { BranchesPanel } from './market/BranchesPanel';
 import { SellerAdsPanel } from './market/SellerAdsPanel';
@@ -181,8 +182,13 @@ export default function StorefrontScreen({ businessId, onBack }: StorefrontScree
                 value={draft[field.key] ?? ''}
                 placeholder={field.placeholder}
                 placeholderTextColor={colors.outline}
+                keyboardType={field.key === 'contact_email' ? 'email-address'
+                  : field.key === 'logo_url' || field.key === 'cover_image_url' ? 'url'
+                  : field.key === 'contact_phone' || field.key === 'contact_whatsapp' ? 'phone-pad' : 'default'}
+                autoCapitalize={field.key === 'name' || field.key === 'description' || field.key === 'tagline' || field.key === 'announcement' ? 'sentences' : 'none'}
+                autoCorrect={field.key === 'name' || field.key === 'description' || field.key === 'tagline' || field.key === 'announcement'}
                 multiline={field.multiline}
-                onChangeText={(value) => setDraft((prev) => ({ ...prev, [field.key]: value }))}
+                onChangeText={(value) => setDraft((prev) => ({ ...prev, [field.key]: field.key === 'contact_phone' || field.key === 'contact_whatsapp' ? sanitizePhoneText(value) : value }))}
               />
             </View>
           ))}

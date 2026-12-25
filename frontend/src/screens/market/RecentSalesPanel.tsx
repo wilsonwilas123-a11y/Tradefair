@@ -16,13 +16,14 @@ import { ActivityIndicator, StyleSheet, Text, TextInput, TouchableOpacity, View 
 import type { NavigationProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
+import { parseDecimalText, sanitizeDecimalText } from '@utils/input';
 import { apiService } from '../../services/api';
 import type { PaymentMethod, TradeSale } from '../../services/api';
 
 const todayLagos = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' });
 
 const minorOfText = (text: string) => {
-  const minor = Math.round((parseFloat(text.replace(',', '.')) || 0) * 100);
+  const minor = Math.round((parseDecimalText(text) ?? 0) * 100);
   return Number.isFinite(minor) && minor > 0 ? minor : null;
 };
 
@@ -101,7 +102,7 @@ export const RecentSalesPanel: React.FC<{ businessId: string; navigation?: Navig
   };
 
   const submitPayment = async (sale: TradeSale) => {
-    const typed = Math.round((parseFloat(payAmount.replace(',', '.')) || 0) * 100);
+    const typed = Math.round((parseDecimalText(payAmount) ?? 0) * 100);
     const minor = typed > 0 ? typed : sale.balance_minor;
     setPayBusy(true);
     setPayNote('');
@@ -242,7 +243,7 @@ export const RecentSalesPanel: React.FC<{ businessId: string; navigation?: Navig
                           <>
                             <TextInput
                               value={refundAmount}
-                              onChangeText={setRefundAmount}
+                              onChangeText={(v) => setRefundAmount(sanitizeDecimalText(v))}
                               placeholder={`Amount (NGN) — blank refunds full ${formatNaira(payment.amount_minor / 100)}`}
                               placeholderTextColor={c.outline}
                               keyboardType="decimal-pad"
@@ -280,7 +281,7 @@ export const RecentSalesPanel: React.FC<{ businessId: string; navigation?: Navig
                             {!!payError && <Text style={[typography.bodySm, { color: c.error }]}>{payError}</Text>}
                             <TextInput
                               value={payAmount}
-                              onChangeText={setPayAmount}
+                              onChangeText={(v) => setPayAmount(sanitizeDecimalText(v))}
                               placeholder={`Amount (NGN) — blank pays full ${formatNaira(detail.balance_minor / 100)}`}
                               placeholderTextColor={c.outline}
                               keyboardType="decimal-pad"

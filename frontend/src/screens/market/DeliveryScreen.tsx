@@ -18,6 +18,7 @@ import { typography, useTradeFairColors } from '@theme';
 import { apiService } from '../../services/api';
 import type { DeliveryPartner, DeliveryRateOption, DeliveryRatesOut, DeliveryRequestOut } from '../../services/api';
 import { addressLooksValid, deliveryFeeMinor, deliveryStatusLabel, formatMinor, isInFlight } from '../../utils/delivery';
+import { sanitizePhoneText } from '@utils/input';
 import { ShopMap } from '../../maps/ShopMap';
 
 interface Props { navigation: NavigationProp<any>; businessId: string; orderId?: string; orderTotalMinor?: number }
@@ -192,7 +193,7 @@ export const DeliveryScreen: React.FC<Props> = ({ navigation, businessId, orderI
             <TextInput
               style={s.input}
               value={phone}
-              onChangeText={setPhone}
+              onChangeText={(v) => setPhone(sanitizePhoneText(v))}
               placeholder="Contact number for the rider (optional)"
               placeholderTextColor={c.outline}
               keyboardType="phone-pad"

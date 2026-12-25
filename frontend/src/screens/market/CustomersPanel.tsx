@@ -14,7 +14,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { typography, useTradeFairColors } from '@theme';
-import { formatNaira, parseNaira } from '@utils/format';
+import { formatNaira } from '@utils/format';
+import { parseDecimalText, sanitizeDecimalText, sanitizePhoneText } from '@utils/input';
 import { apiService } from '../../services/api';
 import type { Customer, CustomerBalance, CustomerStatement, PaymentMethod, TradeSale } from '../../services/api';
 
@@ -145,7 +146,7 @@ export const CustomersPanel: React.FC<{ businessId: string }> = ({ businessId })
   };
 
   const minorOf = (text: string) => {
-    const minor = Math.round(parseNaira(text) * 100);
+    const minor = Math.round((parseDecimalText(text) ?? 0) * 100);
     return Number.isFinite(minor) && minor > 0 ? minor : null;
   };
 
@@ -187,7 +188,7 @@ export const CustomersPanel: React.FC<{ businessId: string }> = ({ businessId })
         />
         <TextInput
           value={phone}
-          onChangeText={setPhone}
+          onChangeText={(v) => setPhone(sanitizePhoneText(v))}
           placeholder="Phone (optional)"
           placeholderTextColor={c.outline}
           keyboardType="phone-pad"
@@ -261,7 +262,7 @@ export const CustomersPanel: React.FC<{ businessId: string }> = ({ businessId })
                               <>
                                 <TextInput
                                   value={payAmount}
-                                  onChangeText={setPayAmount}
+                                  onChangeText={(v) => setPayAmount(sanitizeDecimalText(v))}
                                   placeholder={`Amount (NGN) — blank pays full ${formatNaira(sale.balance_minor / 100)}`}
                                   placeholderTextColor={c.outline}
                                   keyboardType="decimal-pad"
@@ -303,8 +304,8 @@ export const CustomersPanel: React.FC<{ businessId: string }> = ({ businessId })
                       <View style={{ gap: 8, marginTop: 8 }}>
                         <Text style={[typography.labelMd, { color: c.onSurface }]}>Edit customer</Text>
                         <TextInput value={editName} onChangeText={setEditName} placeholder="Customer name" placeholderTextColor={c.outline} style={s.input} accessibilityLabel="Edit customer name" />
-                        <TextInput value={editPhone} onChangeText={setEditPhone} placeholder="Phone" placeholderTextColor={c.outline} keyboardType="phone-pad" style={s.input} accessibilityLabel="Edit customer phone" />
-                        <TextInput value={editEmail} onChangeText={setEditEmail} placeholder="Email (optional)" placeholderTextColor={c.outline} keyboardType="email-address" style={s.input} accessibilityLabel="Edit customer email" />
+                        <TextInput value={editPhone} onChangeText={(v) => setEditPhone(sanitizePhoneText(v))} placeholder="Phone" placeholderTextColor={c.outline} keyboardType="phone-pad" style={s.input} accessibilityLabel="Edit customer phone" />
+                        <TextInput value={editEmail} onChangeText={setEditEmail} placeholder="Email (optional)" placeholderTextColor={c.outline} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} autoComplete="email" textContentType="emailAddress" style={s.input} accessibilityLabel="Edit customer email" />
                         <TextInput value={editAddress} onChangeText={setEditAddress} placeholder="Address (optional)" placeholderTextColor={c.outline} style={s.input} accessibilityLabel="Edit customer address" />
                         <TouchableOpacity disabled={savingEdit} onPress={() => saveEdit(customer)} style={s.saveBtn} accessibilityRole="button">
                           <Text style={[typography.labelMd, { color: c.onPrimaryContainer }]}>{savingEdit ? 'Saving…' : 'Save changes'}</Text>

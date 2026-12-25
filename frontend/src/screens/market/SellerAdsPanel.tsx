@@ -143,7 +143,7 @@ export const SellerAdsPanel: React.FC<{ businessId: string }> = ({ businessId })
       <TextInput value={body} onChangeText={setBody} placeholder="What should buyers know?" placeholderTextColor={c.outline}
         style={s.input} multiline accessibilityLabel="Ad message" />
       <TextInput value={link} onChangeText={setLink} placeholder="Link (optional)" placeholderTextColor={c.outline}
-        autoCapitalize="none" style={s.input} accessibilityLabel="Ad link (optional)" />
+        autoCapitalize="none" autoCorrect={false} keyboardType="url" style={s.input} accessibilityLabel="Ad link (optional)" />
       <View style={s.daysRow}>
         <Text style={[typography.labelMd, { color: c.onSurface }]}>Run for</Text>
         <TouchableOpacity style={s.stepBtn} disabled={days <= 1} onPress={() => setDays((d) => Math.max(1, d - 1))}

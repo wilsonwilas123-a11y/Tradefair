@@ -392,6 +392,6 @@ function makeStyles(colors: TradeFairColors) {
   voiceMine: { color: colors.onPrimary },
   recording: { color: '#B91C1C', fontWeight: '600' },
   composer: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderTopWidth: 1, borderTopColor: colors.outlineVariant },
-  input: { borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 12, padding: 10, maxHeight: 100, color: colors.onSurface },
+  input: { borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 12, padding: 10, maxHeight: 100, color: colors.onSurface, textAlignVertical: 'top' },
   });
 }

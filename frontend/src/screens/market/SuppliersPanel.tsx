@@ -12,6 +12,7 @@ import { ActivityIndicator, StyleSheet, Text, TextInput, TouchableOpacity, View 
 import { MaterialIcons } from '@expo/vector-icons';
 import { typography, useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
+import { sanitizePhoneText } from '@utils/input';
 import { apiService } from '../../services/api';
 import type { PayablesAging, Supplier, SupplierPayable } from '../../services/api';
 
@@ -155,7 +156,7 @@ export const SuppliersPanel: React.FC<{ businessId: string }> = ({ businessId })
         <Text style={[typography.labelMd, { color: c.onSurface }]}>Add a supplier</Text>
         <TextInput value={newName} onChangeText={setNewName} placeholder="Supplier name" placeholderTextColor={c.outline}
           style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Supplier name" />
-        <TextInput value={newPhone} onChangeText={setNewPhone} placeholder="Phone (optional)" placeholderTextColor={c.outline} keyboardType="phone-pad"
+        <TextInput value={newPhone} onChangeText={(v) => setNewPhone(sanitizePhoneText(v))} placeholder="Phone (optional)" placeholderTextColor={c.outline} keyboardType="phone-pad"
           style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Supplier phone" />
         <TextInput value={newCategory} onChangeText={setNewCategory} placeholder="Category (optional)" placeholderTextColor={c.outline}
           style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Supplier category" />
@@ -200,9 +201,9 @@ export const SuppliersPanel: React.FC<{ businessId: string }> = ({ businessId })
                         <Text style={[typography.labelMd, { color: c.onSurface }]}>Edit supplier</Text>
                         <TextInput value={editName} onChangeText={setEditName} placeholder="Supplier name" placeholderTextColor={c.outline}
                           style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Edit supplier name" />
-                        <TextInput value={editPhone} onChangeText={setEditPhone} placeholder="Phone" placeholderTextColor={c.outline} keyboardType="phone-pad"
+                        <TextInput value={editPhone} onChangeText={(v) => setEditPhone(sanitizePhoneText(v))} placeholder="Phone" placeholderTextColor={c.outline} keyboardType="phone-pad"
                           style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Edit supplier phone" />
-                        <TextInput value={editEmail} onChangeText={setEditEmail} placeholder="Email (optional)" placeholderTextColor={c.outline} keyboardType="email-address"
+                        <TextInput value={editEmail} onChangeText={setEditEmail} placeholder="Email (optional)" placeholderTextColor={c.outline} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} autoComplete="email" textContentType="emailAddress"
                           style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Edit supplier email" />
                         <TextInput value={editContact} onChangeText={setEditContact} placeholder="Contact name (optional)" placeholderTextColor={c.outline}
                           style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Edit supplier contact name" />

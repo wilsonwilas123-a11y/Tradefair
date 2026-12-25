@@ -13,6 +13,7 @@ import { ActivityIndicator, StyleSheet, Text, TextInput, TouchableOpacity, View 
 import { MaterialIcons } from '@expo/vector-icons';
 import { typography, useTradeFairColors } from '@theme';
 import { apiService } from '../../services/api';
+import { sanitizePhoneText } from '@utils/input';
 import type { Branch } from '../../services/api';
 
 function makeStyles(c: ReturnType<typeof useTradeFairColors>) {
@@ -118,7 +119,7 @@ export const BranchesPanel: React.FC<{ businessId: string }> = ({ businessId }) 
           style={s.input} accessibilityLabel="Branch city" />
         <TextInput value={state} onChangeText={setState} placeholder="State (optional)" placeholderTextColor={c.outline}
           style={s.input} accessibilityLabel="Branch state" />
-        <TextInput value={phone} onChangeText={setPhone} placeholder="Phone (optional)" placeholderTextColor={c.outline} keyboardType="phone-pad"
+        <TextInput value={phone} onChangeText={(v) => setPhone(sanitizePhoneText(v))} placeholder="Phone (optional)" placeholderTextColor={c.outline} keyboardType="phone-pad"
           style={s.input} accessibilityLabel="Branch phone" />
         <TouchableOpacity disabled={busy} onPress={add} style={s.addBtn} accessibilityRole="button">
           <Text style={[typography.labelMd, { color: c.onPrimaryContainer }]}>{busy ? 'Adding…' : 'Add branch'}</Text>

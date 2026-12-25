@@ -3,6 +3,7 @@ import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-nativ
 import { Ionicons } from '@expo/vector-icons';
 import { useAuthTokens } from '@theme/auth-tokens';
 import { useAppLocale } from '../../i18n';
+import { formatIsoDateInput } from '@utils/input';
 
 export type PolicyDocument = 'terms' | 'privacy';
 export type AgePolicyFieldErrors = {
@@ -91,7 +92,7 @@ export const AgePolicyFields: React.FC<AgePolicyFieldsProps> = ({
       </Text>
       <TextInput
         value={dateOfBirth}
-        onChangeText={onDateOfBirthChange}
+        onChangeText={(value) => onDateOfBirthChange(formatIsoDateInput(value))}
         placeholder="YYYY-MM-DD"
         placeholderTextColor={tokens.colors.textSecondary}
         keyboardType="numbers-and-punctuation"

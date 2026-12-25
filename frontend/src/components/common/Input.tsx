@@ -43,6 +43,10 @@ export const Input: React.FC<InputProps> = ({
   const hasAdornment = Boolean(rightAdornment || leftAdornment);
   const focusRingOnWrapper = isFocused && (isIOSPlatform || hasAdornment);
   const focusRingOnInput = isFocused && !hasAdornment && isAndroid();
+  // The error border must sit on the wrapper wherever the inner input has
+  // borderWidth 0 (iOS always, adorned fields everywhere) — otherwise the
+  // error tint on the inner input is invisible on iOS.
+  const errorOnWrapper = Boolean(error) && (isIOSPlatform || hasAdornment);
 
   return (
     <View style={[styles.container, containerStyle]}>
@@ -58,7 +62,8 @@ export const Input: React.FC<InputProps> = ({
           isIOSPlatform && styles.inputWrapperIOS,
           hasAdornment && styles.adornedWrapper,
           hasAdornment && styles.inputRow,
-          focusRingOnWrapper && styles.focusedWrapper,
+          errorOnWrapper && styles.errorWrapper,
+          focusRingOnWrapper && !error && styles.focusedWrapper,
         ]}
       >
         {leftAdornment}
@@ -110,8 +115,10 @@ function makeStyles(colors: TradeFairColors) {
   },
   inputWrapperIOS: {
     backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: '#D3DDD6',
+    // Constant 1.5 width everywhere: colour is the only thing that changes
+    // on focus/error, so the text never shifts by a pixel.
+    borderWidth: 1.5,
+    borderColor: colors.outlineVariant,
     borderRadius: 13,
     paddingHorizontal: spacing.gutterLg,
   },
@@ -120,20 +127,24 @@ function makeStyles(colors: TradeFairColors) {
     alignItems: 'center',
   },
   focusedWrapper: {
-    borderWidth: 2,
+    borderWidth: 1.5,
     borderColor: colors.primary,
+  },
+  errorWrapper: {
+    borderWidth: 1.5,
+    borderColor: colors.error,
   },
   adornedWrapper: {
     minHeight: 54,
-    borderWidth: 1,
-    borderColor: '#D3DDD6',
+    borderWidth: 1.5,
+    borderColor: colors.outlineVariant,
     borderRadius: 13,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.surface,
     overflow: 'hidden',
     paddingHorizontal: 0,
   },
   adornedLabel: {
-    color: '#10221F',
+    color: colors.onSurface,
     fontSize: 16,
     lineHeight: 22,
     fontWeight: '600',
@@ -146,7 +157,7 @@ function makeStyles(colors: TradeFairColors) {
     backgroundColor: 'transparent',
     paddingHorizontal: 10,
     paddingVertical: 10,
-    color: '#10221F',
+    color: colors.onSurface,
     fontSize: 17,
     lineHeight: 24,
   },
@@ -170,10 +181,10 @@ function makeStyles(colors: TradeFairColors) {
       ios: 'transparent',
     }),
     borderWidth: platformSelect({
-      android: 1,
+      android: 1.5,
       ios: 0,
     }),
-    borderColor: '#D3DDD6',
+    borderColor: colors.outlineVariant,
     color: colors.onSurface,
     ...typography.bodyLg,
   },
@@ -181,7 +192,7 @@ function makeStyles(colors: TradeFairColors) {
     borderWidth: 0,
   },
   inputFocused: {
-    borderWidth: 2,
+    borderWidth: 1.5,
     borderColor: colors.primary,
   },
   inputError: {

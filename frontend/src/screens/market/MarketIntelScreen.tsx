@@ -28,6 +28,7 @@ import type {
   MarketIntelResult, MarketIntelRow, MarketPriceHistory, MarketPriceRow, MarketRow, Product,
 } from '../../services/api';
 import { formatMinor } from '../../utils/delivery';
+import { parseDecimalText, sanitizeDecimalText, sanitizeIntegerText, sanitizeSignedDecimalText } from '@utils/input';
 import {
   ageLabel, assumptionsLine, areaOptions, byName, emptyReason, evidenceLabel, isAging, partitionReports,
   reportAgeDays, spreadPct,
@@ -125,14 +126,14 @@ export const MarketIntelScreen: React.FC<Props> = ({ navigation, businessId }) =
   const run = useCallback(async () => {
     const name = product.trim();
     if (!name) { setError('Pick or type a product first.'); return; }
-    const qty = Number(quantity);
+    const qty = parseDecimalText(quantity) ?? NaN;
     if (!Number.isFinite(qty) || qty <= 0) { setError('Quantity must be a number above zero.'); return; }
 
-    const latNum = Number(lat);
-    const lngNum = Number(lng);
+    const latNum = parseDecimalText(lat) ?? NaN;
+    const lngNum = parseDecimalText(lng) ?? NaN;
     const hasOrigin = lat.trim() !== '' && lng.trim() !== ''
       && Number.isFinite(latNum) && Number.isFinite(lngNum);
-    const fuelPerKm = perKm.trim() ? Math.round(Number(perKm) * 100) : 0;
+    const fuelPerKm = perKm.trim() ? Math.round((parseDecimalText(perKm) ?? 0) * 100) : 0;
 
     setError(null);
     setLoading(true);
@@ -222,7 +223,7 @@ export const MarketIntelScreen: React.FC<Props> = ({ navigation, businessId }) =
 
         <View style={s.row}>
           <Text style={[s.h2, s.flex]}>How many</Text>
-          <TextInput style={[s.input, s.small]} value={quantity} onChangeText={setQuantity} keyboardType="numeric"
+          <TextInput style={[s.input, s.small]} value={quantity} onChangeText={(v) => setQuantity(sanitizeIntegerText(v))} keyboardType="numeric"
             accessibilityLabel="Quantity" maxFontSizeMultiplier={1.2} />
         </View>
 
@@ -240,14 +241,14 @@ export const MarketIntelScreen: React.FC<Props> = ({ navigation, businessId }) =
               where your shop is, because a wrong location quietly changes every ranking below.
             </Text>
             <View style={s.row}>
-              <TextInput style={[s.input, s.flex]} value={lat} onChangeText={setLat} keyboardType="decimal-pad"
+              <TextInput style={[s.input, s.flex]} value={lat} onChangeText={(v) => setLat(sanitizeSignedDecimalText(v))} keyboardType="decimal-pad"
                 placeholder="Latitude (6.52)" placeholderTextColor={c.outline} accessibilityLabel="Shop latitude"
                 maxFontSizeMultiplier={1.2} />
-              <TextInput style={[s.input, s.flex]} value={lng} onChangeText={setLng} keyboardType="decimal-pad"
+              <TextInput style={[s.input, s.flex]} value={lng} onChangeText={(v) => setLng(sanitizeSignedDecimalText(v))} keyboardType="decimal-pad"
                 placeholder="Longitude (3.38)" placeholderTextColor={c.outline} accessibilityLabel="Shop longitude"
                 maxFontSizeMultiplier={1.2} />
             </View>
-            <TextInput style={s.input} value={perKm} onChangeText={setPerKm} keyboardType="decimal-pad"
+            <TextInput style={s.input} value={perKm} onChangeText={(v) => setPerKm(sanitizeDecimalText(v))} keyboardType="decimal-pad"
               placeholder="Fuel cost per km, ₦ (e.g. 300)" placeholderTextColor={c.outline}
               accessibilityLabel="Fuel cost per kilometre" maxFontSizeMultiplier={1.2} />
           </View>

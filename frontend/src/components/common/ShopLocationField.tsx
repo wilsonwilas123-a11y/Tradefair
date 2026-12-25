@@ -105,7 +105,7 @@ export const ShopLocationField: React.FC<ShopLocationFieldProps> = ({
   return (
     <View style={s.field}>
       <Text style={s.label}>{label}{required ? ' *' : ''}</Text>
-      <View style={[s.box, !!error && s.boxError]}>
+      <View style={[s.box, focused && !error && s.boxFocused, !!error && s.boxError]}>
         <MaterialIcons name="location-on" size={20} color={c.onSurfaceVariant} />
         <TextInput
           style={s.input}
@@ -160,6 +160,7 @@ function makeStyles(c: Colors) {
       flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12,
     },
     boxError: { borderColor: c.error },
+    boxFocused: { borderColor: c.primary },
     input: { flex: 1, fontSize: 15, paddingVertical: 10, color: c.onSurface },
     helper: { ...typography.labelSm, color: c.onSurfaceVariant },
     error: { ...typography.labelSm, color: c.error },
