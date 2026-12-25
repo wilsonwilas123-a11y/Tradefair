@@ -5,9 +5,10 @@ import {
   TouchableOpacity, View,
 } from 'react-native';
 import {
-  createAudioPlayer, RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync,
+  createAudioPlayer, RecordingPresets, setAudioModeAsync,
   useAudioRecorder, useAudioRecorderState,
 } from 'expo-audio';
+import { ensureMicrophonePermission } from '@utils/permissions';
 import type { AudioPlayer } from 'expo-audio';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
@@ -221,11 +222,11 @@ export const ChatThreadScreen: React.FC<ThreadProps> = ({ navigation, route }) =
   };
 
   const startRecording = async () => {
-    const permission = await requestRecordingPermissionsAsync();
-    if (!permission.granted) {
-      Alert.alert('Microphone needed', 'Allow microphone access in Settings to send voice notes.');
-      return;
-    }
+    const granted = await ensureMicrophonePermission({
+      title: 'Microphone needed',
+      message: 'Allow microphone access in Settings to send voice notes.',
+    });
+    if (!granted) return;
     try {
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       await recorder.prepareToRecordAsync();

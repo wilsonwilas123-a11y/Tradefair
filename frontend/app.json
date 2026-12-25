@@ -14,10 +14,18 @@
       "**/*"
     ],
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSLocationWhenInUseUsageDescription": "TradeFair uses your location only to fill in your delivery or shop address pin when you tap “Use my current location”. It is never tracked in the background."
+      }
     },
     "android": {
-      "package": "com.wilson10k.tradefair"
+      "package": "com.wilson10k.tradefair",
+      "permissions": [
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_FINE_LOCATION",
+        "RECORD_AUDIO"
+      ]
     },
     "web": {},
     "plugins": [

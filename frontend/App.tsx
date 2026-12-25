@@ -7,7 +7,7 @@ import { NavigationContainer } from '@react-navigation/native';
 import type { NavigationContainerRef, NavigationProp, ParamListBase } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { ActivityIndicator, Alert, AppState, StatusBar, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, BackHandler, Platform, StatusBar, StyleSheet, ToastAndroid, View } from 'react-native';
 import { darkColors, useTradeFairColors, ThemePreferenceProvider } from './src/theme';
 import { useFonts } from 'expo-font';
 import * as SecureStore from 'expo-secure-store';
@@ -57,6 +57,7 @@ import { ConsentScreen } from './src/screens/ConsentScreen';
 import { AgePolicyGateScreen } from './src/screens/AgePolicyGateScreen';
 import { ParentConsentScreen } from './src/screens/ParentConsentScreen';
 import { resolveServerIsUnder18 } from './src/ads/adConfig';
+import { resolveBackAction } from './src/utils/hardwareBack';
 import { PolicyScreen } from './src/screens/PolicyScreen';
 import { DeliveryScreen } from './src/screens/market/DeliveryScreen';
 import { InsightsScreen } from './src/screens/market/InsightsScreen';
@@ -557,6 +558,37 @@ function AppContent(): React.JSX.Element {
   // navigate() does anything, hence the bounded retry.
   const navRef = useRef<NavigationContainerRef<ParamListBase> | null>(null);
   const [openLoginAfterSignOut, setOpenLoginAfterSignOut] = useState(false);
+
+  // Android hardware back, listened to app-wide: navigate back when there
+  // is somewhere to go; at a root screen require a second press within
+  // the window before exiting (one accidental press never dumps the user
+  // out). Screen-level handlers (preview close, search exit) and Modal
+  // onRequestClose register later and therefore win over this one.
+  // iOS has no hardware button — its swipe-back gesture is already on.
+  const lastRootBackPressAt = useRef<number | null>(null);
+  useEffect(() => {
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      const nav = navRef.current;
+      const { action, lastRootPressAt } = resolveBackAction({
+        canGoBack: Boolean(nav?.canGoBack()),
+        now: Date.now(),
+        lastRootPressAt: lastRootBackPressAt.current,
+      });
+      lastRootBackPressAt.current = lastRootPressAt;
+      if (action === 'go_back') {
+        nav?.goBack();
+        return true;
+      }
+      if (action === 'confirm_exit') {
+        if (Platform.OS === 'android') {
+          ToastAndroid.show('Press back again to exit', ToastAndroid.SHORT);
+        }
+        return true;
+      }
+      return false;
+    });
+    return () => subscription.remove();
+  }, []);
 
   const handleSignInInstead = async () => {
     setOpenLoginAfterSignOut(true);

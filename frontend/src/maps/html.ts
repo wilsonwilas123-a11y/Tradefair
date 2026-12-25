@@ -7,6 +7,11 @@
  *   { type: 'tf-ready' }
  *   { type: 'tf-location', lat, lng, formattedAddress }
  *   { type: 'tf-error', message }
+ *   { type: 'tf-locate-error', message }
+ *
+ * React Native -> page: `window.tfLocate()` (device geolocation) — called
+ * only after the native side has asked for the location permission, so
+ * the WebView prompt never surprises the user.
  *
  * Cost discipline is baked into the picker page:
  * - Autocomplete predictions fire only after `debounceMs` of no typing.
@@ -34,7 +39,8 @@ export interface MapPin {
 export type PickerMessage =
   | { kind: 'ready' }
   | { kind: 'location'; location: SavedLocation }
-  | { kind: 'error'; message: string };
+  | { kind: 'error'; message: string }
+  | { kind: 'locate_error'; message: string };
 
 const SCRIPT_URL = 'https://maps.googleapis.com/maps/api/js';
 
@@ -70,6 +76,9 @@ export function parsePickerMessage(raw: unknown): PickerMessage | null {
   if (msg.type === 'tf-ready') return { kind: 'ready' };
   if (msg.type === 'tf-error') {
     return { kind: 'error', message: typeof msg.message === 'string' && msg.message ? msg.message : 'Map failed to load.' };
+  }
+  if (msg.type === 'tf-locate-error') {
+    return { kind: 'locate_error', message: typeof msg.message === 'string' && msg.message ? msg.message : 'Could not find your location.' };
   }
   if (msg.type === 'tf-location') {
     const address = typeof msg.formattedAddress === 'string' ? msg.formattedAddress.trim() : '';
@@ -213,6 +222,35 @@ window.__tfInit = function(){
     marker.setIcon(undefined);
     resolve(pos.lat(), pos.lng(), true);
   });
+
+  // Device location, invoked by React Native only after the user granted
+  // the location permission (Android) — the prompt the user sees is the
+  // one they just agreed to. Reverse-geocodes here so the saved pin
+  // arrives through the same tf-location path as a searched/dragged pin;
+  // falls back to the raw coordinates as the address text rather than
+  // dropping a located pin on a geocoder hiccup.
+  window.tfLocate = function(){
+    if (!navigator.geolocation) {
+      post({ type: 'tf-locate-error', message: 'Location is not available on this device.' });
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(function(position){
+      var lat = position.coords.latitude, lng = position.coords.longitude;
+      var loc = { lat: lat, lng: lng };
+      marker.setPosition(loc);
+      marker.setIcon(undefined);
+      map.setCenter(loc); map.setZoom(16);
+      input.value = '';
+      geocoder.geocode({ location: loc }, function(results, status){
+        var addr = (status === 'OK' && results && results[0]) ? results[0].formatted_address : '';
+        if (!addr) addr = lat.toFixed(6) + ', ' + lng.toFixed(6);
+        input.value = addr;
+        post({ type: 'tf-location', lat: lat, lng: lng, formattedAddress: addr });
+      });
+    }, function(){
+      post({ type: 'tf-locate-error', message: 'Could not find your location. Check location services, or drop the pin manually.' });
+    }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+  };
 
   post({ type: 'tf-ready' });
 };

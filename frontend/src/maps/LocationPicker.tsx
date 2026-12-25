@@ -18,6 +18,7 @@ import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-nativ
 import { MaterialIcons } from '@expo/vector-icons';
 import { WebView } from 'react-native-webview';
 import { typography, useTradeFairColors } from '@theme';
+import { requestLocationPermission, showLocationDeniedAlert } from '@utils/permissions';
 import { GOOGLE_MAPS_API_KEY } from './config';
 import { buildLocationPickerHtml, parsePickerMessage, type SavedLocation } from './html';
 
@@ -41,7 +42,10 @@ export const LocationPicker: React.FC<Props> = ({
   const [mapsFailed, setMapsFailed] = useState(false);
   const [ready, setReady] = useState(false);
   const [manualText, setManualText] = useState(manualAddress ?? '');
+  const [locating, setLocating] = useState(false);
+  const [locateError, setLocateError] = useState<string | null>(null);
   const initialRef = useRef<SavedLocation | null>(value);
+  const webViewRef = useRef<WebView>(null);
 
   useEffect(() => {
     if (ready || mapsFailed) return;
@@ -59,6 +63,20 @@ export const LocationPicker: React.FC<Props> = ({
     onManualAddress?.(text);
   };
 
+  // Permission first, device fix second: the OS dialog is the user's
+  // consent moment, and the page only asks its WebView geolocation after
+  // the native side has it. Denial leaves the manual pin fully usable.
+  const handleUseMyLocation = async () => {
+    setLocateError(null);
+    const outcome = await requestLocationPermission();
+    if (outcome === 'denied' || outcome === 'blocked') {
+      showLocationDeniedAlert(outcome);
+      return;
+    }
+    setLocating(true);
+    webViewRef.current?.injectJavaScript('window.tfLocate && window.tfLocate(); true;');
+  };
+
   return (
     <View style={styles.wrap}>
       {!!label && (
@@ -68,6 +86,7 @@ export const LocationPicker: React.FC<Props> = ({
         <>
           <View style={[styles.mapBox, { borderColor: c.divider, height }]}>
             <WebView
+              ref={webViewRef}
               source={{ html }}
               javaScriptEnabled
               originWhitelist={['*']}
@@ -76,13 +95,36 @@ export const LocationPicker: React.FC<Props> = ({
                 const msg = parsePickerMessage(event.nativeEvent.data);
                 if (!msg) return;
                 if (msg.kind === 'ready') setReady(true);
-                else if (msg.kind === 'location') onChange(msg.location);
-                else if (msg.kind === 'error') setMapsFailed(true);
+                else if (msg.kind === 'location') {
+                  setLocating(false);
+                  setLocateError(null);
+                  onChange(msg.location);
+                } else if (msg.kind === 'locate_error') {
+                  setLocating(false);
+                  setLocateError(msg.message);
+                } else if (msg.kind === 'error') setMapsFailed(true);
               }}
               onError={() => setMapsFailed(true)}
               accessibilityLabel="Map location picker"
             />
           </View>
+          <TouchableOpacity
+            onPress={() => { handleUseMyLocation().catch(() => undefined); }}
+            disabled={locating}
+            accessibilityRole="button"
+            accessibilityLabel="Use my current location"
+            style={styles.locateRow}
+          >
+            <MaterialIcons name="my-location" size={18} color={c.primary} />
+            <Text style={[typography.bodySm, { color: c.primary }]}>
+              {locating ? 'Finding you…' : 'Use my current location'}
+            </Text>
+          </TouchableOpacity>
+          {locateError ? (
+            <Text style={[typography.bodySm, { color: c.error }]} accessibilityLiveRegion="polite">
+              {locateError}
+            </Text>
+          ) : null}
           {value ? (
             <View style={styles.chosenRow}>
               <MaterialIcons name="location-on" size={18} color={c.primary} />
@@ -128,6 +170,7 @@ const styles = StyleSheet.create({
   wrap: { gap: 8 },
   mapBox: { borderWidth: 1, borderRadius: 12, overflow: 'hidden' },
   chosenRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  locateRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 2 },
   chosenText: { flex: 1 },
   input: { borderWidth: 1, borderRadius: 10, padding: 12, fontSize: 15 },
 });
