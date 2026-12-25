@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, Image, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp } from '@react-navigation/native';
 import { typography, useThemePreference, useTradeFairColors, type ThemePreference } from '@theme';
 import { useAppLocale } from '../../i18n';
 import { apiService, type User } from '../../services/api';
+import { pickAvatarPhoto } from '../../utils/photos';
 import { SavedItemsPanel } from './SavedItemsPanel';
 import { NotificationsPanel } from './NotificationsPanel';
 import { BillingPanel } from './BillingPanel';
@@ -44,6 +45,13 @@ function makeStyles(c: ReturnType<typeof useTradeFairColors>) {
 const initials = (name: string) =>
   name.trim().split(/\s+/).slice(0, 2).map(w => w.charAt(0).toUpperCase()).join('') || '?';
 
+/** Uploaded pictures come back as server-relative paths; provider pictures
+ * (Google) are absolute URLs. One resolver for both. */
+const resolveAvatarUri = (url: string | null | undefined): string | null => {
+  if (!url) return null;
+  return url.startsWith('http://') || url.startsWith('https://') ? url : apiService.mediaUrl(url);
+};
+
 interface BuyerProfileProps {
   navigation: NavigationProp<any>;
   user?: User | null;
@@ -59,8 +67,37 @@ export function BuyerProfileScreen({ navigation, user, onUserChange, onOpenAISet
   const { t } = useAppLocale();
   const [draftName, setDraftName] = useState(user?.full_name ?? '');
   const [busy, setBusy] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
+
+  const avatarUri = resolveAvatarUri(user?.avatar_url);
+
+  // The profile picture is the one gallery upload allowed (the server
+  // re-encodes it EXIF-free either way) — docs/IMAGE_UPLOAD_POLICY.md.
+  const applyPhoto = async (source: 'camera' | 'library') => {
+    const picked = await pickAvatarPhoto(source);
+    if (!picked) return; // cancelled or permission denied — nothing to undo
+    setPhotoBusy(true);
+    setError('');
+    setSaved(false);
+    const res = await apiService.uploadAvatar(picked);
+    setPhotoBusy(false);
+    if (!res.success || !res.data) {
+      Alert.alert('Photo not set', res.error ?? 'Could not set your photo. Try again.');
+      return;
+    }
+    onUserChange?.(res.data);
+    setSaved(true);
+  };
+
+  const changePhoto = () => {
+    Alert.alert('Profile photo', 'Choose a new picture for your profile.', [
+      { text: 'Take photo', onPress: () => void applyPhoto('camera') },
+      { text: 'Choose from gallery', onPress: () => void applyPhoto('library') },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
 
   const save = async () => {
     const name = draftName.trim();
@@ -102,14 +139,26 @@ export function BuyerProfileScreen({ navigation, user, onUserChange, onOpenAISet
       </View>
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
         <View style={styles.center}>
-          <View style={styles.avatar}>
-            <Text style={styles.avatarText}>{initials(user?.full_name ?? draftName ?? '')}</Text>
-          </View>
+          {avatarUri ? (
+            <Image source={{ uri: avatarUri }} style={styles.avatar} accessibilityLabel="Profile photo" />
+          ) : (
+            <View style={styles.avatar}>
+              <Text style={styles.avatarText}>{initials(user?.full_name ?? draftName ?? '')}</Text>
+            </View>
+          )}
           <Text style={[typography.headlineMd, { color: c.onSurface }]}>{user?.full_name ?? '—'}</Text>
           {!!contact && <Text style={[typography.bodySm, styles.muted]}>{contact}</Text>}
           <Text style={[typography.labelMd, verified ? styles.primary : styles.muted]}>
             {verified ? t('verifiedLabel') : t('notVerifiedLabel')}
           </Text>
+          <TouchableOpacity
+            onPress={changePhoto}
+            disabled={photoBusy}
+            accessibilityRole="button"
+            accessibilityLabel="Change profile photo"
+          >
+            <Text style={[typography.labelLg, styles.primary]}>{photoBusy ? 'Working…' : 'Change photo'}</Text>
+          </TouchableOpacity>
         </View>
 
         <Text style={styles.sectionLabel}>{t('account')}</Text>

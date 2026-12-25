@@ -269,14 +269,16 @@ async def test_an_employee_editing_their_profile_does_not_move_the_storefront(
     clerk = await _clerk(client, session_factory, business_id)
     business_row_before = clerk["user"]["id"]
 
+    # Avatar moves go through the upload endpoint now (an external picture
+    # link here would be refused — see test_image_policy.py); the personal
+    # record this test guards is the name.
     res = await client.patch(
         "/api/v1/auth/me",
         headers=headers(clerk["access_token"]),
-        json={"full_name": "Musa Ibrahim", "avatar_url": "https://cdn.example.co/musa.png"},
+        json={"full_name": "Musa Ibrahim"},
     )
     assert res.status_code == 200, res.text
     assert res.json()["full_name"] == "Musa Ibrahim"
-    assert res.json()["avatar_url"] == "https://cdn.example.co/musa.png"
 
     async with session_factory() as session:
         business = await session.scalar(select(Business).where(Business.id == business_id))
@@ -315,13 +317,16 @@ async def test_an_unauthenticated_caller_cannot_edit_any_profile(client: AsyncCl
     assert res.status_code == 401, res.text
 
 
-async def test_the_avatar_must_be_a_url_and_the_name_not_blank(client: AsyncClient) -> None:
+async def test_the_avatar_cannot_be_an_external_link_and_the_name_not_blank(client: AsyncClient) -> None:
     await _shop(client)
     auth = await register_verified(client, phone=OUTSIDER[0], email=OUTSIDER[1], full_name="Third Party")
-    bad_avatar = await client.patch(
-        "/api/v1/auth/me", headers=headers(auth["access_token"]), json={"avatar_url": "file:///etc/passwd"}
-    )
-    assert bad_avatar.status_code == 422, bad_avatar.text
+    # Profile photos are uploaded (POST /auth/me/avatar), never linked: an
+    # external URL would hotlink a picture the uploader may not own.
+    for url in ("file:///etc/passwd", "https://cdn.example.co/musa.png"):
+        bad_avatar = await client.patch(
+            "/api/v1/auth/me", headers=headers(auth["access_token"]), json={"avatar_url": url}
+        )
+        assert bad_avatar.status_code == 422, (url, bad_avatar.text)
     blank = await client.patch(
         "/api/v1/auth/me", headers=headers(auth["access_token"]), json={"full_name": "   "}
     )

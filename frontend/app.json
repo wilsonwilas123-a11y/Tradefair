@@ -37,6 +37,13 @@
         }
       ],
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "TradeFair uses your photo library only when you choose a profile picture from it.",
+          "cameraPermission": "TradeFair uses the camera only when you take a fresh product photo or a profile picture."
+        }
+      ],
+      [
         "react-native-google-mobile-ads",
         {
           "androidAppId": "ca-app-pub-3940256099942544~3347511713",

@@ -31,6 +31,7 @@ from app.core.entitlements import (
 )
 from app.core.sms import SmsDeliveryError, send_sms, sms_is_configured
 from app.core.time import utc_now
+from app.core import uploads
 from app.core import age_verification as age_verification_provider
 from app.core.age_policy import assess as assess_age
 from app.modules.billing.models import EligibilityAuditLog
@@ -1000,7 +1001,10 @@ async def authenticate_oauth_user(
     provider_id = user_info["provider_id"]
     email = user_info.get("email")
     full_name = payload.full_name or user_info.get("full_name") or "User"
-    avatar_url = payload.avatar_url or user_info.get("avatar_url")
+    # The provider-verified picture wins over anything the client claims. A
+    # client-supplied avatar_url is only a fallback for providers whose token
+    # carries no picture (Apple) — never an override.
+    avatar_url = user_info.get("avatar_url") or payload.avatar_url
 
     # Try to find existing user by OAuth provider ID
     if payload.provider == "google":
@@ -1102,6 +1106,35 @@ async def update_profile(db: AsyncSession, user: User, payload: "ProfileUpdate")
         setattr(user, field, value)
     await db.commit()
     await db.refresh(user)
+    return user
+
+
+# The profile picture is the ONE image a user may upload from their gallery
+# (docs/IMAGE_UPLOAD_POLICY.md). It is re-encoded to a small JPEG with all
+# EXIF stripped, served from our storage, and `avatar_url` points at that
+# path — external picture links are refused by the ProfileUpdate validator.
+AVATAR_URL = "/api/v1/auth/avatars/{}"
+AVATAR_MAX_DIMENSION = 512
+
+
+def _own_avatar_key(avatar_url: str | None) -> str | None:
+    """The storage key when `avatar_url` points at a photo we served, else None
+    (e.g. a Google account picture, which we do not own and must not delete)."""
+    if avatar_url and avatar_url.startswith(AVATAR_URL.format("")):
+        return avatar_url.rsplit("/", 1)[-1] or None
+    return None
+
+
+async def set_avatar_photo(db: AsyncSession, user: User, *, content_type: str, data: bytes) -> User:
+    uploads.validate(content_type, data, uploads.IMAGE_TYPES)
+    cleaned, _ = uploads.clean_image(data, content_type,
+                                     max_dimension=AVATAR_MAX_DIMENSION, to_jpeg=True)
+    old_key = _own_avatar_key(user.avatar_url)
+    user.avatar_url = AVATAR_URL.format(uploads.store(cleaned))
+    await db.commit()
+    await db.refresh(user)
+    if old_key:
+        uploads.delete(old_key)
     return user
 
 

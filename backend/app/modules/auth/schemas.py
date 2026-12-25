@@ -389,13 +389,22 @@ class ProfileUpdate(BaseModel):
     @field_validator("avatar_url")
     @classmethod
     def _avatar_is_url(cls, value: str | None) -> str | None:
+        # A profile photo is the one upload a user may pick from their gallery,
+        # and it must come through POST /auth/me/avatar so the bytes are
+        # re-encoded (EXIF stripped) and served from our storage
+        # (docs/IMAGE_UPLOAD_POLICY.md). Linking someone else's uploaded
+        # picture as your avatar is the same copied-photo problem as listing
+        # links, so external URLs are refused here. (Provider pictures set at
+        # sign-up — e.g. Google's — are written server-side and unaffected.)
         if value is None:
             return None
         trimmed = value.strip()
         if not trimmed:
             return None
-        if not trimmed.lower().startswith(("https://", "http://")):
-            raise ValueError("avatar_url must be an http(s) URL.")
+        if not trimmed.startswith("/api/v1/auth/avatars/"):
+            raise ValueError(
+                "Upload your profile photo in the app instead of linking a picture."
+            )
         return trimmed
 
 

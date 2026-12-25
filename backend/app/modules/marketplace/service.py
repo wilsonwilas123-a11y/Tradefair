@@ -87,7 +87,6 @@ def _listing_out(listing: Listing, product: Product, business: Business,
         "unit": product.unit,
         "description": listing.description,
         "photos": photos or [],
-        "images": listing.image_urls or [],
         "retail_price_minor": product.sale_price_minor,
         "min_order_quantity": float(listing.min_order_quantity),
         "wholesale_tiers": [
@@ -306,7 +305,9 @@ async def upsert_listing(db: AsyncSession, business: Business, product_id: str,
         db.add(listing)
     listing.description = (payload["description"] or "").strip() or None
     listing.min_order_quantity = payload["min_order_quantity"]
-    listing.image_urls = payload["image_urls"]
+    # Legacy external image links are purged on the next save; the column
+    # stays only so older rows migrate cleanly (docs/IMAGE_UPLOAD_POLICY.md).
+    listing.image_urls = None
     listing.is_published = payload["is_published"]
     await db.flush()
     for old in await db.scalars(select(ListingPriceTier).where(ListingPriceTier.listing_id == listing.id)):
@@ -665,17 +666,28 @@ async def seller_decide(db: AsyncSession, business: Business, actor: User, order
 
 
 async def add_photo(db: AsyncSession, business: Business, product_id: str, *, content_type: str,
-                    data: bytes) -> dict[str, str]:
+                    data: bytes, captured_at: str | None = None) -> dict[str, str]:
+    """Add a product photo: a fresh camera JPEG, re-encoded before storage.
+
+    Anti-scam policy (docs/IMAGE_UPLOAD_POLICY.md): product pictures may only
+    be taken with the camera in the app — no gallery uploads, no screenshots,
+    no downloaded or hotlinked images. The server enforces what it can see:
+    JPEG only, a camera timestamp (in-file EXIF, or the picker's reported
+    capture time) at most 7 days old, and every stored byte re-encoded so no
+    EXIF/GPS from the seller's phone ever reaches buyers.
+    """
     listing = await db.scalar(select(Listing).where(Listing.product_id == product_id,
                                                     Listing.business_id == business.id))
     if listing is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Publish the product before adding photos.")
-    uploads.validate(content_type, data, uploads.IMAGE_TYPES)
+    uploads.validate(content_type, data, ("image/jpeg",))
+    uploads.require_fresh_camera_capture(data, captured_at)
     count = await db.scalar(select(func.count(ListingPhoto.id)).where(ListingPhoto.listing_id == listing.id))
     if (count or 0) >= MAX_PHOTOS:
         raise HTTPException(status.HTTP_409_CONFLICT, f"A listing can have at most {MAX_PHOTOS} photos.")
-    photo = ListingPhoto(listing_id=listing.id, content_type=content_type, size_bytes=len(data),
-                         storage_key=uploads.store(data))
+    cleaned, served_type = uploads.clean_image(data, content_type)
+    photo = ListingPhoto(listing_id=listing.id, content_type=served_type, size_bytes=len(cleaned),
+                         storage_key=uploads.store(cleaned))
     db.add(photo)
     await db.commit()
     return {"id": photo.id, "url": PHOTO_URL.format(photo.id)}
@@ -688,8 +700,10 @@ async def remove_photo(db: AsyncSession, business: Business, product_id: str, ph
                Listing.business_id == business.id))
     if photo is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Photo not found.")
+    storage_key = photo.storage_key
     await db.delete(photo)
     await db.commit()
+    uploads.delete(storage_key)
 
 
 async def public_photo(db: AsyncSession, photo_id: str) -> tuple[ListingPhoto, bytes]:

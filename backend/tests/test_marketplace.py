@@ -1,6 +1,24 @@
 """Discovery, wholesale pricing and the order desk."""
 
+from datetime import datetime, timedelta, timezone
+from io import BytesIO
+
+from PIL import Image
+
 from tests.trade_support import headers, new_business, receive, register_verified, seed_product
+
+
+def camera_jpeg(*, days_ago: int = 0, color: tuple[int, int, int] = (120, 60, 30)) -> bytes:
+    """A JPEG as a phone camera writes it: pixels plus an EXIF capture time."""
+    taken = datetime.now(timezone.utc) - timedelta(days=days_ago)
+    stamp = taken.strftime("%Y:%m:%d %H:%M:%S")
+    exif = Image.Exif()
+    exif[306] = stamp
+    exif[36867] = stamp
+    exif[271] = "CamPhone"
+    buf = BytesIO()
+    Image.new("RGB", (32, 24), color).save(buf, "JPEG", exif=exif.tobytes())
+    return buf.getvalue()
 
 
 async def _seller(client, phone="08037001101"):
@@ -165,25 +183,52 @@ async def test_approval_refuses_what_the_shelf_cannot_cover(client) -> None:
 
 
 async def test_photos_upload_validate_and_follow_visibility(client) -> None:
+    # Anti-scam image policy (docs/IMAGE_UPLOAD_POLICY.md): product photos are
+    # fresh camera JPEGs only — re-encoded with EXIF stripped before storage.
     tok, biz, base, rice = await _seller(client)
-    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+    fresh = camera_jpeg()
     assert (await client.post(f"{base}/listings/{rice['id']}/photos", headers=headers(tok),
-                              files={"file": ("a.png", png, "image/png")})).status_code == 404   # not published yet
+                              files={"file": ("a.jpg", fresh, "image/jpeg")})).status_code == 404   # not published yet
     await _publish(client, tok, base, rice)
     url = f"{base}/listings/{rice['id']}/photos"
-    ok = await client.post(url, headers=headers(tok), files={"file": ("rice.png", png, "image/png")})
+    ok = await client.post(url, headers=headers(tok), files={"file": ("rice.jpg", fresh, "image/jpeg")})
     assert ok.status_code == 201, ok.text
+    # A PNG (screenshot/download shape) is not a camera photo here.
+    png_buf = BytesIO()
+    Image.new("RGB", (8, 8), (1, 2, 3)).save(png_buf, "PNG")
+    assert (await client.post(url, headers=headers(tok),
+                              files={"file": ("a.png", png_buf.getvalue(), "image/png")})).status_code == 415
     assert (await client.post(url, headers=headers(tok), files={"file": ("a.mp3", b"ID3" + b"0" * 9, "audio/mpeg")})).status_code == 415
-    assert (await client.post(url, headers=headers(tok), files={"file": ("a.png", b"<svg/>", "image/png")})).status_code == 415
-    assert (await client.get(ok.json()["url"].replace("/api/v1", "/api/v1"))).status_code == 404   # shop not public yet
+    # JPEG magic over junk: passes the byte check, dies at decode — even with a
+    # fresh capture time claimed alongside.
+    now_iso = datetime.now(timezone.utc).isoformat()
+    fake = await client.post(url, headers=headers(tok), data={"captured_at": now_iso},
+                             files={"file": ("a.jpg", b"\xff\xd8\xff" + b"\x00" * 40, "image/jpeg")})
+    assert fake.status_code == 415, fake.text
+    # No capture time anywhere (a gallery pick the picker re-encoded): refused.
+    plain_buf = BytesIO()
+    Image.new("RGB", (8, 8), (9, 9, 9)).save(plain_buf, "JPEG")
+    assert (await client.post(url, headers=headers(tok),
+                              files={"file": ("a.jpg", plain_buf.getvalue(), "image/jpeg")})).status_code == 422
+    # An old gallery photo: EXIF present but stale.
+    assert (await client.post(url, headers=headers(tok),
+                              files={"file": ("a.jpg", camera_jpeg(days_ago=30), "image/jpeg")})).status_code == 422
+    assert (await client.get(ok.json()["url"])).status_code == 404   # shop not public yet
     await _go_public(client, tok, base)
     shown = await client.get(ok.json()["url"])
-    assert shown.status_code == 200 and shown.content == png and shown.headers["x-content-type-options"] == "nosniff"
+    assert shown.status_code == 200 and shown.headers["x-content-type-options"] == "nosniff"
+    assert shown.content != fresh and shown.content.startswith(b"\xff\xd8\xff")  # re-encoded, not the upload
+    with Image.open(BytesIO(shown.content)) as served:
+        assert served.format == "JPEG" and len(served.getexif()) == 0  # no EXIF/GPS reaches buyers
     item = (await client.get("/api/v1/marketplace/listings")).json()["items"][0]
     assert item["photos"][0]["url"] == ok.json()["url"]
-    for _ in range(5):
-        await client.post(url, headers=headers(tok), files={"file": ("r.png", png, "image/png")})
-    assert (await client.post(url, headers=headers(tok), files={"file": ("r.png", png, "image/png")})).status_code == 409
+    assert "images" not in item  # external image links no longer exist on a listing
+    for i in range(5):
+        res = await client.post(url, headers=headers(tok),
+                                files={"file": ("r.jpg", camera_jpeg(color=(i * 40, 10, 10)), "image/jpeg")})
+        assert res.status_code == 201, res.text
+    assert (await client.post(url, headers=headers(tok),
+                              files={"file": ("r.jpg", camera_jpeg(), "image/jpeg")})).status_code == 409
     other = await register_verified(client, phone="08037001108", email="h@e.ng", full_name="Intruder")
     assert (await client.delete(f"{url}/{ok.json()['id']}", headers=headers(other["access_token"]))).status_code in (403, 404)
     assert (await client.delete(f"{url}/{ok.json()['id']}", headers=headers(tok))).status_code == 204
