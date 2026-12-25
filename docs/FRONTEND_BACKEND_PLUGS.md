@@ -228,6 +228,8 @@ npx eslint .            # 0 errors (warnings tolerated, matching repo baseline)
 | Delivery #32 (booking half) | `listDeliveryPartners`, `setDeliveryPartner`, `requestDelivery`, `listDeliveries` | `/businesses/{id}/partners`, `/businesses/{id}/deliveries` |
 | Payout Account #23 (partial) | `getPayoutAccount`, `setPayoutAccount`, `listBanks` | `/businesses/{id}/payout-account`, `/payments/banks` |
 | Perks | `listPerks`, `clickPerk` | `GET /perks`, `POST /perks/{id}/click` |
+| Billing & plans (panel inside Buyer Profile; consent sheet at app root) | `getPlans`, `startCheckout`, `getEntitlements`, `setTrackingConsent` | `GET /billing/plans`, `POST /billing/checkout`, `GET /billing/entitlements`, `POST /auth/me/tracking-consent`; Paystack webhook `POST /billing/webhook` |
+| Ads (AdMob native, gated by `ads:none`) | `useFeedAd`, `AdBox` | local SDK (UMP consent); production unit IDs in `src/ads/adConfig.ts` |
 
 ### Onboarding / account
 
@@ -284,6 +286,12 @@ now states the real 25-questions-a-day limit in all 13 locales.
    buyer profile). The underlying preview indices code is now unreachable
    from this page; a later pass can key saved items to real listing ids
    (the real market screens already have `SavedItemsPanel`).
+4. **Self-serve seller ads (₦100/day)** — campaign buying + creative sharing
+   to WhatsApp status/socials; see `docs/MONETIZATION.md` (Planned).
+5. **Logistics provider adapters** — real partner APIs once contracts/keys
+   exist; booking + ₦500 platform fee + region labels are in place.
+6. **Interswitch/Stripe checkout adapters** — same `PaymentProvider`
+   interface as Paystack; keys are operator env.
 
 ## 5. Standing guardrails
 

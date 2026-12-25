@@ -43,6 +43,7 @@ import { BusinessListScreen } from './src/screens/BusinessListScreen';
 import { ChatInboxScreen, ChatThreadScreen } from './src/screens/ChatScreens';
 import { MarketHomeScreen } from './src/screens/market/MarketHomeScreen';
 import { ListingDetailScreen } from './src/screens/market/ListingDetailScreen';
+import { TrackingConsentGate } from './src/screens/market/TrackingConsentGate';
 import { SellerPageScreen } from './src/screens/market/SellerPageScreen';
 import { OrderDetailScreen, OrderListScreen } from './src/screens/market/OrderScreens';
 import { ListingEditorScreen, MyListingsScreen } from './src/screens/market/MyListingsScreen';
@@ -921,6 +922,7 @@ function AppContent(): React.JSX.Element {
           ) : null}
         </Stack.Navigator>
       </NavigationContainer>
+      <TrackingConsentGate />
     </SafeAreaProvider>
   );
 }

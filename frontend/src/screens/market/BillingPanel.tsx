@@ -1,0 +1,176 @@
+/**
+ * Plans & billing panel — a component inside the buyer profile, not a screen.
+ *
+ * Prices and features come from `GET /billing/plans` (operator data seeded by
+ * `scripts/seed_billing_catalog.py`); nothing is priced in the client.
+ * Subscribing starts a provider checkout (Paystack hosted page) and access
+ * changes only when the provider's signed webhook lands — returning from
+ * payment simply re-reads entitlements. Purchases are additive: an AI tier,
+ * Chat Saver, Remove Ads and Verified Seller can all be active at once, which
+ * is why "Active" is judged per plan against the feature union.
+ */
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, AppState, Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { useFocusEffect } from '@react-navigation/native';
+import { typography, useTradeFairColors } from '@theme';
+import { formatNaira } from '@utils/format';
+import { apiService } from '../../services/api';
+import type { EntitlementView, PlanView } from '../../services/api';
+import { invalidateEntitlements, loadEntitlements } from '../../utils/entitlements';
+
+const FEATURE_LABELS: Record<string, string> = {
+  'chat:persist': 'Chats stay saved (no 5-hour clearing)',
+  'ads:none': 'No ads in TradeFair',
+  'seller:verified': 'Verified badge + products at the top',
+  'ai:daily:unlimited': 'Unlimited AI questions',
+  'platform:full_access': 'Full access',
+};
+
+function featureLabel(feature: string): string {
+  if (FEATURE_LABELS[feature]) return FEATURE_LABELS[feature];
+  if (feature.startsWith('ai:daily:')) return `${feature.slice('ai:daily:'.length)} AI questions a day`;
+  return feature;
+}
+
+function priceLabel(plan: PlanView): string {
+  if (plan.price_minor_units == null) return 'Free';
+  const amount = formatNaira(plan.price_minor_units / 100);
+  if (plan.billing_interval === 'month') return `${amount}/month`;
+  if (plan.billing_interval === 'year') return `${amount}/year`;
+  return `${amount} once`;
+}
+
+function makeStyles(c: ReturnType<typeof useTradeFairColors>) {
+  return StyleSheet.create({
+    card: { backgroundColor: c.subtle, borderWidth: 1, borderColor: c.divider, borderRadius: 14, padding: 14, gap: 6 },
+    muted: { color: c.onSurfaceVariant },
+    error: { color: c.error },
+    ok: { color: c.primary },
+    center: { alignItems: 'center', paddingVertical: 16 },
+    features: { gap: 2 },
+    subscribeBtn: { backgroundColor: c.primaryContainer, borderRadius: 9, padding: 12, alignItems: 'center', marginTop: 6 },
+    activeChip: { borderWidth: 1, borderColor: c.primary, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 4 },
+  });
+}
+
+export const BillingPanel: React.FC = () => {
+  const c = useTradeFairColors();
+  const s = useMemo(() => makeStyles(c), [c]);
+  const [plans, setPlans] = useState<PlanView[] | null>(null);
+  const [view, setView] = useState<EntitlementView | null>(null);
+  const [error, setError] = useState('');
+  const [note, setNote] = useState('');
+  const [buyingKey, setBuyingKey] = useState<string | null>(null);
+
+  const load = useCallback(async (force: boolean) => {
+    if (force) invalidateEntitlements();
+    const [plansRes, entitlements] = await Promise.all([apiService.getPlans(), loadEntitlements(force)]);
+    setView(entitlements);
+    if (plansRes.success && plansRes.data) {
+      setPlans(plansRes.data);
+    } else {
+      setPlans((prev) => prev ?? []);
+      setError(plansRes.error ?? 'Could not load plans.');
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      load(false);
+    }, [load]),
+  );
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      // Returning from the payment page: re-read access (the webhook decides).
+      if (state === 'active') load(true);
+    });
+    return () => subscription.remove();
+  }, [load]);
+
+  const buy = async (plan: PlanView) => {
+    setBuyingKey(plan.key);
+    setError('');
+    setNote('');
+    const res = await apiService.startCheckout(plan.key);
+    setBuyingKey(null);
+    if (!res.success || !res.data) {
+      setError(res.error ?? 'Could not start checkout.');
+      return;
+    }
+    const url: string | undefined = res.data.checkout?.authorization_url ?? res.data.checkout?.checkout_url;
+    if (res.data.provider === 'local_dev' || !url) {
+      setNote('Online payments are not configured on this server yet — no charge was made.');
+      return;
+    }
+    try {
+      await Linking.openURL(url);
+    } catch {
+      setError('Could not open the payment page.');
+    }
+  };
+
+  if (plans === null) {
+    return (
+      <View style={s.center}>
+        <ActivityIndicator color={c.primary} />
+      </View>
+    );
+  }
+
+  const features = view?.features ?? [];
+  const isActive = (plan: PlanView) =>
+    !plan.is_default && plan.features.length > 0 && plan.features.every((f) => features.includes(f));
+
+  return (
+    <View style={{ gap: 10 }}>
+      {!!error ? <Text style={s.error}>{error}</Text> : null}
+      {!!note ? <Text style={[typography.bodySm, s.ok]}>{note}</Text> : null}
+      {plans.length === 0 ? (
+        <Text style={[typography.bodyMd, s.muted]}>
+          No plans are available yet. Core features stay free while they are being set up.
+        </Text>
+      ) : null}
+      {plans.map((plan) => {
+        const active = isActive(plan);
+        return (
+          <View key={plan.key} style={s.card}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <Text style={[typography.titleMd, { color: c.onSurface }]}>{plan.name}</Text>
+              {active ? (
+                <View style={[s.activeChip, { backgroundColor: c.primaryContainer }]}>
+                  <Text style={[typography.labelMd, { color: c.onPrimaryContainer }]}>Active</Text>
+                </View>
+              ) : null}
+            </View>
+            <Text style={[typography.labelLg, { color: c.onSurface }]}>{priceLabel(plan)}</Text>
+            {!!plan.description ? <Text style={[typography.bodySm, s.muted]}>{plan.description}</Text> : null}
+            <View style={s.features}>
+              {plan.features.map((f) => (
+                <Text key={f} style={[typography.bodySm, s.muted]}>
+                  {'• '}{featureLabel(f)}
+                </Text>
+              ))}
+            </View>
+            {plan.price_minor_units != null && !active ? (
+              <TouchableOpacity
+                disabled={buyingKey !== null}
+                onPress={() => buy(plan)}
+                style={s.subscribeBtn}
+                accessibilityRole="button"
+              >
+                <Text style={[typography.labelMd, { color: c.onPrimaryContainer }]}>
+                  {buyingKey === plan.key ? 'Opening payment…' : `Subscribe — ${priceLabel(plan)}`}
+                </Text>
+              </TouchableOpacity>
+            ) : null}
+          </View>
+        );
+      })}
+      <Text style={[typography.bodySm, s.muted]}>
+        Payments are processed securely by the provider. Premium access starts only after payment
+        is verified — if a purchase does not activate, reopen this section after a few seconds.
+      </Text>
+    </View>
+  );
+};

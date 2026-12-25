@@ -8,6 +8,7 @@ import { useAppLocale } from '../../i18n';
 import { apiService, type User } from '../../services/api';
 import { SavedItemsPanel } from './SavedItemsPanel';
 import { NotificationsPanel } from './NotificationsPanel';
+import { BillingPanel } from './BillingPanel';
 
 /**
  * Buyer Profile (Stitch #16) with Settings (Stitch #17) merged in as sections —
@@ -136,6 +137,9 @@ export function BuyerProfileScreen({ navigation, user, onUserChange, onOpenAISet
 
         <Text style={styles.sectionLabel}>Latest updates</Text>
         <NotificationsPanel navigation={navigation} limit={6} />
+
+        <Text style={styles.sectionLabel}>Plans & billing</Text>
+        <BillingPanel />
 
         <Text style={styles.sectionLabel}>{t('preferences')}</Text>
         <View style={styles.card}>

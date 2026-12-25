@@ -128,6 +128,7 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
         >
           {listing.seller.name}
           {listing.seller.city ? ` · ${listing.seller.city}` : ''}
+          {listing.seller.verified ? '  ✓ Verified' : ''}
         </Text>
         {listing.description ? <Text style={styles.text}>{listing.description}</Text> : null}
         <Text style={styles.price}>

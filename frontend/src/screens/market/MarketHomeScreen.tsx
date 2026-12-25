@@ -11,6 +11,7 @@ import type { MarketListing, SellerSummary } from '../../services/api';
 import { Chip, Header, styles } from './common';
 import { AdBox } from '../../ads/AdBox';
 import { useFeedAd } from '../../ads/useFeedAd';
+import { loadEntitlements } from '../../utils/entitlements';
 import { AD_AFTER_ITEMS } from '../../ads/adConfig';
 import { useAppLocale } from '../../i18n';
 
@@ -46,7 +47,11 @@ export const MarketHomeScreen: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const { t } = useAppLocale();
 
-  const ad = useFeedAd(items.length > 0, serverIsUnder18);
+  const [adsRemoved, setAdsRemoved] = useState(false);
+  useEffect(() => {
+    loadEntitlements().then((view) => setAdsRemoved(!!view?.features.includes('ads:none')));
+  }, []);
+  const ad = useFeedAd(items.length > 0 && !adsRemoved, serverIsUnder18);
   const adIndex = Math.min(AD_AFTER_ITEMS, items.length) - 1;
 
   useEffect(() => {
@@ -156,6 +161,7 @@ export const MarketHomeScreen: React.FC<{
                   <Text style={styles.muted}>
                     {item.seller.name}
                     {item.seller.city ? ` · ${item.seller.city}` : ''}
+                    {item.seller.verified ? '  ✓' : ''}
                   </Text>
                   <Text style={styles.price}>
                     {item.retail_price_minor != null ? formatNaira(item.retail_price_minor / 100) : 'Ask for price'}

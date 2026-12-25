@@ -56,8 +56,8 @@ export interface AuthResponse {
   refresh_token: string;
   token_type: string;
   session_id: string;
-  // 'link_phone_only' is the pre-entitlements spelling of 'verify_phone_or_subscribe'.
-  access_scope: 'full' | 'verify_phone_or_subscribe' | 'link_phone_only';
+  // 'link_phone_only' / 'verify_phone_or_subscribe' are legacy spellings of 'limited'.
+  access_scope: 'full' | 'limited' | 'link_phone_only' | 'verify_phone_or_subscribe';
   user: User;
 }
 
@@ -588,7 +588,7 @@ export interface MarketListing {
   is_published?: boolean;
   publicly_visible?: boolean;
   currency: string;
-  seller: { seller_code: string; name: string; city: string | null; state: string | null };
+  seller: { seller_code: string; name: string; city: string | null; state: string | null; verified?: boolean };
 }
 
 export interface ListingDraft {
@@ -1266,6 +1266,15 @@ class APIService {
       });
       // The old session is revoked server-side, so the new tokens must be stored.
       await this.saveAuth(response.data);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async setTrackingConsent(granted: boolean): Promise<APIResponse<{ tracking_consent_at: string | null; entitlements: EntitlementView }>> {
+    try {
+      const response = await this.client.post('/auth/me/tracking-consent', { granted });
       return { success: true, data: response.data };
     } catch (error) {
       return this.handleError(error);

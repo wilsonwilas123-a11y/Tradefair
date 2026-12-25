@@ -9,6 +9,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiService } from '../services/api';
 import type { MarketListing, RecFeedItem, RecList, User } from '../services/api';
 import { formatNaira } from '../utils/format';
+import { AdBox } from '../ads/AdBox';
+import { useFeedAd } from '../ads/useFeedAd';
+import { loadEntitlements } from '../utils/entitlements';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
 import { useAppLocale } from '../i18n';
@@ -63,6 +66,11 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
   const [guestListings, setGuestListings] = useState<MarketListing[] | null>(null);
   const [guestLoading, setGuestLoading] = useState(false);
   const [guestError, setGuestError] = useState<string | null>(null);
+  const [adsRemoved, setAdsRemoved] = useState(false);
+  useEffect(() => {
+    loadEntitlements().then((view) => setAdsRemoved(!!view?.features.includes('ads:none')));
+  }, []);
+  const feedAd = useFeedAd(!adsRemoved);
   const selected = detail === null ? null : examples[detail];
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -189,7 +197,7 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
     )}
     <View style={s.cardBody}>
       <Text style={[typography.bodySm, text(c.onSurfaceVariant)]} numberOfLines={1}>
-        {item.seller.name}{item.seller.city ? ` · ${item.seller.city}` : ''}
+        {item.seller.name}{item.seller.city ? ` · ${item.seller.city}` : ''}{item.seller.verified ? '  ✓' : ''}
       </Text>
       <Text style={[typography.titleMd, text()]} numberOfLines={2}>{item.name}</Text>
       <Text style={[typography.titleMd, text(c.primary)]}>
@@ -289,6 +297,7 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
           </TouchableOpacity>}
         </View>
         <View style={[s.chips, { borderColor: c.divider }]}>{categories.map(chip)}</View>
+        <AdBox ad={feedAd} />
         {tab === 'Discover' && <View style={s.section}>
           <Text accessibilityRole="header" style={[typography.titleLg, text()]}>Browse by market hub</Text>
           <View style={s.grid}>{hubs.filter(h => (category === 'All' || h.category === category) && (!query || (h.name + h.location).toLowerCase().includes(query.toLowerCase()))).map(h =>
@@ -358,6 +367,10 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
           {['Storefront', 'TeamInvite'].map((name) => <TouchableOpacity key={name} style={[s.outline, { borderColor: c.divider }]} onPress={() => openWorkspace(name)}>
             <Text style={[typography.labelLg, text()]}>{name === 'TeamInvite' ? 'Team access' : name}</Text>
           </TouchableOpacity>)}
+          <TouchableOpacity style={[s.outline, { borderColor: c.divider }]} onPress={() => navigation.navigate('BuyerProfile')}>
+            <MaterialIcons name="card-membership" size={22} color={c.onSurface} />
+            <Text style={[typography.labelLg, s.flex, text()]}>Plans & billing</Text>
+          </TouchableOpacity>
           <TouchableOpacity style={[s.outline, { borderColor: c.divider }]} onPress={() => navigation.navigate('AISettings')}>
             <MaterialIcons name="support-agent" size={22} color={c.primary} />
             <Text style={[typography.labelLg, s.flex, text()]}>{t('aiSettingsTitle')}</Text>
