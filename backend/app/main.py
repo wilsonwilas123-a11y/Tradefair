@@ -20,6 +20,8 @@ from app.modules.billing.router import router as billing_router
 from app.modules.communication.router import router as chat_router
 from app.modules.markets.router import router as markets_router
 from app.modules.recommendations.router import router as recommendations_router
+from app.modules.seller_ads.router import business_router as seller_ads_business_router
+from app.modules.seller_ads.router import public_router as seller_ads_public_router
 from app.modules.partners.router import router as partners_router
 from app.modules.payments.router import router as payments_router
 from app.modules.perks.router import router as perks_router
@@ -202,6 +204,8 @@ def create_app() -> FastAPI:
     app.include_router(payments_router, prefix=settings.API_V1_PREFIX)
     app.include_router(perks_router, prefix=settings.API_V1_PREFIX)
     app.include_router(ai_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(seller_ads_business_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(seller_ads_public_router, prefix=settings.API_V1_PREFIX)
     # Invitations live in their own module but wear three prefixes: the owner surface hangs off
     # /businesses/{id}, the invitee surface is /me/invitations, and the invite link resolves
     # without any authentication. Mounted after the businesses router so the existing

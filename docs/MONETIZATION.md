@@ -75,9 +75,12 @@ side pays, history is kept for both.
 - Access changes only from the *verified webhook* (`apply_verified_event`,
   idempotent per provider event). The app returning from payment just re-reads
   entitlements.
-- **Interswitch (Verve), Stripe, OPay**: same `PaymentProvider` interface —
-  one adapter class each plus their env keys. Not yet written; order payments
-  already have an OPay channel in the payments module.
+- **Stripe and Interswitch (Verve)** adapters are built on the same
+  `PaymentProvider` interface (Checkout Sessions + `stripe-signature`
+  verification; WebPay form-post + SHA512 callback hash). Checkout takes an
+  optional `provider` rail; `GET /billing/providers` lists configured rails
+  (names only). OPay already powers *order* payments in the payments module;
+  it is not wired into subscriptions.
 - Renewals are manual re-checkout for now (the app shows Active state per plan);
   Paystack Subscriptions can automate this later.
 
@@ -89,6 +92,15 @@ Native Advanced ad units, put the real app IDs in `app.json`
 (`androidAppId`/`iosAppId` — currently Google's test IDs) and the unit IDs in
 `frontend/src/ads/adConfig.ts` (`PRODUCTION_NATIVE_UNIT_ID`, currently empty so
 release builds show no ad). Debug builds always serve test ads.
+
+**Self-serve seller ads (₦100/day)** are built alongside AdMob: businesses
+draft campaigns (`/businesses/{id}/seller-ads`), pay days × the flat rate
+through the same billing checkout rails, and a verified webhook opens the
+flight window (`seller_ads` module; pause/resume free inside the window,
+expiry computed from `ends_at`). Live campaigns serve at `GET /ads/feed`
+into the Feed slot whenever AdMob has no production ad to show, with
+server-counted impressions/clicks. Rate is operator-tunable via
+`SELLER_AD_DAILY_RATE_MINOR` (default ₦100/day).
 
 ## Logistics partners
 
@@ -107,13 +119,9 @@ guards: see the implementation section in `docs/LOGISTICS_PARTNERS.md`.
 
 ## Planned (not built yet)
 
-- **Self-serve seller ads at ₦100/day**: campaign buying inside the app, ads
-  served into Feed/Discover, and one-tap sharing of the creative to WhatsApp
-  status/other socials. Needs an ads-campaigns module (creatives, flight
-  dates, delivery accounting) on top of the billing checkout.
-- **Interswitch/Stripe adapters** for checkout (see Payments).
+- **Auto-renewing subscriptions** via provider subscription products
+  (operator-created plan objects on the rail, then a renewal scheduler).
 - Direct per-partner adapters beyond the four regional aggregators (Aramex/Bosta MENA, Shippit APAC) — see `docs/LOGISTICS_PARTNERS.md`.
-- **Auto-renewing subscriptions** via provider subscription products.
 
 ## Operator checklist to start charging
 

@@ -496,6 +496,34 @@ export interface DeliveryRequestOut {
   history: DeliveryEventOut[];
 }
 
+export interface SellerAdCampaign {
+  id: string;
+  business_id: string;
+  title: string;
+  body: string;
+  image_url: string | null;
+  link_url: string | null;
+  daily_rate_minor: number;
+  days: number;
+  amount_minor: number;
+  status: 'pending_payment' | 'active' | 'paused' | 'ended' | string;
+  starts_at: string | null;
+  ends_at: string | null;
+  impressions: number;
+  clicks: number;
+  created_at: string;
+}
+
+export interface SellerAdFeedItem {
+  id: string;
+  title: string;
+  body: string;
+  image_url: string | null;
+  link_url: string | null;
+  business_name: string;
+  seller_code: string;
+}
+
 export interface DeliveryRateOption {
   courier: string;
   service: string;
@@ -1972,6 +2000,34 @@ class APIService {
       this.client.get(`/businesses/${businessId}/partners/${partnerId}/rates`, { params }),
     );
   }
+  createSellerAd(
+    businessId: string,
+    body: { title: string; body: string; image_url?: string; link_url?: string; days: number },
+  ) {
+    return this.call<SellerAdCampaign>(() => this.client.post(`/businesses/${businessId}/seller-ads`, body));
+  }
+  listSellerAds(businessId: string) {
+    return this.call<SellerAdCampaign[]>(() => this.client.get(`/businesses/${businessId}/seller-ads`));
+  }
+  setSellerAdStatus(businessId: string, campaignId: string, status: 'active' | 'paused') {
+    return this.call<SellerAdCampaign>(() =>
+      this.client.patch(`/businesses/${businessId}/seller-ads/${campaignId}`, { status }),
+    );
+  }
+  purchaseSellerAd(businessId: string, campaignId: string, provider?: string) {
+    return this.call<{ provider: string; campaign: SellerAdCampaign; checkout: any }>(() =>
+      this.client.post(`/businesses/${businessId}/seller-ads/${campaignId}/purchase`, {
+        ...(provider ? { provider } : {}),
+      }),
+    );
+  }
+  getSellerAdFeed(limit = 3) {
+    return this.call<SellerAdFeedItem[]>(() => this.client.get('/ads/feed', { params: { limit } }));
+  }
+  recordSellerAd(campaignId: string, kind: 'impression' | 'click') {
+    return this.call<void>(() => this.client.post(`/ads/${campaignId}/${kind}`));
+  }
+
   listAuditEvents(businessId: string, limit = 30) {
     return this.call<AuditEventOut[]>(() =>
       this.client.get(`/businesses/${businessId}/audit-events`, { params: { limit } }),

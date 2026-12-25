@@ -10,6 +10,7 @@ import { apiService } from '../../services/api';
 import type { MarketListing, SellerSummary } from '../../services/api';
 import { Chip, Header, styles } from './common';
 import { AdBox } from '../../ads/AdBox';
+import { SellerAdCard } from '../../ads/SellerAdCard';
 import { useFeedAd } from '../../ads/useFeedAd';
 import { loadEntitlements } from '../../utils/entitlements';
 import { AD_AFTER_ITEMS } from '../../ads/adConfig';
@@ -185,7 +186,7 @@ export const MarketHomeScreen: React.FC<{
                 {item.tagline ? <Text style={styles.muted}>{item.tagline}</Text> : null}
               </TouchableOpacity>
             )}
-            {index === adIndex ? <AdBox ad={ad} /> : null}
+            {index === adIndex ? (ad ? <AdBox ad={ad} /> : !adsRemoved ? <SellerAdCard navigation={navigation} /> : null) : null}
           </View>
         )}
       />

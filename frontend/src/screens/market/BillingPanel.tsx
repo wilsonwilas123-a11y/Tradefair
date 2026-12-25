@@ -18,6 +18,7 @@ import { formatNaira } from '@utils/format';
 import { apiService } from '../../services/api';
 import type { EntitlementView, PlanView } from '../../services/api';
 import { invalidateEntitlements, loadEntitlements } from '../../utils/entitlements';
+import { formPostHtml, PROVIDER_LABELS, resolveCheckoutAction } from '../../utils/checkout';
 
 const FEATURE_LABELS: Record<string, string> = {
   'chat:persist': 'Chats stay saved (no 5-hour clearing)',
@@ -31,23 +32,6 @@ function featureLabel(feature: string): string {
   if (FEATURE_LABELS[feature]) return FEATURE_LABELS[feature];
   if (feature.startsWith('ai:daily:')) return `${feature.slice('ai:daily:'.length)} AI questions a day`;
   return feature;
-}
-
-const PROVIDER_LABELS: Record<string, string> = {
-  paystack: 'Paystack',
-  stripe: 'Stripe',
-  interswitch: 'Interswitch (Verve)',
-  local_dev: 'Test checkout',
-};
-
-/** Auto-submitting form page for form-post gateways (Interswitch WebPay). */
-function formPostHtml(action: string, fields: Record<string, string>): string {
-  const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
-  const inputs = Object.entries(fields)
-    .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(String(v))}">`)
-    .join('');
-  return `<!DOCTYPE html><html><body><form method="post" action="${esc(action)}">${inputs}</form>
-<script>document.forms[0].submit();</script><p>Opening secure payment…</p></body></html>`;
 }
 
 function priceLabel(plan: PlanView): string {
@@ -128,19 +112,18 @@ export const BillingPanel: React.FC = () => {
       setError(res.error ?? 'Could not start checkout.');
       return;
     }
-    const url: string | undefined = res.data.checkout?.authorization_url ?? res.data.checkout?.checkout_url;
-    if (res.data.provider === 'local_dev' || !url) {
+    const action = resolveCheckoutAction(res.data.provider, res.data.checkout);
+    if (action.kind === 'unavailable') {
       setNote('Online payments are not configured on this server yet — no charge was made.');
       return;
     }
     // Form-post rails (Interswitch) have no URL to open: post the fields in a WebView.
-    const formFields = res.data.checkout?.form_fields as Record<string, string> | undefined;
-    if (formFields) {
-      setFormCheckout({ url, fields: formFields });
+    if (action.kind === 'form') {
+      setFormCheckout(action);
       return;
     }
     try {
-      await Linking.openURL(url);
+      await Linking.openURL(action.url);
     } catch {
       setError('Could not open the payment page.');
     }

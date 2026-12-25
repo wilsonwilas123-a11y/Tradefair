@@ -29,6 +29,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useTradeFairColors } from '@theme';
 import { StorefrontPreview } from './StorefrontPreview';
 import { BranchesPanel } from './market/BranchesPanel';
+import { SellerAdsPanel } from './market/SellerAdsPanel';
 import { apiService } from '../services/api';
 import type { Storefront, StorefrontUpdate } from '../services/api';
 
@@ -206,6 +207,9 @@ export default function StorefrontScreen({ businessId, onBack }: StorefrontScree
 
           <View style={styles.branches}>
             <BranchesPanel businessId={businessId} />
+          </View>
+          <View style={styles.branches}>
+            <SellerAdsPanel businessId={businessId} />
           </View>
         </ScrollView>
       )}

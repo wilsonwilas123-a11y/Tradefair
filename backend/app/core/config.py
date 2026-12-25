@@ -153,6 +153,10 @@ class Settings(BaseSettings):
     # Paystack (online payments). Unset means the pay routes answer 503, never a half-working flow.
     PAYSTACK_SECRET_KEY: str | None = None
     PAYSTACK_BASE_URL: str = "https://api.paystack.co"
+    # Self-serve seller ads: flat daily rate (minor units) x campaign days,
+    # charged through the same billing checkout rails as subscriptions.
+    SELLER_AD_DAILY_RATE_MINOR: int = 10000  # N100/day
+    SELLER_AD_CURRENCY: str = "NGN"
     # Stripe (international cards). Checkout Sessions API; webhook signed
     # with STRIPE_WEBHOOK_SECRET (whsec_... from the Stripe dashboard).
     STRIPE_SECRET_KEY: str | None = None

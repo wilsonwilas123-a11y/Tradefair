@@ -270,6 +270,32 @@ async def apply_verified_event(db: AsyncSession, event: VerifiedPaymentEvent) ->
     user = await db.scalar(select(User).where(User.id == user_id))
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+    # Seller-ad checkouts ride the same rails: their plan_key is
+    # "seller-ad-<campaign_id>", and a verified completion opens that
+    # campaign's flight window instead of touching subscriptions.
+    if plan_key.startswith("seller-ad-"):
+        if event.event_type != "checkout.completed":
+            return {"applied": False, "reason": f"unhandled event type {event.event_type!r}"}
+        from app.modules.seller_ads.service import activate_campaign
+
+        campaign = await activate_campaign(
+            db,
+            campaign_id=plan_key.removeprefix("seller-ad-"),
+            user_id=user_id,
+            payment_ref=parts[2] if len(parts) > 2 else None,
+            provider_name=event.provider,
+        )
+        db.add(PaymentEvent(
+            provider=event.provider,
+            provider_event_id=event.provider_event_id,
+            event_type=event.event_type,
+            payload={"reference": event.reference, "occurred_at": event.occurred_at.isoformat()},
+            processed_at=utc_now(),
+        ))
+        await db.commit()
+        return {"applied": True, "campaign_id": campaign.id, "status": campaign.status}
+
     plan = await db.scalar(select(Plan).where(Plan.key == plan_key))
     if plan is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Plan not found.")

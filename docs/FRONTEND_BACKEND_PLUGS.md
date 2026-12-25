@@ -278,27 +278,18 @@ expenses-by-category, stock); the guest marketplace now browses the real
 public listings instead of labelled samples; the `unlimitedAccess` copy
 now states the real 25-questions-a-day limit in all 13 locales.
 
-1. **Audit events** — `GET /businesses/{id}/audit-events`; a read-only panel
-   (who did what) fits Team Access.
-2. **Admin endpoints** — backend admin router intentionally has no app UI.
-3. **Saved page on the legacy marketplace** — no longer renders the sample
-   listings (guests are prompted to sign in; buyers are pointed at their
-   buyer profile). The underlying preview indices code is now unreachable
-   from this page; a later pass can key saved items to real listing ids
-   (the real market screens already have `SavedItemsPanel`).
-4. **Self-serve seller ads (₦100/day)** — campaign buying + creative sharing
-   to WhatsApp status/socials; see `docs/MONETIZATION.md` (Planned).
-5. **Maps key for production** — the location picker and shop/shipment maps
+1. **Maps key for production** — the location picker and shop/shipment maps
    run on Google's demo key (degrades to manual address entry where the demo
    key refuses). Before launch: Standard key + billing, restricted to Maps
    JS + Places (New) + Geocoding, `EXPO_PUBLIC_GOOGLE_MAPS_API_KEY`.
-6. **Logistics provider booking** — regional API adapters are in (Shipbubble NG,
-   Bob Go ZA, Sendcloud EU, Easyship US/fallback; regional service fees
-   ₦200/R20/€2/$2), but the app needs a courier-picker on the delivery
-   screen once keys are configured — `GET .../partners/{id}/rates` already
-   returns live options. Manual partner booking keeps working meanwhile.
-6. **Interswitch/Stripe checkout adapters** — same `PaymentProvider`
-   interface as Paystack; keys are operator env.
+   (Configuration only — see `docs/LAUNCH_AND_KEYS.md`.)
+
+Done since: audit-events panel in Team Access; legacy Saved page keyed to
+real watchlist listings (`SavedItemsPanel`); self-serve seller ads
+(₦100/day campaigns + Feed serving + WhatsApp share); delivery-screen
+courier picker over the rates endpoint; Interswitch/Stripe billing
+adapters beside Paystack. Backend admin endpoints intentionally have no
+app UI.
 
 ## 5. Standing guardrails
 
