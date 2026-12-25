@@ -29,7 +29,7 @@ async def register_verified(
     full_name: str = "Adaeze Okafor",
     country_code: str = "NG",
 ) -> dict:
-    """Full access the way the product requires it: register, then verify by OTP."""
+    """Full access the way the product requires it: register, verify by OTP, consent to tracking."""
     resp = await client.post(
         "/api/v1/auth/register",
         json={
@@ -48,7 +48,14 @@ async def register_verified(
     verified = await complete_phone_verification(
         client, data["access_token"], phone, country_code=country_code
     )
-    assert verified["user"]["access_tier"] == "full", verified
+    # Phone verification alone no longer unlocks features — tracking consent does.
+    consented = await client.post(
+        "/api/v1/auth/me/tracking-consent",
+        headers=headers(verified["access_token"]),
+        json={"granted": True},
+    )
+    assert consented.status_code == 200, consented.text
+    assert consented.json()["entitlements"]["access_tier"] == "full", consented.text
     return verified
 
 

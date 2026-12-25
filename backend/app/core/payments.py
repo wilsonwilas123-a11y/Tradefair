@@ -13,15 +13,16 @@ What is implemented
   is HMAC-signed, refuses to operate when ``APP_ENV`` is production, and is
   labelled as development-only everywhere it appears.
 
-What is deliberately NOT implemented
-------------------------------------
-No live provider adapter is written here. Paystack, Flutterwave and Stripe each
-have their own webhook signature schemes, event names and clock-skew rules, and
-guessing them from memory would produce a payment integration that looks right
-and fails at the worst possible moment. When one is added it must be written
-against that provider's current documentation and tested against their sandbox,
-and it must implement the same two methods. Until then no plan can be purchased,
-which is the honest state of a zero-budget product with no payment account.
+Live adapters
+-------------
+* `PaystackProvider` — initializes a Paystack transaction and returns its
+  `authorization_url`; verifies webhooks by HMAC-SHA512 over the raw body
+  (Paystack's `x-paystack-signature`) and maps `charge.success` onto the same
+  verified-event contract. Enabled by setting `PAYSTACK_SECRET_KEY`; without
+  it (and without the dev provider) checkout answers 503, never a half-working
+  flow. Other rails (Interswitch/Verve, Stripe, OPay) plug in the same way:
+  a new `PaymentProvider` subclass selected in `get_provider`, its secrets in
+  server env only.
 
 No prices live here either — `Plan` rows carry them, set by the operator.
 """
@@ -34,6 +35,8 @@ import json
 from typing import Any
 import uuid
 
+import httpx
+
 from app.core.config import get_settings
 from app.core.time import utc_now
 
@@ -44,6 +47,9 @@ class PaymentVerificationError(RuntimeError):
 
 class PaymentProviderNotConfigured(RuntimeError):
     """No payment provider is available. Reported, never faked."""
+
+class PaymentProviderError(RuntimeError):
+    """The provider was reached but refused/failed the request (502 to the client)."""
 
 
 @dataclass(frozen=True)
@@ -69,7 +75,7 @@ class PaymentProvider:
     name: str
 
     async def create_checkout(self, *, user_id: str, plan_key: str, amount_minor: int | None,
-                              currency: str | None) -> CheckoutSession:
+                              currency: str | None, email: str | None = None) -> CheckoutSession:
         raise NotImplementedError
 
     def verify_webhook(self, body: bytes, signature: str | None) -> VerifiedPaymentEvent:
@@ -103,7 +109,7 @@ class LocalDevelopmentProvider(PaymentProvider):
         self._pending: dict[str, dict[str, Any]] = {}
 
     async def create_checkout(self, *, user_id: str, plan_key: str, amount_minor: int | None,
-                              currency: str | None) -> CheckoutSession:
+                              currency: str | None, email: str | None = None) -> CheckoutSession:
         reference = f"dev_{uuid.uuid4().hex}"
         self._pending[reference] = {
             "user_id": user_id,
@@ -161,6 +167,105 @@ class LocalDevelopmentProvider(PaymentProvider):
         )
 
 
+class PaystackProvider(PaymentProvider):
+    """Paystack (card / transfer / USSD / Verve) via its hosted checkout.
+
+    `create_checkout` initializes a transaction and hands back the hosted
+    `authorization_url`; the app opens it and Paystack reports the outcome by
+    webhook. `verify_webhook` recomputes HMAC-SHA512 over the raw body with
+    the secret key — the signature is the only authority, matching the rule
+    every adapter here follows.
+    """
+
+    name = "paystack"
+
+    def __init__(self) -> None:
+        settings = get_settings()
+        if not settings.PAYSTACK_SECRET_KEY:
+            raise PaymentProviderNotConfigured(
+                "PAYSTACK_SECRET_KEY is not set; online checkout is unavailable."
+            )
+        self._secret = settings.PAYSTACK_SECRET_KEY
+        self._base_url = settings.PAYSTACK_BASE_URL.rstrip("/")
+
+    async def create_checkout(self, *, user_id: str, plan_key: str, amount_minor: int | None,
+                              currency: str | None, email: str | None = None) -> CheckoutSession:
+        if amount_minor is None:
+            raise PaymentProviderError("This plan has no price to charge.")
+        if not email:
+            raise PaymentProviderError("An email address is required to start a Paystack payment.")
+        reference = f"tf_{uuid.uuid4().hex}"
+        body = {
+            "email": email,
+            "amount": int(amount_minor),
+            "currency": (currency or "NGN").upper(),
+            "reference": reference,
+            "metadata": {
+                "user_id": user_id,
+                "plan_key": plan_key,
+                "expected_amount_minor": int(amount_minor),
+            },
+        }
+        try:
+            async with httpx.AsyncClient(base_url=self._base_url, timeout=httpx.Timeout(20.0, connect=5.0)) as client:
+                response = await client.post(
+                    "/transaction/initialize",
+                    json=body,
+                    headers={"Authorization": f"Bearer {self._secret}"},
+                )
+        except httpx.HTTPError as exc:
+            raise PaymentProviderError(f"Paystack could not be reached ({type(exc).__name__}).") from exc
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise PaymentProviderError("Paystack returned an unreadable response.") from exc
+        data = payload.get("data") or {}
+        authorization_url = data.get("authorization_url")
+        if response.status_code != 200 or not payload.get("status") or not authorization_url:
+            raise PaymentProviderError(str(payload.get("message") or "Paystack refused the payment initialisation."))
+        return CheckoutSession(
+            reference=reference,
+            provider=self.name,
+            plan_key=plan_key,
+            public_payload={
+                "authorization_url": authorization_url,
+                "checkout_url": authorization_url,
+                "reference": reference,
+            },
+        )
+
+    def verify_webhook(self, body: bytes, signature: str | None) -> VerifiedPaymentEvent:
+        if not signature:
+            raise PaymentVerificationError("Missing webhook signature.")
+        expected = hmac.new(self._secret.encode(), body, hashlib.sha512).hexdigest()
+        if not hmac.compare_digest(str(signature), expected):
+            raise PaymentVerificationError("Invalid webhook signature.")
+        try:
+            payload = json.loads(body.decode() or "{}")
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise PaymentVerificationError("Malformed webhook body.") from exc
+        if payload.get("event") != "charge.success":
+            raise PaymentVerificationError(f"Unhandled Paystack event {payload.get('event')!r}.")
+        data = payload.get("data") or {}
+        if data.get("status") != "success":
+            raise PaymentVerificationError("Paystack reports the charge did not succeed.")
+        metadata = data.get("metadata") or {}
+        user_id, plan_key = metadata.get("user_id"), metadata.get("plan_key")
+        if not isinstance(user_id, str) or not isinstance(plan_key, str):
+            raise PaymentVerificationError("Paystack webhook lacks plan/user metadata.")
+        expected_amount = metadata.get("expected_amount_minor")
+        if expected_amount is not None and int(data.get("amount", -1)) != int(expected_amount):
+            raise PaymentVerificationError("Paystack charge amount does not match the plan price.")
+        return VerifiedPaymentEvent(
+            provider=self.name,
+            provider_event_id=f"charge:{data.get('id')}",
+            event_type="checkout.completed",
+            reference=f"{plan_key}:{user_id}:{data.get('reference')}",
+            external_reference=str(data.get("id")) if data.get("id") is not None else None,
+            occurred_at=utc_now(),
+        )
+
+
 _PROVIDER: PaymentProvider | None = None
 
 
@@ -175,7 +280,10 @@ def get_provider() -> PaymentProvider:
     """
     global _PROVIDER
     if _PROVIDER is None:
-        _PROVIDER = LocalDevelopmentProvider()
+        if get_settings().PAYSTACK_SECRET_KEY:
+            _PROVIDER = PaystackProvider()
+        else:
+            _PROVIDER = LocalDevelopmentProvider()
     return _PROVIDER
 
 

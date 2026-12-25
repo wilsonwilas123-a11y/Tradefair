@@ -47,10 +47,9 @@ async def _make_phone_less(session_factory: SessionFactory, email: str) -> None:
 async def _restricted_login(client: AsyncClient, email: str) -> dict:
     """Sign in as an account that holds no entitlement.
 
-    The restricted scope is now called ``verify_phone_or_subscribe``: an account
-    can be restricted either because no number is verified yet, or because the
-    verified number sits outside the free full-access region. A phone-less account
-    is the first case, so the assertion is on the restriction, not the reason.
+    The restricted scope is now called ``limited``: an account is restricted
+    until it accepts tracking consent (a verified phone alone no longer
+    unlocks features). A phone-less account is restricted for both reasons.
     """
     resp = await client.post(
         "/api/v1/auth/login",
@@ -58,7 +57,7 @@ async def _restricted_login(client: AsyncClient, email: str) -> dict:
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["access_scope"] == "verify_phone_or_subscribe"
+    assert body["access_scope"] == "limited"
     assert body["user"]["access_tier"] == "limited"
     assert body["user"]["phone"] is None
     return body
@@ -68,7 +67,7 @@ def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
-async def test_phone_link_flow_issues_full_access(
+async def test_phone_link_flow_then_consent_issues_full_access(
     client: AsyncClient,
     session_factory: SessionFactory,
     monkeypatch,
@@ -104,12 +103,22 @@ async def test_phone_link_flow_issues_full_access(
     linked = verified.json()
     assert linked["user"]["phone"] == "+2348055556666"
     assert linked["user"]["is_phone_verified"] is True
-    assert linked["access_scope"] == "full"
+    # Linking the number is no longer enough on its own: still limited until consent.
+    assert linked["access_scope"] == "limited"
+    assert linked["user"]["access_tier"] == "limited"
 
     # The old restricted session is revoked.
     assert (await client.get("/api/v1/auth/me", headers=restricted_headers)).status_code == 401
 
-    # The new token reaches business routes.
+    consented = await client.post(
+        "/api/v1/auth/me/tracking-consent",
+        headers=_headers(linked["access_token"]),
+        json={"granted": True},
+    )
+    assert consented.status_code == 200, consented.text
+    assert consented.json()["entitlements"]["access_tier"] == "full"
+
+    # The same token now reaches business routes.
     full_headers = _headers(linked["access_token"])
     assert (await client.get("/api/v1/businesses", headers=full_headers)).status_code == 200
 
@@ -288,9 +297,15 @@ async def test_business_name_errors_do_not_reveal_existence(
     client: AsyncClient,
 ) -> None:
     reg = await _register(client, phone="08012341111", email="business@example.com")
-    # Registering no longer grants full access, so verify the number before
-    # creating the business this test logs in against.
+    # Full access needs verification plus tracking consent before creating
+    # the business this test logs in against.
     reg = await complete_phone_verification(client, reg["access_token"], "08012341111")
+    consented = await client.post(
+        "/api/v1/auth/me/tracking-consent",
+        headers=_headers(reg["access_token"]),
+        json={"granted": True},
+    )
+    assert consented.status_code == 200, consented.text
     created = await client.post(
         "/api/v1/businesses",
         headers=_headers(reg["access_token"]),

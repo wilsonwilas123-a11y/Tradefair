@@ -148,16 +148,16 @@ async def require_full_access(
     """Full access, decided from the database on every request.
 
     The token's ``scope`` claim is deliberately ignored here: it is display
-    metadata the client can carry around stale or forged. A user who verified a
-    +234 number, holds an admin grant, or subscribes to a plan carrying
-    ``platform:full_access`` passes; a typed-but-unverified number does not.
+    metadata the client can carry around stale or forged. A user who accepted
+    tracking consent, holds an admin grant, or subscribes to a plan carrying
+    ``platform:full_access`` passes; an account that never consented does not.
     """
     decision = await evaluate_entitlements(db, current_user)
     if not decision.is_full:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={
-                "message": "Verify your phone number or upgrade to continue.",
+                "message": "Accept tracking consent or upgrade to continue.",
                 "reasons": list(decision.reasons),
                 "tier": decision.tier,
             },

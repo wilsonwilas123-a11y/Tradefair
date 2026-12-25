@@ -33,10 +33,12 @@ from app.modules.auth.schemas import (
     RegisterRequest,
     SessionOut,
     TokenResponse,
+    TrackingConsentIn,
     UserOut,
     is_under_18,
 )
 from app.core.entitlements import evaluate as evaluate_entitlements
+from app.core.time import utc_now
 from app.modules.auth.service import (
     authenticate_oauth_user,
     authenticate_user,
@@ -333,6 +335,30 @@ async def set_age_policy(
 ) -> UserOut:
     updated = await complete_age_policy(db, current_user, payload)
     return to_user_out(updated, await evaluate_entitlements(db, updated))
+
+
+@router.post("/me/tracking-consent")
+async def set_tracking_consent(
+    payload: TrackingConsentIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Record (or withdraw) tracking consent — the key to full feature access.
+
+    Granting sets the timestamp the entitlement evaluation reads; withdrawing
+    clears it and the account falls back to limited on the next request. The
+    fresh entitlement view comes back so the app can drop its consent sheet
+    without a second round trip.
+    """
+    current_user.tracking_consent_at = utc_now() if payload.granted else None
+    await db.commit()
+    decision = await evaluate_entitlements(db, current_user)
+    return {
+        "tracking_consent_at": current_user.tracking_consent_at.isoformat()
+        if current_user.tracking_consent_at
+        else None,
+        "entitlements": decision.as_public_dict(),
+    }
 
 
 @router.get("/sessions", response_model=list[SessionOut])

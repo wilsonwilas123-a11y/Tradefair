@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.deps import get_current_user, require_admin
 from app.core.entitlements import evaluate as evaluate_entitlements
 from app.core.payments import (
+    PaymentProviderError,
     PaymentProviderNotConfigured,
     PaymentVerificationError,
     get_provider,
@@ -66,6 +67,8 @@ async def checkout(
     """Start a payment. Changes nothing about access by itself."""
     try:
         return await start_checkout(db, current_user, payload.plan_key)
+    except PaymentProviderError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     except PaymentProviderNotConfigured as exc:
         # Honest 503 rather than a fake success the app could display.
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
@@ -80,7 +83,11 @@ async def payment_webhook(request: Request, db: AsyncSession = Depends(get_db)) 
     a wish.
     """
     body = await request.body()
-    signature = request.headers.get("x-tradefair-signature") or request.headers.get("signature")
+    signature = (
+        request.headers.get("x-paystack-signature")
+        or request.headers.get("x-tradefair-signature")
+        or request.headers.get("signature")
+    )
     try:
         provider = get_provider()
     except PaymentProviderNotConfigured as exc:

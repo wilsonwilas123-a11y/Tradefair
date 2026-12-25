@@ -1,17 +1,17 @@
 """Eligibility and subscription enforcement.
 
-These tests exist because of a specific product decision: a +234 number gets full
-access **once it has been verified**, everyone else gets only what a plan or an
-administrator grants them, and no signal the client controls can widen that. Every
-case below is asserted against the running ASGI app or the evaluator itself — not
-against a re-implementation of it.
+These tests exist because of a specific product decision: full access follows
+**tracking consent** (plus whatever live plan subscriptions grant), never the
+phone number — the old verified-+234 rule is gone. No signal the client controls
+can widen access beyond that. Every case below is asserted against the running
+ASGI app or the evaluator itself — not against a re-implementation of it.
 
 The mandatory list from the brief, and where each one is covered:
-  unverified +234 does not grant full access ................ test_unverified_234
-  selecting Nigeria without verification does not grant ...... test_selecting_nigeria_in_the_form
+  no consent, no full access (any number) ................... test_verified_phone_without_consent
+  selecting Nigeria in the form does not grant .............. test_selecting_nigeria_in_the_form
   client-side entitlement manipulation cannot unlock premium . test_tampered_scope_claim
   expired subscriptions lose premium ........................ test_expired_subscription
-  verified phone change triggers recalculation .............. test_verified_phone_change
+  phone change is audited; consent is unaffected ............ test_verified_phone_change
 """
 
 from datetime import timedelta
@@ -83,6 +83,16 @@ async def _entitlements(client: AsyncClient, token: str) -> dict:
     return resp.json()
 
 
+async def _consent(client: AsyncClient, token: str) -> dict:
+    resp = await client.post(
+        "/api/v1/auth/me/tracking-consent",
+        headers=_headers(token),
+        json={"granted": True},
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
 async def _make_admin(session_factory: SessionFactory, email: str) -> str:
     """Set the admin flag the only way it can be set: in the database.
 
@@ -117,16 +127,16 @@ async def test_unverified_234_does_not_grant_full_access(
     assert reg["user"]["phone"] == "+2348031234567"
     assert reg["user"]["is_phone_verified"] is False
     assert reg["user"]["access_tier"] == "limited"
-    assert reg["access_scope"] == "verify_phone_or_subscribe"
+    assert reg["access_scope"] == "limited"
 
     view = await _entitlements(client, reg["access_token"])
     assert view["access_tier"] == "limited"
     assert view["source"] == "free_plan"
-    assert "phone_not_verified" in view["reasons"]
+    assert "tracking_consent_missing" in view["reasons"]
 
     denied = await _create_business(client, reg["access_token"])
     assert denied.status_code == 403, denied.text
-    assert denied.json()["detail"]["reasons"] == ["phone_not_verified"]
+    assert denied.json()["detail"]["reasons"] == ["tracking_consent_missing"]
 
 
 async def test_selecting_nigeria_in_the_form_does_not_grant_full_access(
@@ -141,35 +151,35 @@ async def test_selecting_nigeria_in_the_form_does_not_grant_full_access(
     )
     assert reg["user"]["access_tier"] == "limited"
 
-    # And the stored country column cannot be used to smuggle access either way:
-    # a verified +234 holder keeps full access even when the field says otherwise,
-    # because the decision is read from the verified number.
+    # Nor is a stored country column: the decision reads consent and plans,
+    # so flipping the field either way changes nothing.
     verified = await complete_phone_verification(
         client, reg["access_token"], "08031234567"
     )
+    assert (await _entitlements(client, verified["access_token"]))["access_tier"] == "limited"
     async with session_factory() as session:
         user = await session.scalar(select(User).where(User.email == "chooseng@example.com"))
         assert user is not None
         user.country_code = "US"
         await session.commit()
 
-    assert (await _entitlements(client, verified["access_token"]))["access_tier"] == "full"
+    assert (await _entitlements(client, verified["access_token"]))["access_tier"] == "limited"
 
 
-async def test_verified_234_grants_full_access_without_any_plan(
+async def test_consent_grants_full_access_without_any_plan(
     client: AsyncClient,
 ) -> None:
-    """The free entitlement for a verified Nigerian number — no subscription."""
+    """The free path to full access: consent — no subscription required."""
     reg = await _register(
         client, phone="08031234567", email="verified@example.com", verify=True
     )
     assert reg["user"]["is_phone_verified"] is True
-    assert reg["access_scope"] == "full"
+    assert reg["access_scope"] == "limited"  # OTP alone no longer unlocks it
 
+    await _consent(client, reg["access_token"])
     view = await _entitlements(client, reg["access_token"])
     assert view["access_tier"] == "full"
-    assert view["source"] == "phone_policy"
-    assert FULL_ACCESS_FEATURE in view["features"]
+    assert view["source"] == "tracking_consent"
     assert view["plan"] is None  # nothing was purchased
 
     assert (await _create_business(client, reg["access_token"])).status_code == 201
@@ -177,9 +187,14 @@ async def test_verified_234_grants_full_access_without_any_plan(
     assert (await client.get("/api/v1/billing/plans")).json() == []
 
 
-async def test_verified_international_phone_stays_limited(
+async def test_verified_phone_without_consent_stays_limited(
     client: AsyncClient,
 ) -> None:
+    """OTP proves control of a number; it does not consent to tracking.
+
+    Any verified number — Nigerian or not — stays limited until the account
+    presses "I consent". The prefix rule that used to exempt +234 is gone.
+    """
     reg = await _register(
         client,
         phone="+14155550123",
@@ -193,19 +208,24 @@ async def test_verified_international_phone_stays_limited(
 
     view = await _entitlements(client, reg["access_token"])
     assert view["access_tier"] == "limited"
-    assert view["reasons"] == ["phone_prefix_not_eligible"]
+    assert view["reasons"] == ["tracking_consent_missing"]
     assert view["features"] == []  # no default plan exists, so nothing is free
     assert (await _create_business(client, reg["access_token"])).status_code == 403
 
+    await _consent(client, reg["access_token"])
+    view = await _entitlements(client, reg["access_token"])
+    assert view["access_tier"] == "full"
+    assert view["reasons"] == ["tracking_consent_granted"]
+    assert (await _create_business(client, reg["access_token"])).status_code == 201
 
-async def test_full_access_prefix_rule_is_not_a_plain_startswith(
+
+async def test_nigerian_prefix_alone_grants_nothing(
     client: AsyncClient, session_factory: SessionFactory
 ) -> None:
-    """A number that merely *begins* with the digits 234 must not qualify.
+    """There is no prefix rule anymore — not even a strict one.
 
-    normalize_phone trusts the caller's country hint for local numbers, so a
-    foreign national number can land as "+2340244123456". Eligibility matches on
-    the national significant number, so that shape is refused.
+    A verified +234 (or a collision shape like "+2340244123456") without
+    tracking consent is limited, exactly like every other number.
     """
     async with session_factory() as session:
         user = await session.scalar(select(User).where(User.email == "typed@example.com"))
@@ -221,7 +241,7 @@ async def test_full_access_prefix_rule_is_not_a_plain_startswith(
         await session.commit()
         decision = await evaluate(session, user)
     assert decision.tier == "limited"
-    assert "phone_prefix_not_eligible" in decision.reasons
+    assert "tracking_consent_missing" in decision.reasons
 
 
 async def test_tampered_scope_claim_grants_nothing(
@@ -316,7 +336,7 @@ async def test_admin_override_grants_then_revokes_full_access(
     assert back["source"] == "free_plan"
 
 
-async def test_deny_all_override_beats_a_verified_nigerian_number(
+async def test_deny_all_override_beats_tracking_consent(
     client: AsyncClient, session_factory: SessionFactory
 ) -> None:
     admin_token = (
@@ -326,6 +346,7 @@ async def test_deny_all_override_beats_a_verified_nigerian_number(
 
     abuser = await _register(client, phone="08022220002", email="abuser@example.com",
                              verify=True)
+    await _consent(client, abuser["access_token"])
     assert (await _entitlements(client, abuser["access_token"]))["access_tier"] == "full"
 
     resp = await client.post(
@@ -684,15 +705,17 @@ async def test_verified_phone_change_recalculates_and_is_audited(
     mover = await _register(client, phone="08099990001", email="mover@example.com",
                             verify=True)
     token = mover["access_token"]
+    await _consent(client, token)
     assert (await _entitlements(client, token))["access_tier"] == "full"
 
-    # Switch to a number outside the free full-access region.
+    # Switching numbers — even out of the old free region — keeps the consent
+    # (and therefore the tier). The change is still audited with the decision.
     switched = await complete_phone_verification(
         client, token, "+14155557777", country_code="US", change=True
     )
     view = await _entitlements(client, switched["access_token"])
-    assert view["access_tier"] == "limited"
-    assert view["reasons"] == ["phone_prefix_not_eligible"]
+    assert view["access_tier"] == "full"
+    assert view["reasons"] == ["tracking_consent_granted"]
 
     audit = await client.get(
         f"/api/v1/billing/admin/audit/{mover['user']['id']}", headers=_headers(admin_token)
@@ -703,9 +726,9 @@ async def test_verified_phone_change_recalculates_and_is_audited(
     assert changed, rows
     assert changed[0]["detail"]["previous_phone_e164"] == "+2348099990001"
     assert changed[0]["detail"]["new_phone_e164"] == "+14155557777"
-    assert changed[0]["tier"] == "limited"
+    assert changed[0]["tier"] == "full"
 
-    # And switching back restores it — the rule is symmetric and stateless.
+    # And switching back keeps it — tier follows consent, not the number.
     back = await complete_phone_verification(
         client, switched["access_token"], "08099990002", change=True
     )
@@ -767,6 +790,7 @@ async def test_reverifying_the_same_number_is_not_counted_as_a_change(
     get_settings.cache_clear()
     reg = await _register(client, phone="08099990200", email="reverify@example.com",
                           verify=True)
+    await _consent(client, reg["access_token"])
     again = await complete_phone_verification(
         client, reg["access_token"], "08099990200", change=True
     )
@@ -783,10 +807,11 @@ async def test_reverifying_the_same_number_is_not_counted_as_a_change(
     assert "phone.changed" not in events
 
 
-async def test_inactive_account_is_denied_regardless_of_phone(
+async def test_inactive_account_is_denied_regardless_of_consent(
     client: AsyncClient, session_factory: SessionFactory
 ) -> None:
     reg = await _register(client, phone="08077770003", email="gone@example.com", verify=True)
+    await _consent(client, reg["access_token"])
     assert (await _entitlements(client, reg["access_token"]))["access_tier"] == "full"
     async with session_factory() as session:
         user = await session.scalar(select(User).where(User.email == "gone@example.com"))

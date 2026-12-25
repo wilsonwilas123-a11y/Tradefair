@@ -10,6 +10,9 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from datetime import datetime
+
+from app.core.config import get_settings
 from app.core.time import utc_now
 from app.modules.auth.models import User
 from app.modules.businesses.models import Business
@@ -31,7 +34,7 @@ FLOW = {
 
 def partner_out(p: Partner) -> dict[str, Any]:
     return {"id": p.id, "slug": p.slug, "name": p.name, "kind": p.kind, "is_active": p.is_active,
-            "fee_flat_minor": p.fee_flat_minor, "fee_bps": p.fee_bps}
+            "fee_flat_minor": p.fee_flat_minor, "fee_bps": p.fee_bps, "region": p.region}
 
 
 async def create_partner(db: AsyncSession, payload: dict[str, Any]) -> dict[str, Any]:
@@ -68,7 +71,8 @@ async def business_partners(db: AsyncSession, business: Business) -> list[dict[s
 def _delivery_out(d: DeliveryRequest, partner: Partner, events: list[DeliveryEvent]) -> dict[str, Any]:
     return {"id": d.id, "order_id": d.order_id, "partner": partner.name, "tracking_code": d.tracking_code,
             "status": d.status, "pickup_address": d.pickup_address, "dropoff_address": d.dropoff_address,
-            "fee_minor": d.fee_minor, "created_at": d.created_at,
+            "fee_minor": d.fee_minor, "platform_fee_minor": d.platform_fee_minor,
+            "total_fee_minor": (d.fee_minor or 0) + (d.platform_fee_minor or 0), "created_at": d.created_at,
             "history": [{"status": e.status, "note": e.note, "at": e.created_at} for e in sorted(events, key=lambda e: e.created_at)]}
 
 
@@ -96,7 +100,8 @@ async def request_delivery(db: AsyncSession, business: Business, actor: User, pa
         business_id=business.id, partner_id=partner.id, order_id=order.id, created_by=actor.id,
         tracking_code="TFD-" + "".join(secrets.choice(_ALPHABET) for _ in range(10)),
         pickup_address=payload["pickup_address"], dropoff_address=payload["dropoff_address"],
-        contact_phone=payload.get("contact_phone"))
+        contact_phone=payload.get("contact_phone"),
+        platform_fee_minor=get_settings().PLATFORM_DELIVERY_FEE_MINOR)
     db.add(d)
     await db.flush()
     db.add(DeliveryEvent(request_id=d.id, status="requested", note="Requested by seller"))
@@ -185,9 +190,27 @@ async def billing(db: AsyncSession, *, partner_id: str | None, business_id: str 
         b["deliveries"] += n
         b["total_minor"] += amount
         b["by_status"][st] = amount
+    # TradeFair's own flat booking fee for the same period (from the delivery
+    # rows themselves, so it is owed even before a partner charge settles).
+    try:
+        start = datetime.strptime(period, "%Y-%m").replace(tzinfo=utc_now().tzinfo)
+    except ValueError:
+        start = None
+    platform_total = 0
+    if start is not None:
+        year, month = start.year, start.month
+        end = start.replace(year=year + (month == 12), month=month % 12 + 1, day=1)
+        pf_stmt = select(func.coalesce(func.sum(DeliveryRequest.platform_fee_minor), 0)).where(
+            DeliveryRequest.created_at >= start, DeliveryRequest.created_at < end)
+        if partner_id:
+            pf_stmt = pf_stmt.where(DeliveryRequest.partner_id == partner_id)
+        if business_id:
+            pf_stmt = pf_stmt.where(DeliveryRequest.business_id == business_id)
+        platform_total = int(await db.scalar(pf_stmt) or 0)
     return {
         "period": period,
         "total_minor": sum(b["total_minor"] for b in out.values()),
+        "platform_fees_minor": platform_total,
         "businesses": list(out.values()),
     }
 

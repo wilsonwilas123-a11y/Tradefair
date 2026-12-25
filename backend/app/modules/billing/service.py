@@ -138,6 +138,7 @@ async def start_checkout(db: AsyncSession, user: User, plan_key: str) -> dict[st
         plan_key=plan.key,
         amount_minor=plan.price_minor_units,
         currency=plan.currency,
+        email=user.email,
     )
     return {
         "provider": provider.name,
@@ -273,12 +274,15 @@ async def apply_verified_event(db: AsyncSession, event: VerifiedPaymentEvent) ->
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Plan not found.")
 
     now = utc_now()
+    # One row per (user, plan): purchases are additive, so renewing plan A must
+    # extend A's row even when the user's most recent purchase was plan B.
     subscription = await db.scalar(
-        select(Subscription).where(Subscription.user_id == user_id).order_by(
-            Subscription.created_at.desc()
-        ).limit(1)
+        select(Subscription).where(
+            Subscription.user_id == user_id,
+            Subscription.plan_id == plan.id,
+        ).order_by(Subscription.created_at.desc()).limit(1)
     )
-    if subscription is None or subscription.plan_id != plan.id:
+    if subscription is None:
         subscription = Subscription(user_id=user_id, plan_id=plan.id, status=SubscriptionStatus.ACTIVE.value)
         db.add(subscription)
 
@@ -318,3 +322,118 @@ async def apply_verified_event(db: AsyncSession, event: VerifiedPaymentEvent) ->
 
 def _aware(value):
     return value if (value is None or value.tzinfo) else value.replace(tzinfo=utc_now().tzinfo)
+
+
+# ---------------------------------------------------------------------------
+# Operator catalog
+#
+# The purchasable products. Purchases are additive — each plan is its own
+# subscription row and entitlements union the features of every live one —
+# so an account can hold e.g. ai-max + chat-persist + remove-ads at once.
+# `seed_catalog` is idempotent: run `python scripts/seed_billing_catalog.py`
+# after migrations; prices/features here are the single source the app's
+# pricing screen renders (nothing is priced in the client).
+# ---------------------------------------------------------------------------
+
+CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "key": "free",
+        "name": "Free",
+        "description": "Core selling, marketplace and 20 AI questions a day.",
+        "billing_interval": BillingInterval.NONE.value,
+        "price_minor_units": None,
+        "currency": None,
+        "is_default": True,
+        "features": ["ai:daily:20"],
+    },
+    {
+        "key": "ai-lite",
+        "name": "AI Lite",
+        "description": "200 AI questions a day.",
+        "billing_interval": BillingInterval.MONTH.value,
+        "price_minor_units": 50000,
+        "currency": "NGN",
+        "is_default": False,
+        "features": ["ai:daily:200"],
+    },
+    {
+        "key": "ai-max",
+        "name": "AI Max",
+        "description": "1,000 AI questions a day.",
+        "billing_interval": BillingInterval.MONTH.value,
+        "price_minor_units": 100000,
+        "currency": "NGN",
+        "is_default": False,
+        "features": ["ai:daily:1000"],
+    },
+    {
+        "key": "ai-unlimited",
+        "name": "AI Unlimited",
+        "description": "Unlimited AI questions.",
+        "billing_interval": BillingInterval.MONTH.value,
+        "price_minor_units": 300000,
+        "currency": "NGN",
+        "is_default": False,
+        "features": ["ai:daily:unlimited"],
+    },
+    {
+        "key": "chat-persist",
+        "name": "Chat Saver",
+        "description": "Your chats stay saved like WhatsApp instead of clearing every 5 hours.",
+        "billing_interval": BillingInterval.MONTH.value,
+        "price_minor_units": 400000,
+        "currency": "NGN",
+        "is_default": False,
+        "features": ["chat:persist"],
+    },
+    {
+        "key": "remove-ads",
+        "name": "Remove Ads",
+        "description": "One payment, no ads in TradeFair ever again.",
+        "billing_interval": BillingInterval.NONE.value,
+        "price_minor_units": 50000,
+        "currency": "NGN",
+        "is_default": False,
+        "features": ["ads:none"],
+    },
+    {
+        "key": "verified-seller",
+        "name": "Verified Seller",
+        "description": "A verified badge on your storefront and your products shown at the top.",
+        "billing_interval": BillingInterval.NONE.value,
+        "price_minor_units": 20000,
+        "currency": "NGN",
+        "is_default": False,
+        "features": ["seller:verified"],
+    },
+)
+
+
+async def seed_catalog(db: AsyncSession) -> list[Plan]:
+    """Create or update every catalog plan by key. Idempotent; caller commits."""
+    plans: list[Plan] = []
+    for entry in CATALOG:
+        plan = await db.scalar(select(Plan).where(Plan.key == entry["key"]))
+        if plan is None:
+            plan = Plan(key=entry["key"])
+            db.add(plan)
+        plan.name = entry["name"]
+        plan.description = entry["description"]
+        plan.billing_interval = entry["billing_interval"]
+        plan.price_minor_units = entry["price_minor_units"]
+        plan.currency = entry["currency"]
+        plan.is_default = entry["is_default"]
+        plan.status = PlanStatus.ACTIVE.value
+        await db.flush()
+        existing = list(await db.scalars(
+            select(PlanFeature).where(PlanFeature.plan_id == plan.id)
+        ))
+        for row in existing:
+            await db.delete(row)
+        if existing:
+            await db.flush()  # deletes must land before the re-inserts (unique key)
+        for feature_key in entry["features"]:
+            db.add(PlanFeature(plan_id=plan.id, feature_key=feature_key))
+        plans.append(plan)
+    await db.flush()
+    return plans

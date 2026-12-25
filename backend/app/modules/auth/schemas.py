@@ -50,6 +50,7 @@ class AgePolicyFields(BaseModel):
     terms_accepted: StrictBool
     privacy_accepted: StrictBool
 
+
     @field_validator("date_of_birth", mode="before")
     @classmethod
     def validate_birth_date(cls, value: object) -> date:
@@ -60,6 +61,13 @@ class AgePolicyFields(BaseModel):
         if not self.terms_accepted or not self.privacy_accepted:
             raise ValueError("You must accept the Terms of Service and Privacy Policy.")
         return self
+
+
+class TrackingConsentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    granted: StrictBool
+
 
 # Dial codes for supported countries (ISO-3166 alpha-2 -> calling code).
 _DIAL_CODES: dict[str, str] = {
@@ -275,7 +283,7 @@ class TokenResponse(BaseModel):
     # restricted either because no phone is verified yet or because the verified
     # number is outside the free full-access region. ``link_phone_only`` stays
     # accepted so a token issued before this change still validates.
-    access_scope: Literal["full", "verify_phone_or_subscribe", "link_phone_only"] = "full"
+    access_scope: Literal["full", "limited", "verify_phone_or_subscribe", "link_phone_only"] = "full"
     user: UserOut
 
 

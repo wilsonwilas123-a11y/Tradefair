@@ -114,7 +114,7 @@ async def _issue_session_tokens(
     # server enforces; require_full_access never trusts it, so a forged or stale
     # claim cannot widen access.
     decision = await evaluate_entitlements(db, user)
-    scope = "full" if decision.is_full else "verify_phone_or_subscribe"
+    scope = "full" if decision.is_full else "limited"
     access_token = create_access_token(
         subject=user.id,
         session_id=session.id,

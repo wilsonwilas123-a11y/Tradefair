@@ -26,9 +26,11 @@ class PartnerIn(_S):
     kind: Literal["delivery", "bank"]
     fee_flat_minor: int = Field(default=0, ge=0)
     fee_bps: int = Field(default=0, ge=0, le=5000)
+    region: str | None = Field(default=None, max_length=120)
 
 
 class PartnerPatch(_S):
+    region: str | None = Field(default=None, max_length=120)
     is_active: bool | None = None
     fee_flat_minor: int | None = Field(default=None, ge=0)
     fee_bps: int | None = Field(default=None, ge=0, le=5000)

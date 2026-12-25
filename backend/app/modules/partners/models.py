@@ -24,6 +24,9 @@ class Partner(UUIDPrimaryKeyMixin, Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     fee_flat_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     fee_bps: Mapped[int] = mapped_column(Integer, default=0, nullable=False)  # of the order total
+    # The area this partner dominates (e.g. one side of a city). Label only —
+    # businesses enable whichever partners serve them; routing picks by enablement.
+    region: Mapped[str | None] = mapped_column(String(120), nullable=True)
     webhook_secret: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
@@ -51,6 +54,10 @@ class DeliveryRequest(UUIDPrimaryKeyMixin, Base):
     contact_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
     external_ref: Mapped[str | None] = mapped_column(String(80), nullable=True)
     fee_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # TradeFair's flat fee on this booking (config PLATFORM_DELIVERY_FEE_MINOR),
+    # on top of the partner's own fee_minor. Set at booking time so later price
+    # changes never rewrite history.
+    platform_fee_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

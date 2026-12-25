@@ -45,6 +45,16 @@ async def _register(
     )
 
 
+async def _consent(client: AsyncClient, token: str) -> dict:
+    resp = await client.post(
+        "/api/v1/auth/me/tracking-consent",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"granted": True},
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
 async def _create_business(client: AsyncClient, token: str, name: str) -> dict:
     resp = await client.post(
         "/api/v1/businesses",
@@ -105,15 +115,19 @@ async def test_register_login_refresh_and_remote_logout(client: AsyncClient) -> 
     )
     assert reg_data["user"]["phone"] == "+2348031234567"
     assert reg_data["user"]["email"] == "adaeze@example.com"
-    # Full access only after the OTP step: entitlement follows the *verified*
-    # number, never the number someone typed into a form.
-    assert reg_data["user"]["access_tier"] == "full"
-    assert reg_data["access_scope"] == "full"
+    # Full access follows tracking consent, not the OTP step: a verified
+    # number alone is still limited (the +234 phone rule is gone).
+    assert reg_data["user"]["access_tier"] == "limited"
+    assert reg_data["access_scope"] == "limited"
     assert reg_data["user"]["is_phone_verified"] is True
     assert reg_data["user"]["has_pin"] is False
     access_token = reg_data["access_token"]
     refresh_token = reg_data["refresh_token"]
     session_id = reg_data["session_id"]
+
+    # Consenting to tracking is what unlocks full access.
+    _consent_result = await _consent(client, access_token)
+    assert _consent_result["entitlements"]["access_tier"] == "full"
 
     # Me endpoint
     me = await client.get(
@@ -122,6 +136,7 @@ async def test_register_login_refresh_and_remote_logout(client: AsyncClient) -> 
     )
     assert me.status_code == 200
     assert me.json()["full_name"] == "Adaeze Okafor"
+    assert me.json()["access_tier"] == "full"
 
     # Refresh token rotation
     refreshed = await client.post(
@@ -186,7 +201,15 @@ async def test_login_by_email_resolves_phone_and_tier(client: AsyncClient) -> No
     )
     assert login.status_code == 200, login.text
     assert login.json()["user"]["phone"] == "+2348031234567"
-    assert login.json()["user"]["access_tier"] == "full"
+    # Verified by OTP at registration, but full access waits for tracking consent.
+    assert login.json()["user"]["access_tier"] == "limited"
+
+    await _consent(client, login.json()["access_token"])
+    again = await client.post(
+        "/api/v1/auth/login",
+        json={"phone_or_email": "adaeze@example.com", "password": PASSWORD},
+    )
+    assert again.json()["user"]["access_tier"] == "full"
 
 
 async def test_non_nigerian_number_is_limited(client: AsyncClient) -> None:
@@ -235,6 +258,7 @@ async def test_password_is_case_sensitive(client: AsyncClient) -> None:
 
 async def test_login_by_business_name(client: AsyncClient) -> None:
     reg = await _register(client, phone="08031234567", email="adaeze@example.com")
+    await _consent(client, reg["access_token"])
     await _create_business(client, reg["access_token"], "Adaeze Cold Room")
 
     # Explicit identifier type
@@ -287,6 +311,8 @@ async def test_business_name_collision_uses_password(client: AsyncClient) -> Non
         full_name="Beta Owner",
         password="BetaPass123",
     )
+    await _consent(client, alpha["access_token"])
+    await _consent(client, beta["access_token"])
     await _create_business(client, alpha["access_token"], "Same Name Store")
     await _create_business(client, beta["access_token"], "Same Name Store")
 
@@ -320,6 +346,8 @@ async def test_business_name_collision_with_same_password_is_rejected(
         email="second@example.com",
         password="SharedPass123",
     )
+    await _consent(client, first["access_token"])
+    await _consent(client, second["access_token"])
     await _create_business(client, first["access_token"], "Twin Stores")
     await _create_business(client, second["access_token"], "Twin Stores")
 

@@ -24,6 +24,12 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     phone_verified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When this account accepted tracking (ads/analytics) consent. This, not
+    # the phone number, is what unlocks full feature access — see
+    # app/core/entitlements.py. NULL means consent was never given or was withdrawn.
+    tracking_consent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     # Pending phone-link verification (OTP)
     pending_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)

@@ -90,9 +90,9 @@ class Settings(BaseSettings):
     JWT_CLOCK_SKEW_SECONDS: int = 5
 
     # --- Entitlements: server-side eligibility -------------------------------
-    # Country calling codes whose VERIFIED numbers get full access. This is a
-    # policy list, not a product opinion: change it in the environment.
-    FULL_ACCESS_PHONE_PREFIXES: str = "+234"
+    # Access is decided by tracking consent plus live plan features (see
+    # app/core/entitlements.py). There is deliberately no country-based rule:
+    # a phone prefix says nothing about consent.
     # Incident escape hatch. When false every account is treated as full access
     # so broken entitlement data cannot brick the product.
     ENTITLEMENTS_ENABLED: bool = True
@@ -166,6 +166,8 @@ class Settings(BaseSettings):
     PLATFORM_FEE_BPS: int = 100
     PLATFORM_FEE_MIN_MINOR: int = 5000       # N50
     PLATFORM_FEE_MAX_MINOR: int = 100000     # N1,000
+    # TradeFair's flat fee on every delivery booking, on top of the partner's own fee.
+    PLATFORM_DELIVERY_FEE_MINOR: int = 50000  # N500
     # Chat attachments are stored here. In a container, mount a volume at this path.
     UPLOAD_DIR: str = "./uploads"
     LOGIN_MAX_FAILED_ATTEMPTS: int = 5
