@@ -215,7 +215,7 @@ async def test_seeded_markets_are_served_by_the_api(client: AsyncClient, session
     assert len(names) == sum(1 for m in seed.MARKETS if m.state == "Lagos")
 
     mile12 = next(m for m in rows if m["name"] == "Mile 12 Market")
-    prices = await client.get(f"/api/v1/markets/{mile12["id"]}/prices", headers=headers(tok))
+    prices = await client.get(f"/api/v1/markets/{mile12['id']}/prices", headers=headers(tok))
     assert prices.status_code == 200, prices.text
     listed = prices.json()
     assert listed, "seeded benchmark prices did not reach the prices endpoint"
