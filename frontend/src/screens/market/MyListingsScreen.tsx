@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, FlatList, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
-import { colors } from '@theme';
+import { useTradeFairColors } from '@theme';
 import { formatNaira, parseNaira } from '@utils/format';
 import { apiService } from '../../services/api';
 import type { MarketListing, PriceTier, Product } from '../../services/api';
@@ -19,6 +19,7 @@ export const MyListingsScreen: React.FC<{ navigation: NavigationProp<any>; busin
   navigation,
   businessId,
 }) => {
+  const c = useTradeFairColors();
   const [rows, setRows] = useState<Row[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -71,6 +72,7 @@ type EditorProps = {
 };
 
 export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, businessId, route }) => {
+  const c = useTradeFairColors();
   const { product, listing } = route.params;
   const [description, setDescription] = useState(listing?.description ?? '');
   const [minQty, setMinQty] = useState(String(listing?.min_order_quantity ?? 1));
@@ -121,7 +123,7 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
           value={description}
           onChangeText={setDescription}
           placeholder="Description buyers will see"
-          placeholderTextColor={colors.outline}
+          placeholderTextColor={c.outline}
           multiline
           maxLength={2000}
         />
@@ -137,7 +139,7 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
               value={t.qty}
               keyboardType="decimal-pad"
               placeholder="From qty"
-              placeholderTextColor={colors.outline}
+              placeholderTextColor={c.outline}
               onChangeText={(v) => setTiers(tiers.map((x, j) => (j === i ? { ...x, qty: v } : x)))}
             />
             <TextInput
@@ -145,7 +147,7 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
               value={t.price}
               keyboardType="decimal-pad"
               placeholder="Each (₦)"
-              placeholderTextColor={colors.outline}
+              placeholderTextColor={c.outline}
               onChangeText={(v) => setTiers(tiers.map((x, j) => (j === i ? { ...x, price: v } : x)))}
             />
             <TouchableOpacity onPress={() => setTiers(tiers.filter((_, j) => j !== i))}>

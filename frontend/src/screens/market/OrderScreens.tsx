@@ -3,7 +3,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, FlatList, Linking, RefreshControl, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
-import { colors } from '@theme';
+import { useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { canBookDelivery } from '../../utils/delivery';
 import { SyncStrip } from '../../components/SyncStrip';
@@ -20,6 +20,7 @@ interface ListProps {
 }
 
 export const OrderListScreen: React.FC<ListProps> = ({ navigation, businessId }) => {
+  const c = useTradeFairColors();
   const [status, setStatus] = useState<string | undefined>(businessId ? 'requested' : undefined);
   const [orders, setOrders] = useState<MarketOrder[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -99,6 +100,7 @@ const PAID: { label: string; value?: string }[] = [
 ];
 
 export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) => {
+  const c = useTradeFairColors();
   const { orderId, side, businessId } = route.params;
   const [order, setOrder] = useState<MarketOrder | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -230,7 +232,7 @@ export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) 
             value={note}
             onChangeText={setNote}
             placeholder={side === 'seller' ? 'Note or reason' : 'Reason (optional)'}
-            placeholderTextColor={colors.outline}
+            placeholderTextColor={c.outline}
             maxLength={500}
           />
         ) : null}

@@ -4,10 +4,10 @@
  * Platform-aware dropdown/picker
  */
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import { View, Text, StyleSheet, ViewStyle, Platform } from 'react-native';
 import { Picker as RNPicker } from '@react-native-picker/picker';
-import { colors, typography, spacing, borderRadius } from '@theme';
+import { typography, spacing, borderRadius, useTradeFairColors, type TradeFairColors } from '@theme';
 import { isIOS, platformSelect } from '@utils/platform';
 
 export interface PickerOption {
@@ -30,6 +30,8 @@ export const Picker: React.FC<PickerProps> = ({
   onValueChange,
   containerStyle,
 }) => {
+  const colors = useTradeFairColors();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
   const isIOSPlatform = isIOS();
 
   return (
@@ -55,7 +57,8 @@ export const Picker: React.FC<PickerProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+function makeStyles(colors: TradeFairColors) {
+  return StyleSheet.create({
   container: {
     flex: 1,
   },
@@ -93,4 +96,5 @@ const styles = StyleSheet.create({
     ...typography.bodyMd,
     color: colors.primary,
   },
-});
+  });
+}

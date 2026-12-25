@@ -4,7 +4,7 @@
  * Platform-aware button with Material 3 (Android) and iOS styling
  */
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   TouchableOpacity,
   Text,
@@ -13,7 +13,7 @@ import {
   TextStyle,
   ActivityIndicator,
 } from 'react-native';
-import { colors, typography, spacing, borderRadius } from '@theme';
+import { typography, spacing, borderRadius, useTradeFairColors, type TradeFairColors } from '@theme';
 import { getMaxFontSizeMultiplier } from '@utils/scaling';
 
 export interface ButtonProps {
@@ -37,6 +37,8 @@ export const Button: React.FC<ButtonProps> = ({
   textStyle,
   fullWidth = false,
 }) => {
+  const colors = useTradeFairColors();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
   const buttonStyles = [
     styles.base,
     fullWidth && styles.fullWidth,
@@ -77,7 +79,8 @@ export const Button: React.FC<ButtonProps> = ({
   );
 };
 
-const styles = StyleSheet.create({
+function makeStyles(colors: TradeFairColors) {
+  return StyleSheet.create({
   base: {
     minHeight: 54,
     paddingHorizontal: spacing.gutterXl,
@@ -119,4 +122,5 @@ const styles = StyleSheet.create({
   textDisabled: {
     opacity: 0.6,
   },
-});
+  });
+}

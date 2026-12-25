@@ -21,7 +21,9 @@ export const theme = {
   maxFontSizeMultipliers,
 } as const;
 
-export { colors, lightColors, darkColors, useTradeFairColors } from './colors';
+export { colors, lightColors, darkColors, DEFAULT_THEME_PREFERENCE, isThemePreference, resolveColors } from './colors';
+export type { ColorToken, ThemePreference, TradeFairColors } from './colors';
+export { ThemePreferenceProvider, useThemePreference, useTradeFairColors } from './ThemePreference';
 export { spacing, touchTarget } from './spacing';
 export { typography, fontFamily, maxFontSizeMultipliers, stitchFontFamilies } from './typography';
 export { borderRadius } from './radius';

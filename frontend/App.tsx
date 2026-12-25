@@ -8,7 +8,7 @@ import type { NavigationContainerRef, NavigationProp, ParamListBase } from '@rea
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ActivityIndicator, Alert, AppState, StatusBar, StyleSheet, View } from 'react-native';
-import { darkColors, useTradeFairColors } from './src/theme';
+import { darkColors, useTradeFairColors, ThemePreferenceProvider } from './src/theme';
 import { useFonts } from 'expo-font';
 import * as SecureStore from 'expo-secure-store';
 import {
@@ -16,6 +16,11 @@ import {
   PlusJakartaSans_600SemiBold,
   PlusJakartaSans_700Bold,
 } from '@expo-google-fonts/plus-jakarta-sans';
+import {
+  Rubik_600SemiBold,
+  Rubik_700Bold,
+} from '@expo-google-fonts/rubik';
+import { FiraCode_500Medium } from '@expo-google-fonts/fira-code';
 import { BusinessSetupScreen } from './src/screens/BusinessSetupScreen';
 import { default as RoleSelectionScreen } from './src/screens/RoleSelectionScreen';
 import { LinkPhoneScreen } from './src/screens/auth';
@@ -32,6 +37,7 @@ import { AppLaunchIntroScreen } from './src/screens/AppLaunchIntroScreen';
 import { HomeWorkspaceScreen } from './src/screens/HomeWorkspaceScreen';
 import { MarketplaceScreen } from './src/screens/MarketplaceScreen';
 import { BuyerProfileSetupScreen } from './src/screens/BuyerProfileSetupScreen';
+import { BuyerProfileScreen, BuyerSettingsScreen } from './src/screens/market/BuyerProfileScreens';
 import { RecordSaleScreen } from './src/screens/RecordSaleScreen';
 import { BusinessListScreen } from './src/screens/BusinessListScreen';
 import { ChatInboxScreen, ChatThreadScreen } from './src/screens/ChatScreens';
@@ -137,6 +143,11 @@ function AppContent(): React.JSX.Element {
     PlusJakartaSans_400Regular,
     PlusJakartaSans_600SemiBold,
     PlusJakartaSans_700Bold,
+    // The Stitch faces: Rubik headlines/titles and Fira Code money/SKUs.
+    // Loaded alongside Jakarta so a font failure still falls back to body text.
+    Rubik_600SemiBold,
+    Rubik_700Bold,
+    FiraCode_500Medium,
   });
 
   // An owner or member signing in on a new phone (or restarting the app) already has a
@@ -665,6 +676,15 @@ function AppContent(): React.JSX.Element {
     <Stack.Screen key="ChatThread" name="ChatThread" component={ChatThreadScreen as never} />,
     <Stack.Screen key="LanguageSettings" name="LanguageSettings" component={LanguageSettingsScreen as never} />,
     <Stack.Screen key="AISettings" name="AISettings" component={AISettingsScreen as never} />,
+    <Stack.Screen key="BuyerProfile" name="BuyerProfile">
+      {(props) => <BuyerProfileScreen {...props} user={buyerUser} onUserChange={setBuyerUser} />}
+    </Stack.Screen>,
+    <Stack.Screen key="BuyerSettings" name="BuyerSettings">
+      {(props) => <BuyerSettingsScreen {...props}
+        onOpenAISettings={() => props.navigation.navigate('AISettings')}
+        onOpenLanguage={() => props.navigation.navigate('LanguageSettings')}
+        onSignOut={onLogout} />}
+    </Stack.Screen>,
   ];
 
   return (
@@ -772,6 +792,15 @@ function AppContent(): React.JSX.Element {
               </Stack.Screen>
               <Stack.Screen name="LanguageSettings" component={LanguageSettingsScreen as never} />
               <Stack.Screen name="AISettings" component={AISettingsScreen as never} />
+              <Stack.Screen name="BuyerProfile">
+                {(props) => <BuyerProfileScreen {...props} user={buyerUser} onUserChange={setBuyerUser} />}
+              </Stack.Screen>
+              <Stack.Screen name="BuyerSettings">
+                {(props) => <BuyerSettingsScreen {...props}
+                  onOpenAISettings={() => props.navigation.navigate('AISettings')}
+                  onOpenLanguage={() => props.navigation.navigate('LanguageSettings')}
+                  onSignOut={handleLogout} />}
+              </Stack.Screen>
             </>
           ) : stage === 'joining' ? (
             <Stack.Screen name="InvitationCode">
@@ -897,7 +926,11 @@ function LocaleDirectionRoot(): React.JSX.Element {
 }
 
 export default function App(): React.JSX.Element {
-  return <LocaleProvider><LocaleDirectionRoot /></LocaleProvider>;
+  return (
+    <ThemePreferenceProvider>
+      <LocaleProvider><LocaleDirectionRoot /></LocaleProvider>
+    </ThemePreferenceProvider>
+  );
 }
 
 const styles = StyleSheet.create({

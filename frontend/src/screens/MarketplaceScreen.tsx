@@ -298,6 +298,8 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
             </View>
             <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>Market hub · {location}</Text>
           </View>
+          <TouchableOpacity style={[s.outline, { borderColor: c.divider }]} onPress={() => navigation.navigate('BuyerProfile')}>
+            <MaterialIcons name="person-outline" size={22} color={c.primary} /><Text style={[typography.labelLg, text()]}>My Profile</Text></TouchableOpacity>
           <View style={s.profileRow}>
             {([['Saved', 'bookmark-border'], ['Following', 'person-outline'], ['Orders', 'shopping-bag']] as const).map(([label, icon]) =>
               <TouchableOpacity key={label} onPress={() => label === 'Saved' ? setSavedPage(true) : setSheet(label === 'Following' ? 'following' : 'orders')}
@@ -306,7 +308,7 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
                 <Text style={[typography.labelMd, text()]}>{label}</Text>
               </TouchableOpacity>)}
           </View>
-          <TouchableOpacity style={[s.outline, { borderColor: c.divider }]} onPress={onEditProfile}>
+          <TouchableOpacity style={[s.outline, { borderColor: c.divider }]} onPress={() => navigation.navigate('BuyerSettings')}>
             <MaterialIcons name="settings" size={22} color={c.primary} /><Text style={[typography.labelLg, text()]}>Account & Settings</Text></TouchableOpacity>
           <TouchableOpacity style={[s.outline, { borderColor: c.divider }]} onPress={() => navigation.navigate('AISettings')}>
             <MaterialIcons name="support-agent" size={22} color={c.primary} />

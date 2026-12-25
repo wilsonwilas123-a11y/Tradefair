@@ -657,6 +657,8 @@ export interface ChatMessage {
 export interface Product {
   id: string;
   name: string;
+  sku?: string | null;
+  category?: string | null;
   unit: string;
   track_stock: boolean;
   sale_price_minor: number | null;
@@ -681,6 +683,14 @@ export interface DebtsSummary {
   receivables_total_minor: number;
   payables: { supplier_id: string; name: string | null; outstanding_minor: number }[];
   payables_total_minor: number;
+}
+
+/** Mirrors `GET /businesses/{id}/reports/receivables-aging` (trade/reports.py). */
+export interface ReceivablesAging {
+  as_of: string;
+  buckets_minor: { current: number; '31_60': number; '61_90': number; over_90: number };
+  total_minor: number;
+  invoices: { invoice_number: string; customer: string; age_days: number; outstanding_minor: number }[];
 }
 
 /**
@@ -717,6 +727,8 @@ export interface BusinessProfile {
 export interface Product {
   id: string;
   name: string;
+  sku?: string | null;
+  category?: string | null;
   unit: string;
   track_stock: boolean;
   sale_price_minor: number | null;
@@ -1901,6 +1913,28 @@ class APIService {
   async getDebts(businessId: string): Promise<APIResponse<DebtsSummary>> {
     try {
       const response = await this.client.get(`/businesses/${businessId}/debts`);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async getReceivablesAging(businessId: string): Promise<APIResponse<ReceivablesAging>> {
+    try {
+      const response = await this.client.get(`/businesses/${businessId}/reports/receivables-aging`);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /** Physical stock count correction; the backend derives the delta from movements. */
+  async adjustStock(
+    businessId: string,
+    body: { product_id: string; counted_quantity: number; reason: string },
+  ): Promise<APIResponse<unknown>> {
+    try {
+      const response = await this.client.post(`/businesses/${businessId}/stock/adjust`, body);
       return { success: true, data: response.data };
     } catch (error) {
       return this.handleError(error);

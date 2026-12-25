@@ -1,13 +1,14 @@
-import { Platform, type TextStyle } from 'react-native';
+import { type TextStyle } from 'react-native';
 
-// Stitch specifies Rubik for headings and Fira Code for numbers.
-// Use the bundled Jakarta and native monospace faces until those fonts are installed.
+// The Stitch type system, loaded for real in App.tsx (@expo-google-fonts):
+// Rubik for display/headlines/titles, Plus Jakarta Sans for body and labels,
+// Fira Code for money, SKUs and metrics (always with tabular-nums).
 export const stitchFontFamilies = { heading: 'Rubik', body: 'Plus Jakarta Sans', mono: 'Fira Code' } as const;
 export const fontFamily = {
-  display: 'PlusJakartaSans_700Bold', headline: 'PlusJakartaSans_700Bold',
-  title: 'PlusJakartaSans_600SemiBold', body: 'PlusJakartaSans_400Regular',
+  display: 'Rubik_700Bold', headline: 'Rubik_700Bold',
+  title: 'Rubik_600SemiBold', body: 'PlusJakartaSans_400Regular',
   label: 'PlusJakartaSans_600SemiBold',
-  mono: Platform.select({ ios: 'Courier', android: 'monospace', default: 'Courier' }),
+  mono: 'FiraCode_500Medium',
 } as const;
 
 export const maxFontSizeMultipliers = {

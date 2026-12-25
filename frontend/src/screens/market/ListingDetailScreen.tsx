@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Image, ScrollView, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
-import { colors } from '@theme';
+import { useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { apiService } from '../../services/api';
 import type { MarketListing } from '../../services/api';
@@ -18,6 +18,7 @@ type Props = {
 const newReference = () => `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
 export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
+  const c = useTradeFairColors();
   const [listing, setListing] = useState<MarketListing | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [qty, setQty] = useState('');
@@ -132,7 +133,7 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
           onChangeText={setQty}
           keyboardType="decimal-pad"
           accessibilityLabel="Quantity"
-          placeholderTextColor={colors.outline}
+          placeholderTextColor={c.outline}
         />
         {!valid ? <Text style={styles.error}>The minimum order is {listing.min_order_quantity}.</Text> : null}
         {unit !== null ? (
@@ -152,7 +153,7 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
           value={note}
           onChangeText={setNote}
           placeholder="Note to the seller (optional)"
-          placeholderTextColor={colors.outline}
+          placeholderTextColor={c.outline}
           maxLength={500}
         />
         <Button label={busy ? 'Sending…' : 'Request order'} onPress={order} disabled={busy || !valid || unit === null} />

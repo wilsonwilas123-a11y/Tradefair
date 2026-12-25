@@ -1,5 +1,3 @@
-import { useColorScheme } from 'react-native';
-
 const common = {
   brand: '#00D96F', gold: '#FDE400', coral: '#FC5B00',
   transparent: 'transparent', black: '#000000', white: '#FFFFFF',
@@ -49,9 +47,33 @@ export const darkColors: typeof lightColors = {
   errorContainer: '#93000A', onErrorContainer: '#FFDAD6',
 };
 
-export const colors = lightColors;
 export type ColorToken = keyof typeof lightColors;
+export type TradeFairColors = typeof lightColors;
 
-export function useTradeFairColors() {
-  return useColorScheme() === 'dark' ? darkColors : lightColors;
+/**
+ * Which palette the app opens in. White (light) is the default — the Stitch
+ * white-variant screens are the product's primary surface, and a phone set to
+ * dark mode by its OS should not silently re-skin the whole marketplace. Dark
+ * and System remain explicit choices the trader can make in Buyer Settings.
+ */
+export type ThemePreference = 'light' | 'dark' | 'system';
+export const DEFAULT_THEME_PREFERENCE: ThemePreference = 'light';
+
+/** The static alias stays the light palette: with white as the default, the
+ *  screens that still import it render the default theme correctly. New code
+ *  should use `useTradeFairColors()` so an explicit Dark/System choice applies. */
+export const colors = lightColors;
+
+export function isThemePreference(value: unknown): value is ThemePreference {
+  return value === 'light' || value === 'dark' || value === 'system';
+}
+
+/** Pure resolution, split out so the default can be unit-tested without a device. */
+export function resolveColors(
+  preference: ThemePreference,
+  systemIsDark: boolean,
+): TradeFairColors {
+  if (preference === 'dark') return darkColors;
+  if (preference === 'system') return systemIsDark ? darkColors : lightColors;
+  return lightColors;
 }

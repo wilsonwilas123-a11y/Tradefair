@@ -13,7 +13,9 @@
     "start:clear": "expo start --clear --go"
   },
   "dependencies": {
+    "@expo-google-fonts/fira-code": "^0.4.1",
     "@expo-google-fonts/plus-jakarta-sans": "^0.4.2",
+    "@expo-google-fonts/rubik": "^0.4.2",
     "@expo/vector-icons": "^15.0.2",
     "@noble/hashes": "^2.5.1",
     "@react-native-async-storage/async-storage": "^2.2.0",
