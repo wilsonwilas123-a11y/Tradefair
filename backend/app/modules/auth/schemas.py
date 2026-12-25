@@ -1,8 +1,10 @@
 from datetime import date, datetime, timezone
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
+
+from app.core.request_signing import derive_user_signing_key
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -311,12 +313,21 @@ class TokenResponse(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
     session_id: str
+    # Per-user request-signing key (derived server-side from the master
+    # secret; see app/core/request_signing.py). Filled from the user id below
+    # so every token-issuing path — register, login, OAuth, refresh, phone
+    # linking — hands the device its key without each call site repeating it.
+    signing_key: str = ""
     # ``verify_phone_or_subscribe`` replaces ``link_phone_only``: a session is
     # restricted either because no phone is verified yet or because the verified
     # number is outside the free full-access region. ``link_phone_only`` stays
     # accepted so a token issued before this change still validates.
     access_scope: Literal["full", "limited", "verify_phone_or_subscribe", "link_phone_only"] = "full"
     user: UserOut
+
+    def model_post_init(self, __context: Any) -> None:
+        if not self.signing_key:
+            self.signing_key = derive_user_signing_key(str(self.user.id))
 
 
 class ProfileUpdate(BaseModel):

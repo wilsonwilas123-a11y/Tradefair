@@ -249,6 +249,19 @@ class Settings(BaseSettings):
     # Shared rate-limit storage (falls back to in-process when unset)
     REDIS_URL: str | None = None
 
+    # --- Request signing ("the lock") ---------------------------------------
+    # Every request the signed-in app sends carries an HMAC signature made with
+    # a per-user key derived from this master secret (see
+    # app/core/request_signing.py). The master lives only on the server; the
+    # derived per-user key is handed to that user's devices at login and kept
+    # in the phone's secure store. REQUEST_SIGNING_REQUIRED flips the checker
+    # from "verify when present" to "reject when absent" for authenticated and
+    # mutating traffic; it stays off until the app version that signs has
+    # shipped, so flipping it early would lock the current build out.
+    REQUEST_SIGNING_SECRET: str | None = None
+    REQUEST_SIGNING_REQUIRED: bool = False
+    REQUEST_SIGNING_MAX_SKEW_SECONDS: int = 300
+
     # Registration abuse control
     SIGNUP_MAX_PER_IP: int = 5
     SIGNUP_WINDOW_SECONDS: int = 3600

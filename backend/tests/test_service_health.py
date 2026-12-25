@@ -99,3 +99,26 @@ async def test_health_services_reports_remote_and_unreachable(
     finally:
         monkeypatch.undo()
         get_settings.cache_clear()
+
+
+async def test_health_services_redacts_topology_outside_local(
+    client: AsyncClient, monkeypatch
+) -> None:
+    """The probe stays unauthenticated, but in production an anonymous caller
+    must not learn internal service URLs: base_url is redacted while the
+    liveness mode still reports."""
+    from app.core.config import get_settings
+
+    get_settings.cache_clear()
+    monkeypatch.setenv("MARKETPLACE_SERVICE_URL", "http://127.0.0.1:9/")
+    monkeypatch.setenv("APP_ENV", "production")
+    get_settings.cache_clear()
+    try:
+        res = await client.get("/health/services")
+        assert res.status_code == 200
+        by_name = {row["name"]: row for row in res.json()}
+        assert by_name["marketplace"]["base_url"] is None
+        assert by_name["marketplace"]["mode"] == "unreachable"
+    finally:
+        monkeypatch.undo()
+        get_settings.cache_clear()

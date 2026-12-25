@@ -10,6 +10,7 @@ import time
 
 from app.core.config import LOCAL_ENVIRONMENTS, get_settings, secret_is_dev_default
 from app.core.keys import KeySetError, get_keyset, refresh_remote_jwks
+from app.core.request_signing import RequestSigningMiddleware
 from app.core.security_middleware import SecurityMiddleware, rate_limit_middleware
 from app.core.time import lagos_now
 from app.db.base import Base
@@ -103,6 +104,13 @@ def create_app() -> FastAPI:
             raise RuntimeError(
                 "SECRET_KEY must be set to a strong random value in production."
             )
+        # The request-signing master falls back to SECRET_KEY, so it inherits
+        # the guard above; a *separate* signing secret must meet the same bar
+        # before the checker is allowed to become the only lock on the API.
+        if settings.REQUEST_SIGNING_REQUIRED and settings.REQUEST_SIGNING_SECRET and secret_is_dev_default(settings.REQUEST_SIGNING_SECRET):
+            raise RuntimeError(
+                "REQUEST_SIGNING_SECRET must be a strong random value in production."
+            )
         if settings.JWT_ALLOW_HS256_LEGACY:
             raise RuntimeError(
                 "JWT_ALLOW_HS256_LEGACY must stay false in production: no session was "
@@ -161,13 +169,25 @@ def create_app() -> FastAPI:
             window_seconds=settings.RATE_LIMIT_WINDOW_SECONDS,
         )
 
-    # Request timing middleware
+    # Request timing middleware + one structured access-log line per request.
+    # Method/path/status/latency only — never headers or bodies, so the log
+    # doubles as a safe analytics feed (slow endpoints, error rates by route)
+    # without becoming a place secrets can leak into.
+    access_log = logging.getLogger("tradefair.access")
+
     @app.middleware("http")
     async def add_timing_header(request: Request, call_next):
         start_time = time.time()
         response = await call_next(request)
         process_time = time.time() - start_time
         response.headers["X-Process-Time"] = str(process_time)
+        access_log.info(
+            "%s %s %s %.1fms",
+            request.method,
+            request.url.path,
+            response.status_code,
+            process_time * 1000,
+        )
         return response
 
     app.add_middleware(
@@ -180,6 +200,13 @@ def create_app() -> FastAPI:
 
     # GZip compression
     app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+    # Request-signature checker (the lock): added last so it is the outermost
+    # layer — unsigned or badly-signed app traffic is refused before routing,
+    # auth dependencies or handlers spend anything on it. Inert for unsigned
+    # traffic until REQUEST_SIGNING_REQUIRED is flipped (see
+    # app/core/request_signing.py for the rollout contract).
+    app.add_middleware(RequestSigningMiddleware)
 
     @app.get("/health", tags=["System"])
     async def health_check() -> dict[str, str]:

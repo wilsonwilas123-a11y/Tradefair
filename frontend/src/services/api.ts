@@ -23,6 +23,7 @@ import {
 } from './outbox';
 import { logRecEvent } from './reclog';
 import { readThrough } from './cache';
+import { MULTIPART_BODY_MARKER, signRequest } from '../utils/signing';
 import { clampOccurredAt, type OpKind, type OutboxOp } from '../utils/outbox';
 import type { SavedLocation } from '../maps/html';
 export type { SavedLocation };
@@ -58,6 +59,8 @@ export interface AuthResponse {
   refresh_token: string;
   token_type: string;
   session_id: string;
+  /** Per-user request-signing key issued by the server at login (see utils/signing). */
+  signing_key?: string;
   // 'link_phone_only' / 'verify_phone_or_subscribe' are legacy spellings of 'limited'.
   access_scope: 'full' | 'limited' | 'link_phone_only' | 'verify_phone_or_subscribe';
   user: User;
@@ -1084,18 +1087,61 @@ export function buyerScopeFor(userId: string | null | undefined): string {
   return userId ? `buyer:${userId}` : 'buyer:anonymous';
 }
 
+/**
+ * The path the server will see for this request, for signing. Returns null
+ * for third-party origins: our signature headers must never ride along to
+ * someone else's host. Query strings are excluded on both sides by design
+ * (see utils/signing).
+ */
+function requestSigningPath(config: { url?: string; baseURL?: string }): string | null {
+  const base = config.baseURL ?? API_BASE_URL;
+  const url = config.url ?? '';
+  if (/^https?:\/\//i.test(url)) {
+    try {
+      const target = new URL(url);
+      if (target.origin !== new URL(base).origin) return null;
+      return target.pathname;
+    } catch {
+      return null;
+    }
+  }
+  let basePath = '';
+  try {
+    basePath = new URL(base).pathname.replace(/\/+$/, '');
+  } catch {
+    basePath = '';
+  }
+  const clean = url.split('?')[0];
+  const rel = clean.startsWith('/') ? clean : `/${clean}`;
+  return `${basePath}${rel}`;
+}
+
+/** The exact body string to hash for signing (multipart signs its marker). */
+function requestSigningBody(data: unknown): string {
+  if (data == null) return '';
+  if (typeof FormData !== 'undefined' && data instanceof FormData) return MULTIPART_BODY_MARKER;
+  if (typeof data === 'string') return data;
+  return JSON.stringify(data);
+}
+
 class APIService {
   private client: AxiosInstance;
   private accessToken: string | null = null;
+  private signingKey: string | null = null;
   /** Whose purchases the outbox is holding. Set by App from the session user. */
   private actorId: string | null = null;
 
   private async saveAuth(response: AuthResponse): Promise<void> {
     this.accessToken = response.access_token;
+    if (response.signing_key) this.signingKey = response.signing_key;
     await Promise.all([
       SecureStore.setItemAsync('tradefair_access_token', response.access_token),
       SecureStore.setItemAsync('tradefair_refresh_token', response.refresh_token),
       SecureStore.setItemAsync('tradefair_session_id', response.session_id),
+      // The signing key is a credential like the tokens: SecureStore only, never AsyncStorage.
+      ...(response.signing_key
+        ? [SecureStore.setItemAsync('tradefair_signing_key', response.signing_key)]
+        : []),
     ]);
   }
 
@@ -1108,13 +1154,29 @@ class APIService {
       },
     });
 
-    // Request interceptor for auth tokens
+    // Request interceptor: auth token, then the per-request signature lock.
     this.client.interceptors.request.use(
       async (config) => {
         const token = this.accessToken ?? await SecureStore.getItemAsync('tradefair_access_token');
         if (token) {
           this.accessToken = token;
           config.headers.Authorization = `Bearer ${token}`;
+        }
+        const signingKey = this.signingKey ?? await SecureStore.getItemAsync('tradefair_signing_key');
+        if (signingKey) {
+          this.signingKey = signingKey;
+          const path = requestSigningPath(config);
+          if (path) {
+            const signed = signRequest(
+              signingKey,
+              config.method ?? 'GET',
+              path,
+              requestSigningBody(config.data),
+            );
+            config.headers['X-TF-Timestamp'] = signed.timestamp;
+            config.headers['X-TF-Nonce'] = signed.nonce;
+            config.headers['X-TF-Signature'] = signed.signature;
+          }
         }
         return config;
       },
@@ -1131,15 +1193,18 @@ class APIService {
         return response;
       },
       (error: AxiosError) => {
-        if (error.response) {
-          // Server responded with error
-          console.error('API Error:', error.response.status, error.response.data);
-        } else if (error.request) {
-          // Request made but no response
-          console.error('Network Error:', error.message);
-        } else {
-          // Error setting up request
-          console.error('Request Error:', error.message);
+        // Dev-only, and status + server code only: FastAPI validation errors
+        // echo the submitted input (a failed login would otherwise write the
+        // password to the device log).
+        if (__DEV__) {
+          if (error.response) {
+            const data = error.response.data as { code?: string; message?: string } | undefined;
+            console.error('API Error:', error.response.status, data?.code ?? data?.message ?? '');
+          } else if (error.request) {
+            console.error('Network Error:', error.message);
+          } else {
+            console.error('Request Error:', error.message);
+          }
         }
         return Promise.reject(error);
       }
@@ -1249,10 +1314,12 @@ class APIService {
       }
     }
     this.accessToken = null;
+    this.signingKey = null;
     await Promise.all([
       SecureStore.deleteItemAsync('tradefair_access_token'),
       SecureStore.deleteItemAsync('tradefair_refresh_token'),
       SecureStore.deleteItemAsync('tradefair_session_id'),
+      SecureStore.deleteItemAsync('tradefair_signing_key'),
     ]);
   }
 
@@ -1272,6 +1339,7 @@ class APIService {
 
   async restoreSession(): Promise<User | null> {
     this.accessToken = await SecureStore.getItemAsync('tradefair_access_token');
+    this.signingKey = await SecureStore.getItemAsync('tradefair_signing_key');
     if (!this.accessToken) return null;
     try {
       const response = await this.client.get<User>('/auth/me');

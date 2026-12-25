@@ -99,6 +99,10 @@ in `docs/LOGISTICS_PARTNERS.md`.
 4. Seller ads: create a ₦100/day campaign, pay in test mode, confirm it
    serves in Feed and impressions count.
 5. Switch test keys → live keys, quotas/restrictions on, `APP_ENV=production`.
+6. Request signing: ship the signing app build first, confirm signatures in
+   the server security log, then set `REQUEST_SIGNING_REQUIRED=true`
+   (see `SECURITY_AND_SCALING.md` for the lock/checker design and the
+   `deploy/docker-compose.prod.yml` production stack).
 
 ## 4. Deliberately not built (needs contracts/decisions, not keys)
 
