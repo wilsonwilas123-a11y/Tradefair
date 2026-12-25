@@ -133,3 +133,139 @@ async def test_avatar_upload_validates_type_and_auth(client) -> None:
     # Serving refuses anything that is not one of our random keys.
     assert (await client.get("/api/v1/auth/avatars/not-a-key")).status_code == 404
     assert (await client.get("/api/v1/auth/avatars/" + "a" * 48)).status_code == 404
+
+
+# ------------------------------------------- copied-photo detection ----
+
+
+def _gradient_jpeg(seed: int, *, size: tuple[int, int] = (64, 48), quality: int = 92,
+                   software: str | None = None) -> bytes:
+    """A textured photo-like JPEG with a fresh EXIF capture time."""
+    w, h = size
+    img = Image.new("RGB", (w, h))
+    img.putdata([((x * 5 + seed * 37) % 256, (y * 7 + seed * 11) % 256,
+                  ((x + y) * 3 + seed * 53) % 256)
+                 for y in range(h) for x in range(w)])
+    stamp = datetime.now(timezone.utc).strftime("%Y:%m:%d %H:%M:%S")
+    exif = Image.Exif()
+    exif[306] = stamp
+    exif[36867] = stamp
+    if software:
+        exif[305] = software
+    buf = BytesIO()
+    img.save(buf, "JPEG", quality=quality, exif=exif.tobytes())
+    return buf.getvalue()
+
+
+def _restamped(data: bytes, *, quality: int = 55) -> bytes:
+    """The forger's move: recompress the copy and stamp a fresh EXIF date."""
+    with Image.open(BytesIO(data)) as opened:
+        img = opened.convert("RGB")
+    stamp = datetime.now(timezone.utc).strftime("%Y:%m:%d %H:%M:%S")
+    exif = Image.Exif()
+    exif[306] = stamp
+    exif[36867] = stamp
+    buf = BytesIO()
+    img.save(buf, "JPEG", quality=quality, exif=exif.tobytes())
+    return buf.getvalue()
+
+
+def test_perceptual_hash_matches_copies_not_strangers():
+    shot = _gradient_jpeg(1)
+    yours = _gradient_jpeg(2)
+    digest = uploads.perceptual_hash(shot)
+    assert uploads.hash_distance(digest, uploads.perceptual_hash(_restamped(shot))) \
+        <= uploads.DUPLICATE_HASH_THRESHOLD
+    assert uploads.hash_distance(digest, uploads.perceptual_hash(yours)) \
+        > uploads.DUPLICATE_HASH_THRESHOLD
+
+
+def test_editor_stamp_is_detected():
+    stamped = _gradient_jpeg(3, software="EXIFTool 13.20")
+    assert uploads.software_tag(stamped) == "EXIFTool 13.20"
+    with pytest.raises(HTTPException) as refused:
+        uploads.reject_editor_stamped(stamped)
+    assert refused.value.status_code == 422
+    uploads.reject_editor_stamped(_gradient_jpeg(3))  # a camera file passes
+
+
+async def _listed_seller(client, phone: str, email: str):
+    from tests.trade_support import new_business, seed_product
+
+    owner = await register_verified(client, phone=phone, email=email, full_name="Seller")
+    tok = owner["access_token"]
+    biz = await new_business(client, tok, f"Shop {phone[-4:]}")
+    base = f"/api/v1/businesses/{biz['id']}"
+    prod = await seed_product(client, tok, biz["id"], name="Widget", price=100000, cost=80000)
+    res = await client.put(f"{base}/listings/{prod['id']}", headers=headers(tok),
+                           json={"description": "A widget", "is_published": True})
+    assert res.status_code == 200, res.text
+    return tok, biz, base, prod
+
+
+async def test_copied_photo_is_blocked_across_sellers(client) -> None:
+    tok_a, biz_a, base_a, prod_a = await _listed_seller(client, "08038880001", "dup-a@e.ng")
+    tok_b, _, base_b, prod_b = await _listed_seller(client, "08038880002", "dup-b@e.ng")
+    shot, own = _gradient_jpeg(11), _gradient_jpeg(22)
+    url_a = f"{base_a}/listings/{prod_a['id']}/photos"
+    url_b = f"{base_b}/listings/{prod_b['id']}/photos"
+    post = lambda url, tok, data: client.post(url, headers=headers(tok),  # noqa: E731
+                                             files={"file": ("p.jpg", data, "image/jpeg")})
+
+    assert (await post(url_a, tok_a, shot)).status_code == 201
+    assert (await post(url_b, tok_b, shot)).status_code == 409            # exact copy
+    assert (await post(url_b, tok_b, _restamped(shot))).status_code == 409  # recompressed + restamped
+    assert (await post(url_b, tok_b, own)).status_code == 201             # B's own photo is fine
+
+    # The same seller reusing their own shot on another of their listings: allowed.
+    from tests.trade_support import seed_product
+    prod_a2 = await seed_product(client, tok_a, biz_a["id"], name="Widget Mk2",
+                                 price=100000, cost=80000)
+    await client.put(f"{base_a}/listings/{prod_a2['id']}", headers=headers(tok_a),
+                     json={"description": "Again", "is_published": True})
+    assert (await post(f"{base_a}/listings/{prod_a2['id']}/photos", tok_a, shot)).status_code == 201
+
+
+async def test_editor_stamped_photo_is_refused(client) -> None:
+    tok, _, base, prod = await _listed_seller(client, "08038880003", "dup-c@e.ng")
+    res = await client.post(f"{base}/listings/{prod['id']}/photos", headers=headers(tok),
+                            files={"file": ("p.jpg", _gradient_jpeg(33, software="Adobe Photoshop 26"),
+                                            "image/jpeg")})
+    assert res.status_code == 422, res.text
+
+
+# ------------------------------------------------- the lock on uploads ----
+
+
+async def test_uploads_must_carry_the_signature_lock(client, monkeypatch) -> None:
+    """Every request — uploads included — must carry the lock when required."""
+    import time
+    import uuid
+
+    from app.core.config import get_settings
+    from app.core.request_signing import MULTIPART_BODY_MARKER, compute_signature
+
+    auth = await register_verified(client, phone="08038880004", email="lock@e.ng", full_name="Locked")
+    path = "/api/v1/auth/me/avatar"
+    monkeypatch.setattr(get_settings(), "REQUEST_SIGNING_REQUIRED", True)
+
+    def signed(**overrides):
+        ts = overrides.get("timestamp", int(time.time()))
+        nonce = overrides.get("nonce", uuid.uuid4().hex)
+        sig = overrides.get("signature", compute_signature(
+            auth["signing_key"], "POST", path, ts, nonce, MULTIPART_BODY_MARKER))
+        return {"Authorization": f"Bearer {auth['access_token']}",
+                "X-TF-Timestamp": str(ts), "X-TF-Nonce": nonce, "X-TF-Signature": sig}
+
+    unsigned = await client.post(path, headers=headers(auth["access_token"]),
+                                 files={"file": ("a.png", _png(), "image/png")})
+    assert unsigned.status_code == 401, unsigned.text
+    assert unsigned.json()["code"] == "request_signature_invalid"
+
+    forged = await client.post(path, headers=signed(signature="00" * 32),
+                               files={"file": ("a.png", _png(), "image/png")})
+    assert forged.status_code == 401, forged.text
+
+    locked = await client.post(path, headers=signed(),
+                               files={"file": ("a.png", _png(), "image/png")})
+    assert locked.status_code == 200, locked.text

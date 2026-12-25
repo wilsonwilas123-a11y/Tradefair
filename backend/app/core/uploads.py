@@ -205,3 +205,67 @@ def clean_image(data: bytes, content_type: str, *, max_dimension: int = MAX_IMAG
         raise
     except (UnidentifiedImageError, OSError, ValueError) as exc:
         raise HTTPException(415, "That file is not a readable image.") from exc
+
+
+# --- copied-photo detection ---------------------------------------------------
+# EXIF timestamps can be restamped by a determined forger, so freshness alone
+# is not the barrier. These two checks are: editor stamps give away photos
+# re-saved on a computer, and a perceptual hash catches the copied photo
+# itself — recompressed, resized or lightly cropped versions of a shot that
+# is already another seller's listing photo hash near-identically and are
+# refused before storage. (A unique photo copied from the wider internet and
+# restamped still needs device attestation to catch — Play Integrity/App
+# Attest, tracked in docs/IMAGE_UPLOAD_POLICY.md.)
+
+DUPLICATE_HASH_THRESHOLD = 6  # max Hamming distance (of 64) counted as "the same photo"
+_EDITOR_SOFTWARE = ("exiftool", "photoshop", "gimp", "paint.net", "affinity")
+
+
+def software_tag(data: bytes) -> str | None:
+    """The EXIF Software tag (305): what last wrote this file, when it says."""
+    try:
+        with Image.open(BytesIO(data)) as image:
+            exif = image.getexif()
+            value = exif.get(305) if exif else None
+    except (UnidentifiedImageError, OSError, ValueError):
+        return None
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "ignore")
+    return str(value) if value else None
+
+
+def reject_editor_stamped(data: bytes) -> None:
+    """Refuse photos whose EXIF proudly names a desktop editor.
+
+    Phone cameras do not write these strings; EXIFTool restamping and desktop
+    re-saves do. A narrow blocklist on purpose — phone editing apps keep their
+    own names and are judged by the freshness + duplicate checks instead.
+    """
+    software = (software_tag(data) or "").lower()
+    if any(marker in software for marker in _EDITOR_SOFTWARE):
+        raise HTTPException(
+            422,
+            "That photo looks edited rather than straight from the camera. "
+            "Take a fresh photo with the camera in the app.",
+        )
+
+
+def perceptual_hash(data: bytes) -> str:
+    """A dHash: 64 bits of adjacent-pixel comparisons, as 16 hex chars."""
+    try:
+        with Image.open(BytesIO(data)) as image:
+            small = image.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+            pixels = list(small.getdata())
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise HTTPException(415, "That file is not a readable image.") from exc
+    bits = 0
+    for row in range(8):
+        offset = row * 9
+        for col in range(8):
+            bits = (bits << 1) | (1 if pixels[offset + col] > pixels[offset + col + 1] else 0)
+    return f"{bits:016x}"
+
+
+def hash_distance(a: str, b: str) -> int:
+    """Hamming distance between two perceptual hashes (0 = identical)."""
+    return bin(int(a, 16) ^ int(b, 16)).count("1")

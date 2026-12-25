@@ -681,13 +681,29 @@ async def add_photo(db: AsyncSession, business: Business, product_id: str, *, co
     if listing is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Publish the product before adding photos.")
     uploads.validate(content_type, data, ("image/jpeg",))
+    uploads.reject_editor_stamped(data)
     uploads.require_fresh_camera_capture(data, captured_at)
     count = await db.scalar(select(func.count(ListingPhoto.id)).where(ListingPhoto.listing_id == listing.id))
     if (count or 0) >= MAX_PHOTOS:
         raise HTTPException(status.HTTP_409_CONFLICT, f"A listing can have at most {MAX_PHOTOS} photos.")
     cleaned, served_type = uploads.clean_image(data, content_type)
+    digest = uploads.perceptual_hash(cleaned)
+    # The copied-photo barrier EXIF cannot give: if another seller's listing
+    # already carries this picture (near-identical hash, however it was
+    # re-saved), refuse before it is stored. The same seller reusing their
+    # own shot across their listings is allowed — it harms no one else.
+    others = await db.scalars(
+        select(ListingPhoto.phash).join(Listing, Listing.id == ListingPhoto.listing_id)
+        .where(Listing.business_id != business.id, ListingPhoto.phash.is_not(None)))
+    if any(uploads.hash_distance(digest, other) <= uploads.DUPLICATE_HASH_THRESHOLD
+           for other in others if other):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "That photo matches a product photo already listed by another seller. "
+            "Take a fresh photo of your own product.",
+        )
     photo = ListingPhoto(listing_id=listing.id, content_type=served_type, size_bytes=len(cleaned),
-                         storage_key=uploads.store(cleaned))
+                         storage_key=uploads.store(cleaned), phash=digest)
     db.add(photo)
     await db.commit()
     return {"id": photo.id, "url": PHOTO_URL.format(photo.id)}

@@ -457,7 +457,9 @@ const s = StyleSheet.create({
   brand: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 9 }, mark: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   signIn: { borderWidth: 1, borderRadius: 18, paddingHorizontal: 13, paddingVertical: 8, minHeight: 44, justifyContent: 'center' },
   searchWrap: { paddingHorizontal: 16, paddingVertical: 10 }, search: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 24, paddingHorizontal: 10, minHeight: 44 },
-  searchInput: { flex: 1, minWidth: 0, fontSize: 14, paddingVertical: 8 }, searchAction: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
+  // Transparent background is load-bearing on Android: without it the
+  // platform draws its default thick EditText box inside the search pill.
+  searchInput: { flex: 1, minWidth: 0, fontSize: 14, paddingVertical: 8, backgroundColor: 'transparent' }, searchAction: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   hero: { padding: 18, flexDirection: 'row', alignItems: 'center', gap: 12 },
   heroCopy: { flex: 1, minWidth: 0, gap: 4 }, heroButton: { minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 13, paddingVertical: 9, borderRadius: 8 },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, padding: 16, borderBottomWidth: StyleSheet.hairlineWidth }, chip: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 22, borderWidth: 1 },

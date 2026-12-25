@@ -18,7 +18,7 @@ The rule, as decided for TradeFair:
 
 | Surface | Allowed | Enforced by |
 |---|---|---|
-| Product/listing photos | Fresh camera JPEG only, taken in the app within the last 7 days. Max 6 per listing, 5 MB. | App offers no gallery path; server requires JPEG + a fresh camera timestamp and re-encodes the file (`app/core/uploads.py`). |
+| Product/listing photos | Fresh camera JPEG only, taken in the app within the last 7 days. Max 6 per listing, 5 MB. A photo that matches (perceptual hash) another seller's listing photo is refused, as is one stamped by a desktop editor. | App offers no gallery path; server requires JPEG + a fresh camera timestamp, checks editor stamps and copied-photo hashes, and re-encodes the file (`app/core/uploads.py`). |
 | Listing image links (`image_urls`) | **Removed.** Listings no longer accept or serve external URLs. | Field deleted from `ListingUpsert` (`extra="forbid"` rejects old clients loudly); the DB column is nulled on next save; payloads no longer carry an `images` key. |
 | Profile picture | Camera **or** gallery — the one allowed upload. Re-encoded to a ≤512px JPEG, EXIF stripped, served from our storage. | `POST /auth/me/avatar`; `PATCH /auth/me` refuses external `avatar_url` links. |
 | Storefront logo / cover | URL-only, unchanged (business identity, set by the owner; not user-generated product imagery). | Existing storefront validators. |
@@ -42,32 +42,49 @@ what is actually observable in the bytes:
    2000px, and saved fresh — so EXIF, GPS, ICC profiles, and any trailing
    junk never reach storage or buyers. A file that merely *starts* with JPEG
    magic bytes but does not decode is refused (415).
-4. The original guards stay: 5 MB cap, magic-byte type check, auth +
+4. **Copied-photo detection** (`perceptual_hash`, migration `20261224_24`):
+   each stored photo keeps a 64-bit dHash of its pixels. A new upload whose
+   hash is within Hamming distance 6 of a photo on *another seller's* listing
+   is refused (409) — recompressing, resizing or lightly cropping the copy
+   does not help, because the hash sees the picture, not the file. The same
+   seller reusing their own shot across their own listings stays allowed.
+   Photos whose EXIF Software tag names a desktop editor (EXIFTool,
+   Photoshop, GIMP…) are refused outright — phone cameras never write those.
+5. The original guards stay: 5 MB cap, magic-byte type check, auth +
    `listings:manage` permission, public serving only while the listing (and
-   shop) are visible.
+   shop) are visible. And every request — uploads included — must carry the
+   request-signing lock (`REQUEST_SIGNING_REQUIRED` is on by default), so
+   scripted abuse needs a real signed-in account, not an anonymous curl.
 
 Deleting a photo (or replacing an avatar) deletes the stored file too.
 
 ### Honest limits
 
 This is friction against casual copy-paste fraud, not cryptographic proof.
-Someone determined can stamp a fresh EXIF date onto an old photo with a
-computer tool — no server-side check on arbitrary bytes can distinguish that
-from a real camera file. The controls that do the heavy lifting are: the app
-offers **no gallery path at all** for products (an honest seller cannot pick
-the wrong photo), **no external links** (hotlinking a competitor's picture is
-impossible), **stripped metadata** (no GPS leak, no baked-in off-platform
-contact survives re-encoding *as metadata* — a number painted into the pixels
-still can), and the freshness window (stock photos and months-old gallery
-shots fail the normal upload flow). Treat violations reports against this
-baseline: a listing whose photo is provably someone else's is a moderation
-case, and the stored re-encoded file is the evidence we keep.
+Someone determined can stamp a fresh EXIF date onto a *unique* photo copied
+from the wider internet and pass every byte-level check above — no
+server-side check on arbitrary bytes can distinguish that from a real camera
+file. What now blocks the realistic fraud paths: the app offers **no gallery
+path at all** for products (an honest seller cannot pick the wrong photo),
+**no external links** (hotlinking a competitor's picture is impossible),
+**copied-photo detection** (a photo already on another seller's listing is
+refused however it was re-saved; editor stamps are refused too),
+**stripped metadata** (no GPS leak, no baked-in off-platform contact survives
+re-encoding *as metadata* — a number painted into the pixels still can), the
+freshness window (stock photos and months-old gallery shots fail the normal
+upload flow), and the **request-signing lock** now required by default
+(scripted uploads need a real account's key). The definitive layer for the
+remaining case is device attestation (Play Integrity / App Attest) proving
+the upload came from the genuine app on a real device — tracked with the
+store keys in `docs/LAUNCH_AND_KEYS.md`. Treat violation reports against
+this baseline: a listing whose photo is provably someone else's is a
+moderation case, and the stored re-encoded file is the evidence we keep.
 
 ## Endpoints
 
 | Route | Notes |
 |---|---|
-| `POST /api/v1/businesses/{id}/listings/{product_id}/photos` | Multipart `file` (JPEG) + optional `captured_at` (ISO 8601). 201 `{id, url}`. 415 wrong type/undecodable, 422 no/stale/future capture time, 409 at 6 photos. |
+| `POST /api/v1/businesses/{id}/listings/{product_id}/photos` | Multipart `file` (JPEG) + optional `captured_at` (ISO 8601). 201 `{id, url}`. 415 wrong type/undecodable, 422 no/stale/future capture time or editor-stamped, 409 at 6 photos or matching another seller's photo. |
 | `DELETE /api/v1/businesses/{id}/listings/{product_id}/photos/{photo_id}` | Removes the row and the stored file. |
 | `GET /api/v1/marketplace/photos/{photo_id}` | Public serve, only while listing + product + business are visible. |
 | `POST /api/v1/auth/me/avatar` | Multipart `file` (JPEG/PNG/WebP ≤5 MB). Stores a stripped 512px JPEG, deletes the previous uploaded avatar, returns the updated user. |

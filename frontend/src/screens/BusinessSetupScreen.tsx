@@ -257,7 +257,8 @@ function makeStyles(c: Colors) {
     segment: { flex: 1, height: 4, borderRadius: 2 },
     body: { width: '100%', maxWidth: 620, alignSelf: 'center', padding: 18, gap: 13, paddingBottom: 28 },
     inputBox: { minHeight: 48, borderWidth: 1, borderRadius: 10, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12 },
-    input: { flex: 1, fontSize: 15, paddingVertical: 10 },
+    // Transparent: Android draws a thick default box inside `inputBox` otherwise.
+    input: { flex: 1, fontSize: 15, paddingVertical: 10, backgroundColor: 'transparent' },
     chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     chip: { borderWidth: 1, borderRadius: 18, paddingHorizontal: 12, paddingVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 6 },
     twoUp: { flexDirection: 'row', gap: 10 },
