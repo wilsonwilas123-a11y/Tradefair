@@ -38,6 +38,20 @@ class CheckoutRequest(BaseModel):
     # Optional rail choice (paystack | stripe | interswitch | local_dev).
     # Omitted = server precedence. An unconfigured named rail answers 503.
     provider: Literal["paystack", "stripe", "interswitch", "local_dev"] | None = None
+    # Which client surface is buying. Store policy keys off this: digital
+    # goods on android/ios must use Play Billing / Apple IAP (US
+    # storefronts have court-ordered alternatives); web uses the external
+    # gateway. See docs/STORE_POLICIES_AGE_PAYMENTS.md.
+    channel: Literal["web", "android", "ios"] = "web"
+
+
+class StoreVerifyRequest(BaseModel):
+    """A store purchase credential to verify server-side. The credential
+    alone grants nothing — it is checked with the store's server API and
+    only then applied through the verified-event path."""
+
+    plan_key: str = Field(..., min_length=2, max_length=64)
+    credential: str = Field(..., min_length=8, max_length=4096)
 
 
 class OverrideCreate(BaseModel):

@@ -5,6 +5,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.age_policy import require_service_access
 from app.core.deps import BusinessContext, get_current_user, require_business_access, require_workspace_access
 from app.db.session import get_db
 from app.modules.auth.models import User
@@ -69,6 +70,9 @@ async def purchase_campaign(
     Answers 503 when no rail is configured — the campaign stays unpaid and
     nothing is served. Activation happens only via the signed webhook.
     """
+    # Paying for ads is an adult service in strict-age countries: 18+, or
+    # a verified parent/guardian consent (no-op outside them).
+    await require_service_access(db, user, "seller_ads")
     return await service.start_purchase(
         db, ctx.business, campaign_id,
         user_id=user.id, email=user.email,

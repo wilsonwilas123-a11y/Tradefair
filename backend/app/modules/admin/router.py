@@ -15,6 +15,7 @@ from app.modules.admin.schemas import (
     SecurityEventOut,
 )
 from app.modules.auth.models import User
+from app.modules.auth.service import admin_verify_parental_consent
 
 router = APIRouter(prefix="/admin", tags=["Administration"])
 
@@ -78,6 +79,18 @@ async def get_security_events(
     """
     rows = await service.list_security_events(db, limit=limit)
     return [SecurityEventOut.model_validate(row) for row in rows]
+
+
+@router.post("/parental-consents/{consent_id}/verify")
+async def verify_parental_consent_manual(
+    consent_id: str,
+    actor: User = Depends(require_admin_identity),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Manual-review path: an admin who has seen the parent's ID marks the
+    consent verified (recorded as ``manual_review``). This is the operable
+    route while no provider keys are issued — never a silent shortcut."""
+    return await admin_verify_parental_consent(db, consent_id, actor=actor)
 
 
 @router.post("/2fa/setup", response_model=AdminTwoFactorSetupOut)

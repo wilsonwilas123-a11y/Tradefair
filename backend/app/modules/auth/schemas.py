@@ -51,6 +51,14 @@ class AgePolicyFields(BaseModel):
     date_of_birth: date
     terms_accepted: StrictBool
     privacy_accepted: StrictBool
+    # Optional here so the age-policy completion endpoint can learn the
+    # user's country after signup; RegisterRequest pins its own default.
+    country_code: str | None = Field(default=None, pattern=r"^[A-Za-z]{2}$")
+
+    @field_validator("country_code", mode="after")
+    @classmethod
+    def normalize_country_code(cls, value: str | None) -> str | None:
+        return value.upper() if value else None
 
 
     @field_validator("date_of_birth", mode="before")
@@ -238,6 +246,12 @@ class OAuthLoginRequest(BaseModel):
     date_of_birth: date | None = None
     terms_accepted: StrictBool | None = None
     privacy_accepted: StrictBool | None = None
+    country_code: str | None = Field(default=None, pattern=r"^[A-Za-z]{2}$")
+
+    @field_validator("country_code", mode="after")
+    @classmethod
+    def normalize_oauth_country_code(cls, value: str | None) -> str | None:
+        return value.upper() if value else None
 
     @field_validator("date_of_birth", mode="before")
     @classmethod
@@ -284,6 +298,15 @@ class UserOut(BaseModel):
     email: str | None
     full_name: str
     is_under_18: bool = True
+    country_code: str | None = None
+    # Computed from date_of_birth + country_code by the server (never
+    # accepted from a client). age_band is informational; the parental
+    # consent flag tells the app whether a teen still needs a verified
+    # parent before restricted services unlock — the backend enforces
+    # either way.
+    age_band: str = "unknown"
+    needs_parental_consent: bool = False
+    age_verified: bool = False
     access_tier: Literal["full", "limited"] = "limited"
     # Informational only. The backend re-evaluates entitlements on every
     # protected request; nothing here is trusted as an authorization decision.
@@ -437,3 +460,53 @@ class PasswordResetConfirm(BaseModel):
 class PasswordResetConfirmResponse(BaseModel):
     message: str
     sessions_revoked: int
+
+
+class ParentalConsentRequestIn(BaseModel):
+    """A teen asks a parent/guardian to consent (and verify their ID)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    parent_name: str = Field(..., min_length=2, max_length=120)
+    parent_email: str = Field(..., max_length=255)
+
+    @field_validator("parent_name")
+    @classmethod
+    def clean_parent_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Enter the parent or guardian's name.")
+        return cleaned
+
+    @field_validator("parent_email")
+    @classmethod
+    def validate_parent_email(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if not _EMAIL_RE.fullmatch(cleaned):
+            raise ValueError("Enter a valid email address for the parent or guardian.")
+        return cleaned
+
+
+class ParentalConsentManageIn(BaseModel):
+    """Capability-token calls from the parent side (no account needed)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(..., min_length=16, max_length=256)
+
+
+class AgeVerificationSessionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # "self" = the signed-in user proves they are 18+. Parental sessions
+    # are started from the parent manage token, never from the teen side.
+    purpose: Literal["self"] = "self"
+
+
+class AgeVerificationCallbackIn(BaseModel):
+    """Delivered after the hosted flow; the server re-fetches the outcome
+    from the provider — nothing in this body is trusted as a result."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider_session_id: str = Field(..., min_length=8, max_length=255)

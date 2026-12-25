@@ -268,6 +268,27 @@ class Settings(BaseSettings):
     # Set to 0 to disable the sweep and keep the rows indefinitely.
     ADMIN_LOG_RETENTION_HOURS: int = 24
 
+    # Age assurance + store billing (docs/STORE_POLICIES_AGE_PAYMENTS.md).
+    # Everything here is off until the operator issues keys; the code paths
+    # answer an honest 503 while unconfigured rather than faking a pass.
+    # Yoti verifies a teen's own age (facial age estimation or photo ID) and
+    # a parent's identity for parental consent.
+    AGE_ASSURANCE_PROVIDER: str = ""  # "yoti" once YOTI_* below are issued
+    YOTI_CLIENT_SDK_ID: str | None = None
+    YOTI_CLIENT_SECRET: str | None = None
+    # Google Play Billing (digital goods on Android). The service-account
+    # JSON unlocks the Android Publisher API purchase verification.
+    GOOGLE_PLAY_PACKAGE_NAME: str | None = None
+    GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: str | None = None  # path to the SA key file
+    GOOGLE_PLAY_ALT_BILLING_US: bool = False  # enrolled in the US alt-billing program
+    # Apple In-App Purchase (digital goods on iOS). The .p8 key from App
+    # Store Connect signs App Store Server API requests (ES256 JWT).
+    APPLE_BUNDLE_ID: str | None = None
+    APPLE_IAP_KEY_ID: str | None = None
+    APPLE_IAP_ISSUER_ID: str | None = None
+    APPLE_IAP_PRIVATE_KEY: str | None = None  # PEM text; literal \n sequences accepted
+    APPLE_EXTERNAL_PURCHASE_US: bool = False  # US storefront link-out enabled
+
     # Registration abuse control
     SIGNUP_MAX_PER_IP: int = 5
     SIGNUP_WINDOW_SECONDS: int = 3600

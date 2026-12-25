@@ -10,7 +10,7 @@
  * is why "Active" is judged per plan against the feature union.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, AppState, Linking, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, AppState, Linking, Modal, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { useFocusEffect } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
@@ -106,10 +106,27 @@ export const BillingPanel: React.FC = () => {
     setBuyingKey(plan.key);
     setError('');
     setNote('');
-    const res = await apiService.startCheckout(plan.key, provider ?? undefined);
+    const channel = Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web';
+    const res = await apiService.startCheckout(plan.key, provider ?? undefined, channel);
     setBuyingKey(null);
     if (!res.success || !res.data) {
       setError(res.error ?? 'Could not start checkout.');
+      return;
+    }
+    // Store-billing channels: the purchase itself happens in the App
+    // Store / Google Play sheet, then the server verifies it. The native
+    // purchase sheet lands with the store product setup; until then this
+    // is honest about what blocks the purchase instead of opening a
+    // gateway page the stores would reject.
+    if (
+      (res.data.required_rail === 'google_play_billing' || res.data.required_rail === 'apple_iap') &&
+      res.data.checkout?.state === 'awaiting_store_purchase'
+    ) {
+      setNote(
+        res.data.required_rail === 'apple_iap'
+          ? 'This purchase uses Apple In-App Purchase. Store billing is being connected — no charge was made.'
+          : 'This purchase uses Google Play Billing. Store billing is being connected — no charge was made.',
+      );
       return;
     }
     const action = resolveCheckoutAction(res.data.provider, res.data.checkout);

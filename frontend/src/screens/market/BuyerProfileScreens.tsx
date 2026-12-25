@@ -165,6 +165,9 @@ export function BuyerProfileScreen({ navigation, user, onUserChange, onOpenAISet
         <View style={styles.card}>
           {navRow('smart-toy', t('aiSettingsTitle'), onOpenAISettings)}
           {navRow('language', t('languageSettings'), onOpenLanguage)}
+          {user?.age_band === '13_15' || user?.age_band === '16_17'
+            ? navRow('verified-user', 'Parent consent', () => navigation.navigate('ParentConsent'))
+            : null}
         </View>
         {onSignOut ? (
           <View style={styles.card}>

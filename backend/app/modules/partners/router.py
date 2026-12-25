@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.age_policy import require_service_access
 from app.core.deps import BusinessContext, get_current_user, require_admin, require_business_access
 from app.db.session import get_db
 from app.modules.auth.models import User
@@ -118,6 +119,9 @@ async def request_delivery(payload: DeliveryIn, ctx: BusinessContext = Depends(r
                            user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     if ctx.branch_pin is not None:
         raise HTTPException(403, "Branch-assigned staff cannot handle business-wide orders.")
+    # Booking a courier is an 18+ service in strict-age countries: a teen
+    # needs a verified parent/guardian consent first (no-op outside them).
+    await require_service_access(db, user, "delivery_booking")
     return await service.request_delivery(db, ctx.business, user, payload.model_dump())
 
 

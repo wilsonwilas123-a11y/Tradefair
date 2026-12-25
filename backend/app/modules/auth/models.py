@@ -14,6 +14,17 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     email: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # Signup country (ISO-3166 alpha-2). Drives the per-country age policy
+    # (app/core/age_policy.py); NULL = not stated yet, which the policy
+    # treats as unenforced rather than guessing a regime.
+    country_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    # When an external provider (or manual review) confirmed this user is
+    # over 18. The method says by what; neither field is ever set from a
+    # client claim.
+    age_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    age_verified_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
     assistant_name: Mapped[str | None] = mapped_column(String(32), nullable=True)
     assistant_language: Mapped[str | None] = mapped_column(String(12), nullable=True)
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -101,3 +112,69 @@ class UserSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     user: Mapped[User] = relationship(back_populates="sessions")
+
+
+class ParentalConsent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A parent/guardian's consent for a teen (13-17) account.
+
+    Lifecycle: ``pending`` (teen asked) -> ``verified`` (the parent's own
+    identity was checked by the provider, or an admin manually reviewed
+    it and marked parental identification satisfied) -> ``revoked``.
+    Only ``verified`` unlocks restricted services. The parent never gets
+    an account here: the manage token (hashed at rest, shown once to the
+    teen who relays it) is their capability link, and the identity check
+    happens inside the provider's hosted flow — we store the outcome,
+    never document images.
+    """
+
+    __tablename__ = "parental_consents"
+
+    teen_user_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    parent_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    parent_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    # yoti_id | yoti_face | manual_review | store_signal
+    verification_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    provider_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    manage_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class AgeVerificationSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One provider age-check attempt for a user.
+
+    ``purpose`` is ``self`` (user proves 18+) or ``parental`` (parent
+    proves adulthood for a consent row). The provider session id is the
+    only join key back to the outcome; ambiguous outcomes grant nothing.
+    """
+
+    __tablename__ = "age_verification_sessions"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    purpose: Mapped[str] = mapped_column(String(16), nullable=False)
+    consent_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("parental_consents.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    provider_session_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    outcome_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

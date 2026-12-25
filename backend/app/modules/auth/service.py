@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import hashlib
 import logging
 import secrets
 import uuid
@@ -30,9 +31,16 @@ from app.core.entitlements import (
 )
 from app.core.sms import SmsDeliveryError, send_sms, sms_is_configured
 from app.core.time import utc_now
+from app.core import age_verification as age_verification_provider
+from app.core.age_policy import assess as assess_age
 from app.modules.billing.models import EligibilityAuditLog
 from app.modules.auth.identifiers import resolve_identifier_type
-from app.modules.auth.models import User, UserSession
+from app.modules.auth.models import (
+    AgeVerificationSession,
+    ParentalConsent,
+    User,
+    UserSession,
+)
 from app.modules.auth.schemas import (
     AgePolicyFields,
     ProfileUpdate,
@@ -75,6 +83,12 @@ def to_user_out(user: User, decision: EntitlementDecision | None = None) -> User
         email=user.email,
         full_name=user.full_name,
         is_under_18=is_under_18(user.date_of_birth),
+        country_code=user.country_code,
+        age_band=assess_age(user.date_of_birth, user.country_code).band,
+        needs_parental_consent=assess_age(
+            user.date_of_birth, user.country_code
+        ).needs_parental_consent,
+        age_verified=user.age_verified_at is not None,
         access_tier=decision.tier if decision is not None else "limited",
         access_features=sorted(decision.features) if decision is not None else [],
         entitlement_source=decision.source if decision is not None else None,
@@ -168,6 +182,7 @@ async def register_user(
         email=payload.email,
         full_name=payload.full_name.strip(),
         date_of_birth=payload.date_of_birth,
+        country_code=(payload.country_code or "NG").upper(),
         password_hash=hash_secret(payload.password),
         is_phone_verified=False,
         phone_verified_at=None,
@@ -197,6 +212,8 @@ async def complete_age_policy(
             detail="Date of birth has already been provided for this account.",
         )
     user.date_of_birth = payload.date_of_birth
+    if payload.country_code:
+        user.country_code = payload.country_code
     await _record_age_policy_consents(db, user, payload)
     await db.commit()
     await db.refresh(user)
@@ -1021,6 +1038,7 @@ async def authenticate_oauth_user(
             email=email,
             full_name=full_name.strip(),
             date_of_birth=payload.date_of_birth,
+            country_code=payload.country_code,
             password_hash=None,  # OAuth users don't have passwords initially
             is_phone_verified=False,
             is_email_verified=str(user_info.get("email_verified")).lower() == "true",
@@ -1084,3 +1102,243 @@ async def update_profile(db: AsyncSession, user: User, payload: "ProfileUpdate")
     await db.commit()
     await db.refresh(user)
     return user
+
+
+# ---------------------------------------------------------------------------
+# Parental consent + provider age verification
+# (docs/STORE_POLICIES_AGE_PAYMENTS.md). Consent only counts once the
+# parent's own identity is verified by the provider (or an admin marks a
+# manual review complete); a teen tapping "my parent agrees" grants
+# nothing, anywhere strict.
+# ---------------------------------------------------------------------------
+
+
+def _hash_manage_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def parental_consent_out(row: ParentalConsent, *, manage_token: str | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": row.id,
+        "teen_user_id": row.teen_user_id,
+        "parent_name": row.parent_name,
+        "parent_email": row.parent_email,
+        "status": row.status,
+        "verification_method": row.verification_method,
+        "verified_at": row.verified_at,
+        "revoked_at": row.revoked_at,
+        "created_at": row.created_at,
+    }
+    if manage_token is not None:
+        # Shown exactly once, at creation. Only its hash is stored.
+        out["manage_token"] = manage_token
+    return out
+
+
+async def _latest_consent(db: AsyncSession, teen_user_id: str) -> ParentalConsent | None:
+    return await db.scalar(
+        select(ParentalConsent)
+        .where(ParentalConsent.teen_user_id == teen_user_id)
+        .order_by(ParentalConsent.created_at.desc())
+        .limit(1)
+    )
+
+
+async def request_parental_consent(
+    db: AsyncSession, teen: User, *, parent_name: str, parent_email: str
+) -> dict[str, Any]:
+    """Open a consent request. Returns the manage token once — the teen
+    relays it to the parent (by email client, message, printout...). When
+    outbound mail exists this is also emailed; nothing is faked until then.
+    """
+    assessment = assess_age(teen.date_of_birth, teen.country_code)
+    if not assessment.enforced:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Parental consent is not required for accounts in this country.",
+        )
+    if teen.date_of_birth is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Complete the date-of-birth check before requesting parental consent.",
+        )
+    existing = await _latest_consent(db, teen.id)
+    if existing is not None and existing.status in {"pending", "verified"}:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A parental consent request is already open for this account.",
+        )
+    token = secrets.token_urlsafe(32)
+    row = ParentalConsent(
+        teen_user_id=teen.id,
+        parent_name=parent_name,
+        parent_email=parent_email,
+        status="pending",
+        manage_token_hash=_hash_manage_token(token),
+    )
+    db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return parental_consent_out(row, manage_token=token)
+
+
+async def my_parental_consent(db: AsyncSession, teen: User) -> dict[str, Any] | None:
+    row = await _latest_consent(db, teen.id)
+    return parental_consent_out(row) if row is not None else None
+
+
+async def _consent_by_token(db: AsyncSession, token: str) -> ParentalConsent:
+    row = await db.scalar(
+        select(ParentalConsent).where(
+            ParentalConsent.manage_token_hash == _hash_manage_token(token)
+        )
+    )
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Consent link not found.")
+    return row
+
+
+async def parental_consent_by_token(db: AsyncSession, token: str) -> dict[str, Any]:
+    row = await _consent_by_token(db, token)
+    teen = await db.get(User, row.teen_user_id)
+    out = parental_consent_out(row)
+    out["teen_first_name"] = teen.full_name.split()[0] if teen else None
+    return out
+
+
+async def revoke_parental_consent(db: AsyncSession, teen: User) -> dict[str, Any]:
+    row = await _latest_consent(db, teen.id)
+    if row is None or row.status == "revoked":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No parental consent to revoke.")
+    row.status = "revoked"
+    row.revoked_at = utc_now()
+    await db.commit()
+    await db.refresh(row)
+    return parental_consent_out(row)
+
+
+async def revoke_parental_consent_by_token(db: AsyncSession, token: str) -> dict[str, Any]:
+    row = await _consent_by_token(db, token)
+    if row.status != "revoked":
+        row.status = "revoked"
+        row.revoked_at = utc_now()
+        await db.commit()
+        await db.refresh(row)
+    return parental_consent_out(row)
+
+
+async def _start_provider_session(
+    db: AsyncSession,
+    *,
+    user: User,
+    purpose: str,
+    consent: ParentalConsent | None,
+) -> dict[str, Any]:
+    try:
+        session = await age_verification_provider.create_session(purpose=purpose, threshold_age=18)
+    except age_verification_provider.AgeVerificationNotConfigured as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except age_verification_provider.AgeVerificationError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+    record = AgeVerificationSession(
+        user_id=user.id,
+        purpose=purpose,
+        consent_id=consent.id if consent else None,
+        provider_session_id=session["provider_session_id"],
+        status="pending",
+    )
+    if consent is not None:
+        consent.provider_reference = session["provider_session_id"]
+    db.add(record)
+    await db.commit()
+    return {
+        "provider": session["provider"],
+        "provider_session_id": session["provider_session_id"],
+        "flow_url": session.get("flow_url"),
+        "client_session_token": session.get("client_session_token"),
+        "purpose": purpose,
+    }
+
+
+async def start_self_verification(db: AsyncSession, user: User) -> dict[str, Any]:
+    return await _start_provider_session(db, user=user, purpose="self", consent=None)
+
+
+async def start_parental_verification(db: AsyncSession, token: str) -> dict[str, Any]:
+    consent = await _consent_by_token(db, token)
+    if consent.status != "pending":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This consent request is no longer pending.",
+        )
+    teen = await db.get(User, consent.teen_user_id)
+    if teen is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Teen account not found.")
+    return await _start_provider_session(db, user=teen, purpose="parental", consent=consent)
+
+
+async def complete_verification_callback(
+    db: AsyncSession, provider_session_id: str
+) -> dict[str, Any]:
+    """Re-fetch the outcome from the provider and apply it. The caller's
+    body contributes only the session id — results are never trusted."""
+    record = await db.scalar(
+        select(AgeVerificationSession).where(
+            AgeVerificationSession.provider_session_id == provider_session_id
+        )
+    )
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Verification session not found.")
+    if record.status == "completed":
+        return {"status": "completed", "purpose": record.purpose}
+    try:
+        outcome = await age_verification_provider.fetch_outcome(provider_session_id)
+    except age_verification_provider.AgeVerificationNotConfigured as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except age_verification_provider.AgeVerificationError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    record.completed_at = utc_now()
+    record.outcome_method = outcome["method"]
+    if outcome["over_threshold"] is not True:
+        record.status = "failed"
+        await db.commit()
+        return {"status": "failed", "purpose": record.purpose}
+
+    record.status = "completed"
+    if record.purpose == "parental" and record.consent_id:
+        consent = await db.get(ParentalConsent, record.consent_id)
+        if consent is not None and consent.status == "pending":
+            consent.status = "verified"
+            consent.verification_method = outcome["method"]
+            consent.verified_at = utc_now()
+    elif record.purpose == "self":
+        user = await db.get(User, record.user_id)
+        if user is not None:
+            user.age_verified_at = utc_now()
+            user.age_verified_method = outcome["method"]
+    await db.commit()
+    return {"status": "completed", "purpose": record.purpose}
+
+
+async def admin_verify_parental_consent(
+    db: AsyncSession, consent_id: str, *, actor: User
+) -> dict[str, Any]:
+    """Manual-review path: an admin who has seen the parent's ID (in
+    person or through the provider's manual review queue) marks the
+    consent verified. Recorded as manual_review, never silently."""
+    row = await db.get(ParentalConsent, consent_id)
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Consent not found.")
+    if row.status == "revoked":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Consent was revoked.")
+    row.status = "verified"
+    row.verification_method = "manual_review"
+    row.verified_at = utc_now()
+    await db.commit()
+    await db.refresh(row)
+    return parental_consent_out(row)

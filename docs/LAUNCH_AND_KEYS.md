@@ -80,6 +80,20 @@ in `docs/LOGISTICS_PARTNERS.md`.
 - Until then release builds simply show no production ads (seller ads fill
   the house slot — see `docs/MONETIZATION.md`).
 
+### Age assurance + store billing (`backend/.env`) — see `docs/STORE_POLICIES_AGE_PAYMENTS.md`
+
+- Yoti: `AGE_ASSURANCE_PROVIDER=yoti`, `YOTI_CLIENT_SDK_ID`, `YOTI_CLIENT_SECRET`.
+  Until issued, verification endpoints answer an honest 503 and teen gates
+  still enforce (parental consent has an admin manual-review path).
+- Google Play: `GOOGLE_PLAY_PACKAGE_NAME`, `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON`
+  (path to the service-account key with Android Publisher access), catalog
+  products created in Play Console matching every plan key.
+- Apple: `APPLE_BUNDLE_ID`, `APPLE_IAP_KEY_ID`, `APPLE_IAP_ISSUER_ID`,
+  `APPLE_IAP_PRIVATE_KEY` (the .p8 contents), IAP products in App Store
+  Connect matching every plan key.
+- US exceptions only after program enrolment: `GOOGLE_PLAY_ALT_BILLING_US`,
+  `APPLE_EXTERNAL_PURCHASE_US`.
+
 ### Platform basics
 
 - `SECRET_KEY` (32+ random chars), JWT signing keys (see `.env.example`),

@@ -87,6 +87,10 @@ export interface User {
   is_email_verified: boolean;
   /** Derived by the server; clients must not use a self-reported value for ad policy. */
   is_under_18?: boolean;
+  country_code?: string | null;
+  age_band?: string;
+  needs_parental_consent?: boolean;
+  age_verified?: boolean;
   has_pin: boolean;
   avatar_url: string | null;
   /** Saved default delivery address from the Maps picker; null until pinned. */
@@ -327,18 +331,75 @@ export interface AgePolicyFields {
   date_of_birth: string;
   terms_accepted: true;
   privacy_accepted: true;
+  country_code?: string;
 }
 
 export interface AgePolicyStatus {
   complete: boolean;
   is_under_18: boolean;
+  // Extended per-country assessment (additive; older payloads omit these).
+  enforced?: boolean;
+  assurance_required?: boolean;
+  consent_age?: number;
+  age?: number | null;
+  age_band?: string;
+  below_consent_age?: boolean;
+  needs_parental_consent?: boolean;
+  parental_consent_verified?: boolean;
+  adult_service_allowed?: boolean;
+  consent_service_allowed?: boolean;
+  country_code?: string | null;
+  parental_consent_status?: string | null;
+  age_verified?: boolean;
+}
+
+export interface AgeAssuranceMethod {
+  key: 'facial_age_estimation' | 'photo_id' | 'parent_id' | string;
+  label: string;
+  documents?: string[];
 }
 
 export interface AgeAssuranceStatus {
   required: boolean;
   provider: 'Yoti' | null;
-  mode: 'provider_ready' | 'not_required';
+  mode: 'provider_ready' | 'provider_not_configured' | 'not_required';
   description: string;
+  provider_configured?: boolean;
+  consent_age?: number;
+  enforced?: boolean;
+  methods?: AgeAssuranceMethod[];
+}
+
+export interface ParentalConsentInfo {
+  id: string;
+  teen_user_id: string;
+  parent_name: string;
+  parent_email: string;
+  status: 'pending' | 'verified' | 'revoked' | string;
+  verification_method: string | null;
+  verified_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+  // Present exactly once, in the creation response.
+  manage_token?: string;
+  teen_first_name?: string | null;
+}
+
+export interface AgeVerificationSessionInfo {
+  provider: string;
+  provider_session_id: string;
+  flow_url: string | null;
+  client_session_token: string | null;
+  purpose: string;
+}
+
+export interface PaymentRoutesInfo {
+  country_code: string | null;
+  channel: string;
+  goods_kind: string;
+  required_rail: string;
+  reason: string;
+  available_rails: string[];
 }
 
 export interface OnlinePayment {
@@ -1295,6 +1356,88 @@ class APIService {
     );
   }
 
+  // Parental consent: a teen (13-17) in a strict-age country asks a
+  // parent/guardian to consent; the consent counts only after the parent
+  // verifies their own ID with the provider. The manage token is a
+  // capability link for the parent — shown once, stored hashed server-side.
+  requestParentalConsent(
+    parentName: string,
+    parentEmail: string,
+  ): Promise<APIResponse<ParentalConsentInfo>> {
+    return this.call<ParentalConsentInfo>(() =>
+      this.client.post('/auth/me/parental-consent/request', {
+        parent_name: parentName,
+        parent_email: parentEmail,
+      }),
+    );
+  }
+
+  getMyParentalConsent(): Promise<
+    APIResponse<{ consent: ParentalConsentInfo | null } & Record<string, unknown>>
+  > {
+    return this.call(() => this.client.get('/auth/me/parental-consent'));
+  }
+
+  revokeMyParentalConsent(): Promise<APIResponse<ParentalConsentInfo>> {
+    return this.call<ParentalConsentInfo>(() =>
+      this.client.post('/auth/me/parental-consent/revoke'),
+    );
+  }
+
+  getParentalConsentManage(token: string): Promise<APIResponse<ParentalConsentInfo>> {
+    return this.call<ParentalConsentInfo>(() =>
+      this.client.get('/auth/parental-consent/manage', { params: { token } }),
+    );
+  }
+
+  verifyParentalConsentManage(
+    token: string,
+  ): Promise<APIResponse<AgeVerificationSessionInfo>> {
+    return this.call<AgeVerificationSessionInfo>(() =>
+      this.client.post('/auth/parental-consent/manage/verify', { token }),
+    );
+  }
+
+  revokeParentalConsentManage(
+    token: string,
+  ): Promise<APIResponse<ParentalConsentInfo>> {
+    return this.call<ParentalConsentInfo>(() =>
+      this.client.post('/auth/parental-consent/manage/revoke', { token }),
+    );
+  }
+
+  createAgeVerificationSession(): Promise<APIResponse<AgeVerificationSessionInfo>> {
+    return this.call<AgeVerificationSessionInfo>(() =>
+      this.client.post('/auth/age-assurance/session', { purpose: 'self' }),
+    );
+  }
+
+  completeAgeVerification(
+    providerSessionId: string,
+  ): Promise<APIResponse<{ status: string; purpose: string }>> {
+    return this.call(() =>
+      this.client.post('/auth/age-assurance/callback', {
+        provider_session_id: providerSessionId,
+      }),
+    );
+  }
+
+  getPaymentRoutes(
+    countryCode: string | null,
+    channel: string,
+    goodsKind: string,
+  ): Promise<APIResponse<PaymentRoutesInfo>> {
+    return this.call<PaymentRoutesInfo>(() =>
+      this.client.get('/billing/payment-routes', {
+        params: {
+          ...(countryCode ? { country_code: countryCode } : {}),
+          channel,
+          goods_kind: goodsKind,
+        },
+      }),
+    );
+  }
+
   async logout(): Promise<void> {
     const sessionId = await SecureStore.getItemAsync('tradefair_session_id');
     if (sessionId && this.accessToken) {
@@ -1442,13 +1585,25 @@ class APIService {
     }
   }
 
-  async startCheckout(planKey: string, provider?: string): Promise<
-    APIResponse<{ provider: string; merchant_reference: string; plan: string; checkout: any }>
+  async startCheckout(
+    planKey: string,
+    provider?: string,
+    channel?: 'web' | 'android' | 'ios',
+  ): Promise<
+    APIResponse<{
+      provider: string;
+      merchant_reference?: string;
+      required_rail?: string;
+      product_id?: string;
+      plan: string;
+      checkout: any;
+    }>
   > {
     try {
       const response = await this.client.post('/billing/checkout', {
         plan_key: planKey,
         ...(provider ? { provider } : {}),
+        ...(channel ? { channel } : {}),
       });
       return { success: true, data: response.data };
     } catch (error) {

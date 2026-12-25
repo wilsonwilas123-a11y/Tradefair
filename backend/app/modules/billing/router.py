@@ -7,7 +7,7 @@ advances **only** through a signature-verified provider webhook.
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, require_admin
@@ -29,15 +29,18 @@ from app.modules.billing.schemas import (
     OverrideOut,
     PlanCreate,
     PlanOut,
+    StoreVerifyRequest,
 )
 from app.modules.billing.service import (
     apply_verified_event,
     audit_trail,
     create_plan,
     list_public_plans,
+    payment_routes,
     revoke_override,
     set_override,
     start_checkout,
+    verify_and_apply_store_purchase,
 )
 
 router = APIRouter(prefix="/billing", tags=["Billing"])
@@ -77,12 +80,48 @@ async def checkout(
 ) -> dict[str, Any]:
     """Start a payment. Changes nothing about access by itself."""
     try:
-        return await start_checkout(db, current_user, payload.plan_key, payload.provider)
+        return await start_checkout(
+            db, current_user, payload.plan_key, payload.provider, payload.channel
+        )
     except PaymentProviderError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     except PaymentProviderNotConfigured as exc:
         # Honest 503 rather than a fake success the app could display.
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+
+@router.get("/payment-routes")
+async def get_payment_routes(
+    country_code: str | None = Query(default=None),
+    channel: str = Query(default="web"),
+    goods_kind: str = Query(default="digital"),
+) -> dict[str, Any]:
+    """Which rail store policy allows for (country, channel, goods_kind).
+
+    Pure policy lookup — no keys required, no state touched. Physical
+    goods always resolve to the external gateway; digital goods on
+    android/ios resolve to Play Billing / Apple IAP (US exceptions when
+    the operator has enabled them)."""
+    return payment_routes(country_code, channel, goods_kind)
+
+
+@router.post("/store/{store}/verify")
+async def verify_store_purchase_endpoint(
+    store: str,
+    payload: StoreVerifyRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Verify a Play/Apple purchase credential with the store and grant.
+
+    The credential is confirmed against the store's server API first;
+    grants go through the verified-event path and are idempotent on the
+    store's transaction reference, so resubmitting cannot double-extend."""
+    if store not in {"google_play", "apple"}:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown store.")
+    return await verify_and_apply_store_purchase(
+        db, current_user, store=store, plan_key=payload.plan_key, credential=payload.credential
+    )
 
 
 async def _apply_webhook(db: AsyncSession, provider_name: str | None,
