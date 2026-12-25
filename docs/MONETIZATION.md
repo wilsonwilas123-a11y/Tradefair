@@ -98,8 +98,10 @@ Delivery companies are admin-registered (`Partner`, kind=`delivery`) with a
 booking records TradeFair's ₦500 fee on top. **Real per-partner API adapters
 are not written yet** — they need each partner's contract + API key/base URL,
 then one adapter per partner behind the existing booking/callback flow.
-This is deliberate: a fake "Glovo booked!" response would be worse than the
-current honest manual-callback flow.
+This is deliberate: a fake "booked!" response would be worse than the
+current honest manual-callback flow. Partner shortlist by region (Shipbubble
+for Nigeria, Sendcloud for Europe, Easyship global, Aramex/Bosta MENA):
+see `docs/LOGISTICS_PARTNERS.md`.
 
 ## Planned (not built yet)
 
