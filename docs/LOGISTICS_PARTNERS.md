@@ -59,12 +59,76 @@ support Nigerian domestic carriers — Sendbox/Shipbubble/GIGL cover that.)
 
 Existing flow (`partners` module): admin creates the `Partner` row → business
 enables it → seller requests delivery on an approved order → status callbacks
-arrive signed with the partner's `webhook_secret`. An API adapter adds, per
-partner: quote (where the aggregator supports it), book/label, tracking sync,
-and callback verification — behind env config, answering honestly
-"not configured" until keys exist (same pattern as Paystack). One `Partner`
-row per aggregator (region = its home market); the ₦500 TradeFair fee is
-added at booking regardless of partner.
+arrive signed with the partner's `webhook_secret`. One `Partner` row per
+aggregator (region = its home market); TradeFair's flat service fee is added
+at booking regardless of partner.
+
+## Implemented: regional API providers
+
+`backend/app/modules/partners/providers.py` — one `ShippingProvider` interface
+(`get_rates`, `create_shipment`, `track`) with an implementation per region,
+routed by the seller business's `country_code`:
+
+| Origin | Provider (Partner slug) | Base URL | Aggregates | Auth |
+|---|---|---|---|---|
+| NG | Shipbubble (`shipbubble`) | `https://app.shipbubble.com/api/v1` (configurable) | GIG, DHL, Kwik, Redstar, Dellyman, Gokada | Bearer |
+| ZA | Bob Go (`bobgo`) | sandbox `https://api.sandbox.bobgo.co.za/v2`; production `https://api.bobgo.co.za/v2` | The Courier Guy, RAM, Fastway, SkyNet, Internet Express; Pargo pickup points + Bob Box lockers | Bearer |
+| EU (AT BE CZ DE DK ES FR GB IE IT NL PL PT SE) | Sendcloud (`sendcloud`) | `https://panel.sendcloud.sc/api/v2` | DHL, DPD, GLS, PostNL, national posts (160+) | Basic (public+secret) |
+| US + all uncovered countries | Easyship (`easyship`) | `https://api.easyship.com/2024-09` | USPS, UPS, FedEx, DHL (550+) | Bearer |
+
+Behaviour:
+
+- **Booking**: seller requests a delivery as before; when the partner is an
+  API provider with a key configured, a shipment is booked via the API, the
+  courier's real rate is stored as the delivery fee, and the external
+  shipment id is recorded. Without a key (or when Sendcloud's live-label
+  guard is off) the booking still succeeds through the manual flow with an
+  event note saying it was not booked via API — never a fake success.
+- **Quotes**: `GET /businesses/{id}/partners/{partner_id}/rates` returns live
+  courier options plus TradeFair's regional service fee; `configured: false`
+  means manual pricing still applies.
+- **Status webhooks**: Shipbubble callbacks are authenticated with their
+  endpoint secret (`SHIPBUBBLE_WEBHOOK_SECRET`, HMAC-SHA512 over the raw body,
+  header `x-ship-signature`) and then move the delivery through the same
+  transition rules as the generic signed callback. Bob Box/Pargo pickup codes
+  pass through `pickup_point_code` at booking.
+- **Sendcloud has no sandbox** — every label call is a real shipment — so
+  `create_shipment` refuses unless `SENDCLOUD_LIVE_LABELS=true`. Rates
+  (`get_rates`) work anytime with keys present.
+- **Bob Go endpoint** is sandbox unless `APP_ENV=production` (or
+  `BOBGO_BASE_URL` is set explicitly).
+
+### TradeFair's delivery service fee (per region)
+
+A flat platform charge layered on top of the real courier rate — *not* the
+courier cost. Priced so it sits at the same local "trivial,
+don't-think-about-it" position everywhere rather than converted from naira
+at an FX rate nobody can predict:
+
+| Region | Fee | Config |
+|---|---|---|
+| Nigeria | ₦200 flat | `DELIVERY_FEE_NG_MINOR=20000` |
+| South Africa | R20 flat | `DELIVERY_FEE_ZA_MINOR=2000` |
+| Europe | €2 flat | `DELIVERY_FEE_EU_MINOR=200` |
+| USA + fallback | $2 flat | `DELIVERY_FEE_US_MINOR=200`, `DELIVERY_FEE_FALLBACK_MINOR=200` |
+
+### Environment keys (test keys by default; live gated)
+
+| Variable | For | Notes |
+|---|---|---|
+| `SHIPBUBBLE_API_KEY`, `SHIPBUBBLE_BASE_URL`, `SHIPBUBBLE_WEBHOOK_SECRET` | Shipbubble | Use the dashboard **test** key until go-live; set the webhook secret to verify callbacks |
+| `BOBGO_API_KEY`, `BOBGO_BASE_URL` | Bob Go | Sandbox base by default; leave `BOBGO_BASE_URL` empty and set `APP_ENV=production` for live |
+| `SENDCLOUD_PUBLIC_KEY`, `SENDCLOUD_SECRET_KEY`, `SENDCLOUD_LIVE_LABELS`, `SENDCLOUD_BASE_URL` | Sendcloud | No sandbox — labels stay off until `SENDCLOUD_LIVE_LABELS=true` |
+| `EASYSHIP_API_KEY`, `EASYSHIP_BASE_URL` | Easyship | Free self-serve key |
+
+Admin setup mirrors the existing flow: create one `Partner` per provider with
+slug `shipbubble` / `bobgo` / `sendcloud` / `easyship` and its home region,
+then set the env keys above. The slugs are the wiring — a partner row with a
+matching slug automatically books through that provider API when configured.
+
+> Provider payload shapes follow each vendor's published contract and are
+> unit-tested against mocked transports (`backend/tests/test_shipping.py`);
+> verify against a real sandbox/test account before live traffic.
 
 ## Recommended integration order
 

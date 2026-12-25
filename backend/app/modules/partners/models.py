@@ -54,9 +54,9 @@ class DeliveryRequest(UUIDPrimaryKeyMixin, Base):
     contact_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
     external_ref: Mapped[str | None] = mapped_column(String(80), nullable=True)
     fee_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    # TradeFair's flat fee on this booking (config PLATFORM_DELIVERY_FEE_MINOR),
-    # on top of the partner's own fee_minor. Set at booking time so later price
-    # changes never rewrite history.
+    # TradeFair's flat service fee on this booking (regional DELIVERY_FEE_*
+    # anchors by seller country), on top of the partner's own fee_minor. Set at
+    # booking time so later price changes never rewrite history.
     platform_fee_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

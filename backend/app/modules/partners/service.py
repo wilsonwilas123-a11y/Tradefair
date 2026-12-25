@@ -12,7 +12,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from datetime import datetime
 
-from app.core.config import get_settings
+from app.modules.partners.providers import (
+    RateParams,
+    ShipmentParams,
+    ShippingError,
+    ShippingNotConfigured,
+    provider_by_slug,
+    regional_service_fee,
+)
 from app.core.time import utc_now
 from app.modules.auth.models import User
 from app.modules.businesses.models import Business
@@ -70,7 +77,8 @@ async def business_partners(db: AsyncSession, business: Business) -> list[dict[s
 
 def _delivery_out(d: DeliveryRequest, partner: Partner, events: list[DeliveryEvent]) -> dict[str, Any]:
     return {"id": d.id, "order_id": d.order_id, "partner": partner.name, "tracking_code": d.tracking_code,
-            "status": d.status, "pickup_address": d.pickup_address, "dropoff_address": d.dropoff_address,
+            "status": d.status, "external_ref": d.external_ref,
+            "pickup_address": d.pickup_address, "dropoff_address": d.dropoff_address,
             "fee_minor": d.fee_minor, "platform_fee_minor": d.platform_fee_minor,
             "total_fee_minor": (d.fee_minor or 0) + (d.platform_fee_minor or 0), "created_at": d.created_at,
             "history": [{"status": e.status, "note": e.note, "at": e.created_at} for e in sorted(events, key=lambda e: e.created_at)]}
@@ -96,15 +104,43 @@ async def request_delivery(db: AsyncSession, business: Business, actor: User, pa
         DeliveryRequest.order_id == order.id, DeliveryRequest.status.in_(["requested", "accepted", "picked_up"])))
     if busy:
         raise HTTPException(409, "This order already has a delivery in progress.")
+    # TradeFair's flat service fee for this booking: priced per seller country
+    # at the same local "don't-think-about-it" position (NGN 200 in Nigeria,
+    # ZAR 20 / EUR 2 / USD 2 elsewhere), not FX-converted. See providers.py.
+    platform_fee_minor, _fee_currency = regional_service_fee(business.country_code)
+    tracking_code = "TFD-" + "".join(secrets.choice(_ALPHABET) for _ in range(10))
+    external_ref: str | None = None
+    courier_fee_minor: int | None = None
+    booking_note = "Requested by seller"
+    provider = provider_by_slug(partner.slug)
+    if provider is not None and provider.configured:
+        params = ShipmentParams(
+            origin_country=business.country_code,
+            destination_country=business.country_code,
+            pickup_address=payload["pickup_address"], dropoff_address=payload["dropoff_address"],
+            contact_phone=payload.get("contact_phone"),
+            weight_kg=payload.get("weight_kg"),
+            pickup_point_code=payload.get("pickup_point_code"),
+            external_reference=tracking_code,
+        )
+        try:
+            shipment = await provider.create_shipment(params)
+            external_ref = shipment.external_id
+            courier_fee_minor = shipment.amount_minor
+            booking_note = f"Booked with {shipment.courier or partner.name} via {provider.slug}"
+        except ShippingNotConfigured as exc:  # incl. Sendcloud live-label guard
+            booking_note = f"{partner.name} not booked via API ({exc}); manual fulfilment"
+        except ShippingError as exc:
+            raise HTTPException(502, f"Delivery booking failed: {exc}") from exc
     d = DeliveryRequest(
         business_id=business.id, partner_id=partner.id, order_id=order.id, created_by=actor.id,
-        tracking_code="TFD-" + "".join(secrets.choice(_ALPHABET) for _ in range(10)),
+        tracking_code=tracking_code, external_ref=external_ref, fee_minor=courier_fee_minor,
         pickup_address=payload["pickup_address"], dropoff_address=payload["dropoff_address"],
         contact_phone=payload.get("contact_phone"),
-        platform_fee_minor=get_settings().PLATFORM_DELIVERY_FEE_MINOR)
+        platform_fee_minor=platform_fee_minor)
     db.add(d)
     await db.flush()
-    db.add(DeliveryEvent(request_id=d.id, status="requested", note="Requested by seller"))
+    db.add(DeliveryEvent(request_id=d.id, status="requested", note=booking_note[:255] or None))
     await db.commit()
     return await _delivery_full(db, d)
 
@@ -142,6 +178,12 @@ async def apply_callback(db: AsyncSession, slug: str, timestamp: str, signature:
         DeliveryRequest.tracking_code == code, DeliveryRequest.partner_id == partner.id))
     if d is None:
         raise HTTPException(404, "Unknown tracking code.")
+    return await _transition(db, partner, d, new, note, external)
+
+
+async def _transition(db: AsyncSession, partner: Partner, d: DeliveryRequest,
+                      new: str, note: str | None, external: str | None) -> dict[str, Any]:
+    """Apply one status move (shared by the generic callback and provider webhooks)."""
     if new == d.status:
         return {"status": d.status, "changed": False}
     if new not in FLOW[d.status]:
@@ -161,7 +203,11 @@ async def apply_callback(db: AsyncSession, slug: str, timestamp: str, signature:
         db.add(OrderEvent(order_id=order.id, status=OrderStatus.SHIPPED, actor_id=None, actor_role="seller",
                           note=f"Picked up by {partner.name}"))
     if new == "delivered":
-        fee = partner.fee_flat_minor + order.total_minor * partner.fee_bps // 10_000
+        # An API booking carries the real courier rate from the provider; manual
+        # partners still bill their configured flat + bps of the order total.
+        fee = d.fee_minor if d.fee_minor is not None else (
+            partner.fee_flat_minor + order.total_minor * partner.fee_bps // 10_000
+        )
         await db.execute(update(DeliveryRequest).where(DeliveryRequest.id == d.id).values(fee_minor=fee))
         db.add(PartnerCharge(partner_id=partner.id, business_id=d.business_id, delivery_request_id=d.id,
                              amount_minor=fee, period=utc_now().strftime("%Y-%m")))
@@ -169,6 +215,72 @@ async def apply_callback(db: AsyncSession, slug: str, timestamp: str, signature:
     from app.modules.communication import service as chat
     await chat.system_message(db, order.buyer_id, order.business_id, order.id, message)
     return {"status": new, "changed": True}
+
+
+async def apply_provider_callback(db: AsyncSession, provider: Any, slug: str,
+                                  body: bytes, headers: dict[str, str]) -> dict[str, Any]:
+    """Provider-signed webhook (e.g. Shipbubble `x-ship-signature`).
+
+    The provider authenticates its own payload; the delivery is then found by
+    the external shipment id recorded at booking and moved through the same
+    transition rules as the generic callback. One opaque 401 for unknown
+    partner or bad signature, like the generic path.
+    """
+    partner = await db.scalar(select(Partner).where(Partner.slug == slug, Partner.is_active.is_(True)))
+    if partner is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid signature.")
+    try:
+        event = provider.verify_webhook(body, headers)
+    except ShippingError as exc:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid signature.") from exc
+    if event is None:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid signature.")
+    new = event.get("status")
+    if new not in FLOW:
+        raise HTTPException(422, "Unknown status.")
+    d = await db.scalar(select(DeliveryRequest).where(
+        DeliveryRequest.external_ref == str(event["external_id"]), DeliveryRequest.partner_id == partner.id))
+    if d is None:
+        raise HTTPException(404, "Unknown shipment.")
+    return await _transition(db, partner, d, new, event.get("note"), str(event["external_id"]))
+
+
+async def delivery_rates(db: AsyncSession, business: Business, partner_id: str, *,
+                         weight_kg: float | None = None, pickup_address: str = "",
+                         dropoff_address: str = "", pickup_point_code: str | None = None) -> dict[str, Any]:
+    """Live courier options for a route, when the partner is an API provider.
+
+    Unconfigured/manual partners answer `configured: false` with no options —
+    the booking flow still works, it just prices by the partner's own fee.
+    """
+    partner = await db.get(Partner, partner_id)
+    link = await db.scalar(select(BusinessPartner.id).where(
+        BusinessPartner.business_id == business.id, BusinessPartner.partner_id == partner_id))
+    if partner is None or not partner.is_active or partner.kind != "delivery" or link is None:
+        raise HTTPException(404, "That delivery partner is not enabled for this business.")
+    fee_minor, fee_currency = regional_service_fee(business.country_code)
+    out: dict[str, Any] = {
+        "provider": partner.slug, "configured": False, "currency": fee_currency,
+        "service_fee_minor": fee_minor, "options": [],
+    }
+    provider = provider_by_slug(partner.slug)
+    if provider is None or not provider.configured:
+        return out
+    out["configured"] = True
+    params = RateParams(
+        origin_country=business.country_code, destination_country=business.country_code,
+        pickup_address=pickup_address, dropoff_address=dropoff_address,
+        weight_kg=weight_kg, pickup_point_code=pickup_point_code,
+    )
+    try:
+        rates = await provider.get_rates(params)
+    except ShippingError as exc:
+        raise HTTPException(502, f"Rates unavailable: {exc}") from exc
+    out["options"] = [
+        {"courier": r.courier, "service": r.service, "amount_minor": r.amount_minor,
+         "currency": r.currency, "eta_days": r.eta_days} for r in rates
+    ]
+    return out
 
 
 async def billing(db: AsyncSession, *, partner_id: str | None, business_id: str | None, period: str) -> dict[str, Any]:

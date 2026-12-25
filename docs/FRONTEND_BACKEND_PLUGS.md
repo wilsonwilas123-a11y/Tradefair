@@ -288,8 +288,11 @@ now states the real 25-questions-a-day limit in all 13 locales.
    (the real market screens already have `SavedItemsPanel`).
 4. **Self-serve seller ads (₦100/day)** — campaign buying + creative sharing
    to WhatsApp status/socials; see `docs/MONETIZATION.md` (Planned).
-5. **Logistics provider adapters** — real partner APIs once contracts/keys
-   exist; booking + ₦500 platform fee + region labels are in place.
+5. **Logistics provider booking** — regional API adapters are in (Shipbubble NG,
+   Bob Go ZA, Sendcloud EU, Easyship US/fallback; regional service fees
+   ₦200/R20/€2/$2), but the app needs a courier-picker on the delivery
+   screen once keys are configured — `GET .../partners/{id}/rates` already
+   returns live options. Manual partner booking keeps working meanwhile.
 6. **Interswitch/Stripe checkout adapters** — same `PaymentProvider`
    interface as Paystack; keys are operator env.
 

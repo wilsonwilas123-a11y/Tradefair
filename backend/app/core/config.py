@@ -167,7 +167,32 @@ class Settings(BaseSettings):
     PLATFORM_FEE_MIN_MINOR: int = 5000       # N50
     PLATFORM_FEE_MAX_MINOR: int = 100000     # N1,000
     # TradeFair's flat fee on every delivery booking, on top of the partner's own fee.
-    PLATFORM_DELIVERY_FEE_MINOR: int = 50000  # N500
+    # Fallback TradeFair service fee per delivery booking (NGN minor). Regional
+    # anchors below override it by seller country — see partners/providers.py.
+    PLATFORM_DELIVERY_FEE_MINOR: int = 20000  # N200
+    # Per-region delivery service fees (minor units of each currency): priced at
+    # the same "trivial, don't-think-about-it" position locally, NOT by FX
+    # conversion of the naira anchor. Placed on top of the real courier rate.
+    DELIVERY_FEE_NG_MINOR: int = 20000   # NGN 200
+    DELIVERY_FEE_ZA_MINOR: int = 2000    # ZAR 20
+    DELIVERY_FEE_EU_MINOR: int = 200     # EUR 2
+    DELIVERY_FEE_US_MINOR: int = 200     # USD 2
+    DELIVERY_FEE_FALLBACK_MINOR: int = 200  # USD 2 via the global fallback provider
+    # Regional shipping providers (keys are server env only; absent = provider
+    # not configured and bookings fall back to the manual partner flow).
+    SHIPBUBBLE_API_KEY: str | None = None
+    SHIPBUBBLE_BASE_URL: str = "https://api.shipbubble.com/v1"
+    SHIPBUBBLE_WEBHOOK_SECRET: str | None = None
+    BOBGO_API_KEY: str | None = None
+    BOBGO_BASE_URL: str | None = None  # default: sandbox unless APP_ENV=production
+    SENDCLOUD_PUBLIC_KEY: str | None = None
+    SENDCLOUD_SECRET_KEY: str | None = None
+    SENDCLOUD_BASE_URL: str = "https://panel.sendcloud.sc/api/v2"
+    # Sendcloud has no sandbox: every announce buys a real label. Label calls
+    # stay refused (manual fallback) until this is explicitly enabled.
+    SENDCLOUD_LIVE_LABELS: bool = False
+    EASYSHIP_API_KEY: str | None = None
+    EASYSHIP_BASE_URL: str = "https://api.easyship.com/2024-09"
     # Chat attachments are stored here. In a container, mount a volume at this path.
     UPLOAD_DIR: str = "./uploads"
     LOGIN_MAX_FAILED_ATTEMPTS: int = 5

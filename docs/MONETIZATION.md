@@ -16,7 +16,7 @@ Seller simultaneously.
 | **Remove Ads** | ₦500/month | `ads:none` — ad slots stop requesting |
 | **Verified Seller** | ₦1,000 one-time | `seller:verified` — badge on listings + verified sellers sort first in default browse |
 | **Order platform fee** | 1% (min ₦50, max ₦1,000) | Marketplace orders paid in-app (`payments` module, config `PLATFORM_FEE_*`) |
-| **Delivery booking fee** | ₦500 flat | Added to every delivery request on top of the partner's own fee (`PLATFORM_DELIVERY_FEE_MINOR`), recorded per booking and reported in partner billing as `platform_fees_minor` |
+| **Delivery booking fee** | ₦200 (NG) / R20 (ZA) / €2 (EU) / $2 (US+fallback) | Flat TradeFair service fee added to every delivery booking on top of the real courier rate, priced per seller country at the same local "don't-think-about-it" position — deliberately *not* FX-converted from ₦200 (`DELIVERY_FEE_*_MINOR`). Recorded per booking and reported in partner billing as `platform_fees_minor` |
 | **Logistics partner commission** | per partner contract | Partner fees exist (`fee_flat_minor` + `fee_bps`); the commission *to* TradeFair is a commercial term with each partner — see Logistics below |
 | **Perks referrals** | partner commission | Offers with disclosure + click tracking (`/perks`) |
 
@@ -95,13 +95,15 @@ release builds show no ad). Debug builds always serve test ads.
 Delivery companies are admin-registered (`Partner`, kind=`delivery`) with a
 `region` label for the area they dominate, their own flat/bps fee, and a
 `webhook_secret` for signed status callbacks. Businesses enable partners;
-booking records TradeFair's ₦500 fee on top. **Real per-partner API adapters
-are not written yet** — they need each partner's contract + API key/base URL,
-then one adapter per partner behind the existing booking/callback flow.
-This is deliberate: a fake "booked!" response would be worse than the
-current honest manual-callback flow. Partner shortlist by region (Shipbubble
-for Nigeria, Sendcloud for Europe, Easyship global, Aramex/Bosta MENA):
-see `docs/LOGISTICS_PARTNERS.md`.
+booking records the regional TradeFair service fee on top. Regional API
+adapters now sit behind that same booking/callback flow — one
+`ShippingProvider` interface (`get_rates` / `create_shipment` / `track`) with
+Shipbubble (Nigeria), Bob Go (South Africa), Sendcloud (Europe) and Easyship
+(US + global fallback), routed by seller country. Keys come from env only;
+an unconfigured provider never fakes a booking — sellers fall back to the
+manual partner flow with an explanatory event note. Sendcloud's real-label
+calls additionally require `SENDCLOUD_LIVE_LABELS=true`. Setup, keys and
+guards: see the implementation section in `docs/LOGISTICS_PARTNERS.md`.
 
 ## Planned (not built yet)
 
@@ -110,7 +112,7 @@ see `docs/LOGISTICS_PARTNERS.md`.
   status/other socials. Needs an ads-campaigns module (creatives, flight
   dates, delivery accounting) on top of the billing checkout.
 - **Interswitch/Stripe adapters** for checkout (see Payments).
-- **Logistics API adapters** per partner (see above).
+- Direct per-partner adapters beyond the four regional aggregators (Aramex/Bosta MENA, Shippit APAC) — see `docs/LOGISTICS_PARTNERS.md`.
 - **Auto-renewing subscriptions** via provider subscription products.
 
 ## Operator checklist to start charging

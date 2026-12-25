@@ -42,6 +42,8 @@ class DeliveryIn(_S):
     pickup_address: str = Field(..., min_length=5, max_length=255)
     dropoff_address: str = Field(..., min_length=5, max_length=255)
     contact_phone: str | None = Field(default=None, max_length=20)
+    weight_kg: float | None = Field(default=None, gt=0, le=1000)
+    pickup_point_code: str | None = Field(default=None, max_length=60)  # Bob Go Pargo/Bob Box point
 
 
 class Settle(_S):
@@ -116,6 +118,23 @@ async def request_delivery(payload: DeliveryIn, ctx: BusinessContext = Depends(r
     return await service.request_delivery(db, ctx.business, user, payload.model_dump())
 
 
+@router.get("/businesses/{business_id}/partners/{partner_id}/rates")
+async def delivery_rates(partner_id: str, weight_kg: float | None = None,
+                         pickup_address: str = "", dropoff_address: str = "",
+                         pickup_point_code: str | None = None,
+                         ctx: BusinessContext = Depends(require_business_access("orders:manage")),
+                         db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Live courier rates when the partner is an API provider (Shipbubble/Bob Go/Sendcloud/Easyship).
+
+    `configured: false` with no options means manual pricing still applies.
+    """
+    return await service.delivery_rates(
+        db, ctx.business, partner_id, weight_kg=weight_kg,
+        pickup_address=pickup_address, dropoff_address=dropoff_address,
+        pickup_point_code=pickup_point_code,
+    )
+
+
 @router.get("/businesses/{business_id}/deliveries")
 async def my_deliveries(ctx: BusinessContext = Depends(require_business_access("orders:manage")),
                         db: AsyncSession = Depends(get_db)) -> list[dict[str, Any]]:
@@ -140,4 +159,15 @@ async def partner_webhook(slug: str, request: Request,
     body = await request.body()
     if len(body) > 8192:
         raise HTTPException(413, "Body too large.")
+    # API providers (Shipbubble today) authenticate with their own signature
+    # scheme; everyone else uses the generic TradeFair callback contract.
+    from app.modules.partners.providers import ShippingProvider, provider_by_slug
+
+    provider = provider_by_slug(slug)
+    if (
+        provider is not None
+        and provider.configured
+        and type(provider).verify_webhook is not ShippingProvider.verify_webhook
+    ):
+        return await service.apply_provider_callback(db, provider, slug, body, dict(request.headers))
     return await service.apply_callback(db, slug, x_tradefair_timestamp, x_tradefair_signature, body)
