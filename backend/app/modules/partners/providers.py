@@ -67,6 +67,12 @@ class RateParams:
     weight_kg: float | None = None
     pickup_point_code: str | None = None  # Bob Go Pargo/Bob Box out-of-home point
     external_reference: str | None = None  # our tracking code
+    # Coordinates captured once by the Maps picker (seller shop pin / buyer
+    # saved address) and reused verbatim — never re-geocoded at booking time.
+    pickup_lat: float | None = None
+    pickup_lng: float | None = None
+    dropoff_lat: float | None = None
+    dropoff_lng: float | None = None
 
 
 @dataclass
@@ -114,6 +120,14 @@ def _amount_minor(payload: dict[str, Any], default_currency: str = "") -> tuple[
         if value is not None:
             return round(float(value) * 100), str(payload.get("currency") or default_currency)
     return None, default_currency
+
+
+def _coords(lat: float | None, lng: float | None) -> dict[str, Any]:
+    """Latitude/longitude pair for an address payload, or {} when either
+    coordinate is unknown (address-string-only rides stay untouched)."""
+    if lat is None or lng is None:
+        return {}
+    return {"latitude": lat, "longitude": lng}
 
 
 class ShippingProvider(ABC):
@@ -216,8 +230,10 @@ class ShipbubbleProvider(ShippingProvider):
     async def get_rates(self, params: RateParams) -> list[Rate]:
         body = {
             "sender_address": {"name": "TradeFair seller", "address": params.pickup_address,
-                               "phone": params.contact_phone or ""},
-            "recipient_address": {"address": params.dropoff_address, "phone": params.contact_phone or ""},
+                               "phone": params.contact_phone or "",
+                               **_coords(params.pickup_lat, params.pickup_lng)},
+            "recipient_address": {"address": params.dropoff_address, "phone": params.contact_phone or "",
+                                  **_coords(params.dropoff_lat, params.dropoff_lng)},
             "weight": params.weight_kg or 1,
             "quantity": 1,
             "item_description": "Order",
@@ -346,8 +362,10 @@ class BobGoProvider(ShippingProvider):
 
     async def get_rates(self, params: RateParams) -> list[Rate]:
         body = {
-            "origin": {"country": params.origin_country, "address": params.pickup_address},
-            "destination": {"country": params.destination_country, "address": params.dropoff_address},
+            "origin": {"country": params.origin_country, "address": params.pickup_address,
+                       **_coords(params.pickup_lat, params.pickup_lng)},
+            "destination": {"country": params.destination_country, "address": params.dropoff_address,
+                            **_coords(params.dropoff_lat, params.dropoff_lng)},
             "parcels": [self._parcel(params)],
         }
         payload = await self._request("POST", f"{self.base_url}{self.RATES_PATH}", headers=self._headers(), json_body=body)
@@ -369,9 +387,11 @@ class BobGoProvider(ShippingProvider):
 
     async def create_shipment(self, params: ShipmentParams) -> Shipment:
         body = {
-            "origin": {"country": params.origin_country, "address": params.pickup_address},
+            "origin": {"country": params.origin_country, "address": params.pickup_address,
+                       **_coords(params.pickup_lat, params.pickup_lng)},
             "destination": {"country": params.destination_country, "address": params.dropoff_address,
-                            "pickup_point_code": params.pickup_point_code},
+                            "pickup_point_code": params.pickup_point_code,
+                            **_coords(params.dropoff_lat, params.dropoff_lng)},
             "parcels": [self._parcel(params)],
             "contact_phone": params.contact_phone,
         }
@@ -461,8 +481,10 @@ class SendcloudProvider(ShippingProvider):
         body = {
             "shipment": {
                 "to": {"name": "Recipient", "address": params.dropoff_address,
-                       "country": params.destination_country},
-                "from": {"address": params.pickup_address, "country": params.origin_country},
+                       "country": params.destination_country,
+                       **_coords(params.dropoff_lat, params.dropoff_lng)},
+                "from": {"address": params.pickup_address, "country": params.origin_country,
+                         **_coords(params.pickup_lat, params.pickup_lng)},
                 "parcels": [{"weight": {"value": params.weight_kg or 1, "unit": "kilogram"}}],
                 "external_reference": params.external_reference,
             }
@@ -519,8 +541,10 @@ class EasyshipProvider(ShippingProvider):
 
     def _addresses(self, params: RateParams) -> dict[str, Any]:
         return {
-            "origin_address": {"country": params.origin_country, "address": params.pickup_address},
-            "destination_address": {"country": params.destination_country, "address": params.dropoff_address},
+            "origin_address": {"country": params.origin_country, "address": params.pickup_address,
+                                 **_coords(params.pickup_lat, params.pickup_lng)},
+            "destination_address": {"country": params.destination_country, "address": params.dropoff_address,
+                                    **_coords(params.dropoff_lat, params.dropoff_lng)},
             "parcels": [{"actual_weight": params.weight_kg or 1}],
         }
 

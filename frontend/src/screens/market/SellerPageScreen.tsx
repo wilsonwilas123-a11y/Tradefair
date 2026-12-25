@@ -7,6 +7,7 @@ import { formatNaira } from '@utils/format';
 import { apiService } from '../../services/api';
 import type { MarketListing, SellerDetail } from '../../services/api';
 import { Button, Chip, Header, styles } from './common';
+import { ShopMap } from '../../maps/ShopMap';
 
 type Props = {
   navigation: NavigationProp<any>;
@@ -48,6 +49,17 @@ export const SellerPageScreen: React.FC<Props> = ({ navigation, route }) => {
                 {seller.verified ? '  ✓' : ''}
               </Text>
               <Text style={styles.muted}>{[seller.city, seller.state].filter(Boolean).join(', ')}</Text>
+              {seller.location_address ? <Text style={styles.muted}>{seller.location_address}</Text> : null}
+              {seller.location_lat != null && seller.location_lng != null ? (
+                <ShopMap
+                  pins={[{
+                    lat: seller.location_lat,
+                    lng: seller.location_lng,
+                    label: seller.location_address ?? seller.name,
+                  }]}
+                  height={180}
+                />
+              ) : null}
               {seller.tagline ? <Text style={styles.text}>{seller.tagline}</Text> : null}
               {seller.announcement ? <Text style={styles.card}>{seller.announcement}</Text> : null}
               {seller.description ? <Text style={styles.text}>{seller.description}</Text> : null}

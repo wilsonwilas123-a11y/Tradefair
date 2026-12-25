@@ -11,6 +11,7 @@ from app.core.deps import (
 )
 from app.db.session import get_db
 from app.modules.auth.models import User
+from app.modules.auth.schemas import SavedLocationIn, SavedLocationOut
 from app.modules.businesses.schemas import (
     BranchCreate,
     BranchOut,
@@ -45,6 +46,7 @@ from app.modules.businesses.service import (
     create_business,
     list_branches,
     list_user_businesses,
+    set_business_location,
     update_business,
 )
 
@@ -113,6 +115,28 @@ async def patch_business(
 ) -> BusinessOut:
     updated = await update_business(db, ctx.business, payload)
     return BusinessOut.model_validate(updated)
+
+
+@router.put("/{business_id}/location", response_model=SavedLocationOut)
+async def put_business_location(
+    payload: SavedLocationIn,
+    ctx: BusinessContext = Depends(require_business_access("business:manage")),
+    db: AsyncSession = Depends(get_db),
+) -> SavedLocationOut:
+    """Save (or move) the shop pin riders collect from.
+
+    The pin is resolved by the Maps picker on the device and stored verbatim;
+    booking reuses it directly. Same guard as PATCH /businesses/{id}: the
+    shop's site is part of the operating record, not its public identity.
+    """
+    updated = await set_business_location(
+        db, ctx.business, lat=payload.lat, lng=payload.lng,
+        formatted_address=payload.formatted_address,
+    )
+    return SavedLocationOut(
+        lat=updated.location_lat, lng=updated.location_lng,
+        formatted_address=updated.location_address or "",
+    )
 
 
 @router.get("/{business_id}/onboarding", response_model=OnboardingStatusOut)

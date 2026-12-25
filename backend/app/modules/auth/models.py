@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, false
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.time import utc_now
@@ -30,6 +30,15 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     tracking_consent_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+    # Default delivery address, captured once with the Google Maps location
+    # picker (signup / profile) as coordinates plus Google's formatted
+    # address. Saved verbatim and reused at shipment time — nothing on the
+    # server re-geocodes it. One address for now; multiple saved addresses
+    # later move this to its own table without changing the picker contract.
+    default_delivery_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    default_delivery_lng: Mapped[float | None] = mapped_column(Float, nullable=True)
+    default_delivery_address: Mapped[str | None] = mapped_column(String(512), nullable=True)
 
     # Pending phone-link verification (OTP)
     pending_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)

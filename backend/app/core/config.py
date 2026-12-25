@@ -191,6 +191,13 @@ class Settings(BaseSettings):
     # Sendcloud has no sandbox: every announce buys a real label. Label calls
     # stay refused (manual fallback) until this is explicitly enabled.
     SENDCLOUD_LIVE_LABELS: bool = False
+    # Google Maps Platform key for the same project the app embeds
+    # (EXPO_PUBLIC_GOOGLE_MAPS_API_KEY). The backend does not call Google
+    # today — coordinates arrive resolved from the picker and are stored —
+    # so this is recorded here for any future server-side geocoding/audit and
+    # to keep one env var naming the project. Restrict it in the Cloud
+    # Console to Maps JavaScript API, Places API (New) and Geocoding API.
+    GOOGLE_MAPS_API_KEY: str = ""
     EASYSHIP_API_KEY: str | None = None
     EASYSHIP_BASE_URL: str = "https://api.easyship.com/2024-09"
     # Chat attachments are stored here. In a container, mount a volume at this path.

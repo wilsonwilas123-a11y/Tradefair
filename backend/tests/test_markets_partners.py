@@ -186,7 +186,8 @@ async def test_partner_consent_and_insight_payloads_match_the_app(client, sessio
     assert booked.status_code == 201, booked.text
     assert set(booked.json()) == {"id", "order_id", "partner", "tracking_code", "status", "pickup_address",
                                   "dropoff_address", "fee_minor", "platform_fee_minor", "total_fee_minor",
-                                  "created_at", "history", "external_ref"}
+                                  "created_at", "history", "external_ref",
+                                  "pickup_lat", "pickup_lng", "dropoff_lat", "dropoff_lng"}
     assert set(booked.json()["history"][0]) == {"status", "note", "at"}
     # The screen only labels a fee once it exists, so it must still be null mid-flight.
     assert booked.json()["status"] == "requested" and booked.json()["fee_minor"] is None

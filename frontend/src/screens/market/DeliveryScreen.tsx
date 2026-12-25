@@ -18,6 +18,7 @@ import { typography, useTradeFairColors } from '@theme';
 import { apiService } from '../../services/api';
 import type { DeliveryPartner, DeliveryRequestOut } from '../../services/api';
 import { addressLooksValid, deliveryFeeMinor, deliveryStatusLabel, formatMinor, isInFlight } from '../../utils/delivery';
+import { ShopMap } from '../../maps/ShopMap';
 
 interface Props { navigation: NavigationProp<any>; businessId: string; orderId?: string; orderTotalMinor?: number }
 
@@ -201,6 +202,21 @@ export const DeliveryScreen: React.FC<Props> = ({ navigation, businessId, orderI
                 {j.tracking_code} · {j.dropoff_address}
                 {j.fee_minor !== null ? ` · charged ${formatMinor(j.fee_minor)}` : ''}
               </Text>
+              {/* Live jobs get pins (pickup + drop-off) from the coordinates
+                  snapshotted at booking; finished jobs keep the text trail. */}
+              {isInFlight(j.status) && (j.pickup_lat != null || j.dropoff_lat != null) && (
+                <ShopMap
+                  height={150}
+                  pins={[
+                    ...(j.pickup_lat != null && j.pickup_lng != null
+                      ? [{ lat: j.pickup_lat, lng: j.pickup_lng, label: `Pickup · ${j.pickup_address}` }]
+                      : []),
+                    ...(j.dropoff_lat != null && j.dropoff_lng != null
+                      ? [{ lat: j.dropoff_lat, lng: j.dropoff_lng, label: `Drop-off · ${j.dropoff_address}` }]
+                      : []),
+                  ]}
+                />
+              )}
               {j.history.length > 0 && (
                 <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
                   {j.history.map((h) => deliveryStatusLabel(h.status)).join(' → ')}

@@ -5,6 +5,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MaterialIcons } from '@expo/vector-icons';
 import { typography, useTradeFairColors } from '@theme';
 import { apiService, type User } from '../services/api';
+import { LocationPicker } from '../maps/LocationPicker';
+import type { SavedLocation } from '../maps/html';
 
 const interests = ['Food & Groceries', 'Hospitality', 'Electronics', 'Fashion', 'Home Craft'];
 interface Props { user: User | null; onComplete: () => void; onBusiness: () => void; onNameChange: (name: string) => void }
@@ -12,6 +14,13 @@ export function BuyerProfileSetupScreen({ user, onComplete, onBusiness, onNameCh
   const c = useTradeFairColors();
   const [name, setName] = useState(user?.full_name ?? '');
   const [location, setLocation] = useState('');
+  // Default delivery address pinned on the map. Initialized from the saved
+  // server value so reopening setup shows the pin already dropped.
+  const [pin, setPin] = useState<SavedLocation | null>(
+    user?.default_delivery_lat != null && user?.default_delivery_lng != null && user?.default_delivery_address
+      ? { lat: user.default_delivery_lat, lng: user.default_delivery_lng, formatted_address: user.default_delivery_address }
+      : null,
+  );
   const [chosen, setChosen] = useState<string[]>([]);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -34,7 +43,14 @@ export function BuyerProfileSetupScreen({ user, onComplete, onBusiness, onNameCh
         if (!res.success) { setError(res.error ?? 'Could not save your name.'); return; }
         onNameChange(name.trim());
       }
-      await AsyncStorage.setItem(key, JSON.stringify({ location: location.trim(), interests: chosen }));
+      // Pin resolved -> save as the account's default delivery address. The
+      // server stores it verbatim and reuses it at checkout/booking; the
+      // device copy below keeps the old behaviour when no pin was dropped.
+      if (pin) {
+        const saved = await apiService.setDeliveryAddress(pin);
+        if (!saved.success) { setError(saved.error ?? 'Could not save your delivery address.'); return; }
+      }
+      await AsyncStorage.setItem(key, JSON.stringify({ location: pin?.formatted_address ?? location.trim(), interests: chosen }));
       setReady(true);
     } catch { setError('Could not save your preferences. Please try again.'); }
     finally { setBusy(false); }
@@ -52,8 +68,8 @@ export function BuyerProfileSetupScreen({ user, onComplete, onBusiness, onNameCh
       <Text style={[typography.headlineMd, { color: c.onSurface }]}>You’re ready to trade{name ? ', ' + name.split(' ')[0] : ''}!</Text>
       <Text style={[typography.bodyMd, { color: c.onSurfaceVariant }]}>Explore the marketplace and source products from sellers.</Text>
       <View style={[s.info, { backgroundColor: c.field }]}>
-        <Text style={[typography.labelMd, { color: c.onSurfaceVariant }]}>Market Hub</Text>
-        <Text style={[typography.titleMd, { color: c.onSurface }]}>{location || 'Not selected'}</Text>
+        <Text style={[typography.labelMd, { color: c.onSurfaceVariant }]}>Default delivery address</Text>
+        <Text style={[typography.titleMd, { color: c.onSurface }]}>{pin?.formatted_address || location || 'Not selected'}</Text>
         <Text style={[typography.labelMd, { color: c.onSurfaceVariant }]}>Interests</Text>
         <Text style={[typography.bodyMd, { color: c.onSurface }]}>{chosen.join(' · ') || 'Not selected'}</Text>
       </View>
@@ -64,10 +80,16 @@ export function BuyerProfileSetupScreen({ user, onComplete, onBusiness, onNameCh
     </View> : <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
       <Text style={[typography.headlineMd, { color: c.onSurface }]}>Set up your profile</Text>
       <Text style={[typography.bodyMd, { color: c.onSurfaceVariant }]}>Help local sellers know where to reach you.</Text>
-      {([['Full name or business name', name, setName], ['Primary market hub', location, setLocation]] as const).map(([label, value, set]) =>
-        <View key={label} style={s.field}><Text style={[typography.labelLg, { color: c.onSurface }]}>{label}</Text>
-          <TextInput value={value} onChangeText={set} placeholder={label === 'Primary market hub' ? 'e.g. Ikeja, Lagos' : label}
-            placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} /></View>)}
+      <View style={s.field}><Text style={[typography.labelLg, { color: c.onSurface }]}>Full name or business name</Text>
+        <TextInput value={name} onChangeText={setName} placeholder="Full name or business name"
+          placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} /></View>
+      <LocationPicker
+        label="Default delivery address"
+        value={pin}
+        onChange={setPin}
+        manualAddress={location}
+        onManualAddress={setLocation}
+      />
       {!!user?.phone && <View style={s.field}><Text style={[typography.labelLg, { color: c.onSurface }]}>WhatsApp / Phone number</Text>
         <Text style={[typography.bodyMd, { color: c.onSurfaceVariant }]}>{user.phone}</Text></View>}
       <Text style={[typography.labelLg, { color: c.onSurface }]}>Categories you care about</Text>

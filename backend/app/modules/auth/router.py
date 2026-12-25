@@ -33,6 +33,8 @@ from app.modules.auth.schemas import (
     RegisterRequest,
     SessionOut,
     TokenResponse,
+    SavedLocationIn,
+    SavedLocationOut,
     TrackingConsentIn,
     UserOut,
     is_under_18,
@@ -56,6 +58,7 @@ from app.modules.auth.service import (
     update_profile,
     verify_phone_link_otp,
     verify_user_pin,
+    set_delivery_address,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -359,6 +362,27 @@ async def set_tracking_consent(
         else None,
         "entitlements": decision.as_public_dict(),
     }
+
+
+@router.put("/me/delivery-address", response_model=SavedLocationOut)
+async def set_my_delivery_address(
+    payload: SavedLocationIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SavedLocationOut:
+    """Save the caller's default delivery address (one for now).
+
+    The Maps picker already resolved the pin to {lat, lng, formatted_address};
+    it is stored verbatim and reused at shipment time — never re-geocoded.
+    """
+    updated = await set_delivery_address(
+        db, current_user, lat=payload.lat, lng=payload.lng,
+        formatted_address=payload.formatted_address,
+    )
+    return SavedLocationOut(
+        lat=updated.default_delivery_lat, lng=updated.default_delivery_lng,
+        formatted_address=updated.default_delivery_address or "",
+    )
 
 
 @router.get("/sessions", response_model=list[SessionOut])

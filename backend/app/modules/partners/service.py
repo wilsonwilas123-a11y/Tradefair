@@ -79,6 +79,8 @@ def _delivery_out(d: DeliveryRequest, partner: Partner, events: list[DeliveryEve
     return {"id": d.id, "order_id": d.order_id, "partner": partner.name, "tracking_code": d.tracking_code,
             "status": d.status, "external_ref": d.external_ref,
             "pickup_address": d.pickup_address, "dropoff_address": d.dropoff_address,
+            "pickup_lat": d.pickup_lat, "pickup_lng": d.pickup_lng,
+            "dropoff_lat": d.dropoff_lat, "dropoff_lng": d.dropoff_lng,
             "fee_minor": d.fee_minor, "platform_fee_minor": d.platform_fee_minor,
             "total_fee_minor": (d.fee_minor or 0) + (d.platform_fee_minor or 0), "created_at": d.created_at,
             "history": [{"status": e.status, "note": e.note, "at": e.created_at} for e in sorted(events, key=lambda e: e.created_at)]}
@@ -108,6 +110,14 @@ async def request_delivery(db: AsyncSession, business: Business, actor: User, pa
     # at the same local "don't-think-about-it" position (NGN 200 in Nigeria,
     # ZAR 20 / EUR 2 / USD 2 elsewhere), not FX-converted. See providers.py.
     platform_fee_minor, _fee_currency = regional_service_fee(business.country_code)
+    # Saved coordinates, resolved once at signup/profile time by the Maps
+    # picker: the seller's shop pin for pickup, the buyer's default delivery
+    # address for drop-off. Passed straight to the courier API and snapshotted
+    # on the job — addresses are never re-geocoded at booking time.
+    buyer = await db.get(User, order.buyer_id)
+    pickup_lat, pickup_lng = business.location_lat, business.location_lng
+    dropoff_lat = buyer.default_delivery_lat if buyer else None
+    dropoff_lng = buyer.default_delivery_lng if buyer else None
     tracking_code = "TFD-" + "".join(secrets.choice(_ALPHABET) for _ in range(10))
     external_ref: str | None = None
     courier_fee_minor: int | None = None
@@ -122,6 +132,8 @@ async def request_delivery(db: AsyncSession, business: Business, actor: User, pa
             weight_kg=payload.get("weight_kg"),
             pickup_point_code=payload.get("pickup_point_code"),
             external_reference=tracking_code,
+            pickup_lat=pickup_lat, pickup_lng=pickup_lng,
+            dropoff_lat=dropoff_lat, dropoff_lng=dropoff_lng,
         )
         try:
             shipment = await provider.create_shipment(params)
@@ -136,6 +148,7 @@ async def request_delivery(db: AsyncSession, business: Business, actor: User, pa
         business_id=business.id, partner_id=partner.id, order_id=order.id, created_by=actor.id,
         tracking_code=tracking_code, external_ref=external_ref, fee_minor=courier_fee_minor,
         pickup_address=payload["pickup_address"], dropoff_address=payload["dropoff_address"],
+        pickup_lat=pickup_lat, pickup_lng=pickup_lng, dropoff_lat=dropoff_lat, dropoff_lng=dropoff_lng,
         contact_phone=payload.get("contact_phone"),
         platform_fee_minor=platform_fee_minor)
     db.add(d)
@@ -271,6 +284,7 @@ async def delivery_rates(db: AsyncSession, business: Business, partner_id: str, 
         origin_country=business.country_code, destination_country=business.country_code,
         pickup_address=pickup_address, dropoff_address=dropoff_address,
         weight_kg=weight_kg, pickup_point_code=pickup_point_code,
+        pickup_lat=business.location_lat, pickup_lng=business.location_lng,
     )
     try:
         rates = await provider.get_rates(params)

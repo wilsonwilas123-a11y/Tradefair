@@ -220,6 +220,8 @@ def _seller_out(b: Business, count: int, detail: bool = False) -> dict[str, Any]
     out = {"seller_code": b.seller_code, "name": b.name, "category": b.category,
            "operating_type": b.operating_type, "city": b.city, "state": b.state,
            "tagline": b.tagline, "logo_url": b.logo_url, "listings": count,
+           "location_lat": b.location_lat, "location_lng": b.location_lng,
+           "location_address": b.location_address,
            "verified": b.verification_status == "verified"}
     if detail:
         out.update(description=b.description, cover_image_url=b.cover_image_url,

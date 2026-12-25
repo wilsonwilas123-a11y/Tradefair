@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.time import utc_now
@@ -51,6 +51,13 @@ class DeliveryRequest(UUIDPrimaryKeyMixin, Base):
     status: Mapped[str] = mapped_column(String(12), default="requested", nullable=False)
     pickup_address: Mapped[str] = mapped_column(String(255), nullable=False)
     dropoff_address: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Coordinates snapshot taken at booking from the seller's shop pin and the
+    # buyer's saved default address, so pickup/drop-off pins stay stable on
+    # screens even if either side later changes their saved location.
+    pickup_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pickup_lng: Mapped[float | None] = mapped_column(Float, nullable=True)
+    dropoff_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    dropoff_lng: Mapped[float | None] = mapped_column(Float, nullable=True)
     contact_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
     external_ref: Mapped[str | None] = mapped_column(String(80), nullable=True)
     fee_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)

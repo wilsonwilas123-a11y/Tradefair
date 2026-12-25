@@ -24,6 +24,8 @@ import {
 import { logRecEvent } from './reclog';
 import { readThrough } from './cache';
 import { clampOccurredAt, type OpKind, type OutboxOp } from '../utils/outbox';
+import type { SavedLocation } from '../maps/html';
+export type { SavedLocation };
 
 // API configuration
 // Android emulator: 10.0.2.2 maps to host machine's localhost
@@ -84,6 +86,10 @@ export interface User {
   is_under_18?: boolean;
   has_pin: boolean;
   avatar_url: string | null;
+  /** Saved default delivery address from the Maps picker; null until pinned. */
+  default_delivery_lat?: number | null;
+  default_delivery_lng?: number | null;
+  default_delivery_address?: string | null;
   google_id: string | null;
   apple_id: string | null;
   created_at: string;
@@ -478,6 +484,12 @@ export interface DeliveryRequestOut {
   status: string;
   pickup_address: string;
   dropoff_address: string;
+  /** Coordinates snapshotted at booking (seller pin / buyer default address). */
+  pickup_lat?: number | null;
+  pickup_lng?: number | null;
+  dropoff_lat?: number | null;
+  dropoff_lng?: number | null;
+  external_ref?: string | null;
   /** Set when the job is delivered, which is when the partner is charged. Null until then. */
   fee_minor: number | null;
   created_at: string;
@@ -607,6 +619,10 @@ export interface SellerSummary {
   tagline: string | null;
   listings: number;
   verified: boolean;
+  /** Shop pin from the Maps picker; null until the seller drops one. */
+  location_lat?: number | null;
+  location_lng?: number | null;
+  location_address?: string | null;
 }
 
 export interface SellerDetail extends SellerSummary {
@@ -914,6 +930,9 @@ export interface BusinessProfile {
   market_name?: string | null;
   street_name?: string | null;
   line_block?: string | null;
+  location_lat?: number | null;
+  location_lng?: number | null;
+  location_address?: string | null;
   created_at: string;
 }
 
@@ -1402,6 +1421,14 @@ class APIService {
         ...(data.marketName ? { market_name: data.marketName } : {}),
         ...(data.streetName ? { street_name: data.streetName } : {}),
         ...(data.lineBlock ? { line_block: data.lineBlock } : {}),
+        // Shop pin from the Maps picker; all three together or none (server enforces).
+        ...(data.location
+          ? {
+              location_lat: data.location.lat,
+              location_lng: data.location.lng,
+              location_address: data.location.formatted_address,
+            }
+          : {}),
       });
 
       return {
@@ -1499,6 +1526,33 @@ class APIService {
   async updateProfile(patch: ProfileUpdate): Promise<APIResponse<User>> {
     try {
       const response = await this.client.patch('/auth/me', patch);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /**
+   * Save the buyer's default delivery address — coordinates + formatted
+   * address resolved by the Maps picker. Stored verbatim server-side and
+   * reused at shipment time; never re-geocoded.
+   */
+  async setDeliveryAddress(location: SavedLocation): Promise<APIResponse<SavedLocation>> {
+    try {
+      const response = await this.client.put('/auth/me/delivery-address', location);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /**
+   * Save (or move) a business's shop pin — where riders collect from.
+   * Same verbatim {lat, lng, formatted_address} contract as the buyer side.
+   */
+  async setBusinessLocation(businessId: string, location: SavedLocation): Promise<APIResponse<SavedLocation>> {
+    try {
+      const response = await this.client.put(`/businesses/${businessId}/location`, location);
       return { success: true, data: response.data };
     } catch (error) {
       return this.handleError(error);

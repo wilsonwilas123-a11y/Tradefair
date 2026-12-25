@@ -130,6 +130,39 @@ matching slug automatically books through that provider API when configured.
 > unit-tested against mocked transports (`backend/tests/test_shipping.py`);
 > verify against a real sandbox/test account before live traffic.
 
+## Locations: capture once, reuse at booking
+
+Shipping needs coordinates, but the backend never geocodes. Both sides of a
+delivery carry a pin resolved once by the Google Maps location picker
+(Places suggestions + Geocoding, in a WebView — `frontend/src/maps/`):
+
+- **Sellers**: shop pin at business setup (optional) or later via
+  `PUT /businesses/{id}/location` → `businesses.location_lat/lng/address`.
+  The free-text market/street/LGA fields remain the human directions; the
+  pin is where on the map. Exposed on seller payloads for buyer-facing maps.
+- **Buyers**: default delivery address at profile setup via
+  `PUT /auth/me/delivery-address` → `users.default_delivery_lat/lng/address`
+  (one address for now; the picker contract allows many later).
+
+At booking, `request_delivery` passes the saved coordinates straight into
+`ShipmentParams` (all four providers include `latitude`/`longitude` in their
+address payloads) and snapshots them on the delivery row
+(`pickup_lat/lng`, `dropoff_lat/lng`). Street-address strings fall back to
+the saved formatted address — no re-geocoding anywhere on the server.
+
+Map display reuses the same coordinates: `ShopMap` on the seller page (shop
+pin) and on live delivery jobs in the seller delivery screen (pickup +
+drop-off pins). If the Maps script cannot load, the picker degrades to
+manual address text and maps render pin labels as plain text — never a
+fake map.
+
+Cost controls in `LocationPicker`: 300ms-debounced autocomplete,
+AutocompleteSessionTokens rotated per selection, and saved pins are never
+re-geocoded. The demo key works with no billing for now; before production,
+swap in a Standard key restricted to Maps JavaScript API + Places API (New)
++ Geocoding API (by app ID, with daily quota caps) via
+`EXPO_PUBLIC_GOOGLE_MAPS_API_KEY` (backend twin: `GOOGLE_MAPS_API_KEY`).
+
 ## Recommended integration order
 
 1. **Shipbubble** (Nigeria) — home market, one key, broadest local coverage.

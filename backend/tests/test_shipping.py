@@ -158,11 +158,16 @@ async def test_bobgo_rates_and_pickup_point(monkeypatch) -> None:
     provider = BobGoProvider(settings=settings, transport=_mock(handler))
     params = RateParams(origin_country="ZA", destination_country="ZA",
                         pickup_address="1 Adderley St, Cape Town", dropoff_address="2 Kloof St",
-                        weight_kg=1.5, pickup_point_code="PARGO-42")
+                        weight_kg=1.5, pickup_point_code="PARGO-42",
+                        pickup_lat=-33.925, pickup_lng=18.424,
+                        dropoff_lat=-29.858, dropoff_lng=31.021)
     rates = await provider.get_rates(params)
     assert rates[0].courier == "The Courier Guy" and rates[0].amount_minor == 8500
     sent = json.loads(seen["req"].content)
     assert sent["parcels"][0]["pickup_point_code"] == "PARGO-42"
+    # Saved picker coordinates ride along verbatim — never re-geocoded server-side.
+    assert sent["origin"]["latitude"] == -33.925 and sent["origin"]["longitude"] == 18.424
+    assert sent["destination"]["latitude"] == -29.858 and sent["destination"]["longitude"] == 31.021
     assert str(seen["req"].url).startswith(BobGoProvider.SANDBOX_URL)
 
 

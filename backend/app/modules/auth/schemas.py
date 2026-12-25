@@ -69,6 +69,33 @@ class TrackingConsentIn(BaseModel):
     granted: StrictBool
 
 
+class SavedLocationIn(BaseModel):
+    """A place resolved by the Google Maps picker: coordinates plus the
+    formatted address Google returned. Shared by the buyer's default delivery
+    address and the seller's shop pin — the app resolves once, the server
+    stores verbatim and never re-geocodes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lat: float = Field(..., ge=-90, le=90)
+    lng: float = Field(..., ge=-180, le=180)
+    formatted_address: str = Field(..., min_length=1, max_length=512)
+
+    @field_validator("formatted_address")
+    @classmethod
+    def _address_not_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("formatted_address must not be blank.")
+        return cleaned
+
+
+class SavedLocationOut(BaseModel):
+    lat: float
+    lng: float
+    formatted_address: str
+
+
 # Dial codes for supported countries (ISO-3166 alpha-2 -> calling code).
 _DIAL_CODES: dict[str, str] = {
     "NG": "234",
@@ -269,6 +296,11 @@ class UserOut(BaseModel):
     is_admin: bool = False
     has_pin: bool = False
     avatar_url: str | None = None
+    # The buyer's saved default delivery address (one for now), exactly as the
+    # Maps picker resolved it. Null until the user drops a pin.
+    default_delivery_lat: float | None = None
+    default_delivery_lng: float | None = None
+    default_delivery_address: str | None = None
     google_id: str | None = None
     apple_id: str | None = None
     created_at: datetime

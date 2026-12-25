@@ -3,7 +3,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.modules.auth.schemas import _EMAIL_RE
+from app.modules.auth.schemas import _EMAIL_RE, SavedLocationIn
 
 from app.modules.businesses.models import OperatingType, ShopPosition, VerificationStatus
 
@@ -59,6 +59,16 @@ class BusinessCreate(BaseModel):
     market_name: str | None = Field(default=None, max_length=160)
     street_name: str | None = Field(default=None, max_length=160)
     line_block: str | None = Field(default=None, max_length=80)
+    # Shop pin from the Maps picker at setup (optional; settable later via
+    # PUT /businesses/{id}/location). All three together or none.
+    location_lat: float | None = Field(default=None, ge=-90, le=90)
+    location_lng: float | None = Field(default=None, ge=-180, le=180)
+    location_address: str | None = Field(default=None, max_length=512)
+
+    @model_validator(mode="after")
+    def _location_complete(self):
+        check_location_complete(self.location_lat, self.location_lng, self.location_address)
+        return self
 
     @model_validator(mode="after")
     def _site_matches_position(self):
@@ -68,6 +78,17 @@ class BusinessCreate(BaseModel):
         self.market_name, self.street_name = market, street
         self.line_block = (self.line_block or "").strip() or None
         return self
+
+
+def check_location_complete(lat: float | None, lng: float | None, address: str | None) -> None:
+    """A saved shop pin is all-or-nothing: coordinates without the formatted
+    address (or the reverse) cannot be reused at booking time, so a partial
+    pin is refused here rather than stored half-usable."""
+    values = (lat, lng, (address or "").strip() or None)
+    if any(v is not None for v in values) and any(v is None for v in values):
+        raise ValueError(
+            "A shop location pin needs latitude, longitude and formatted address together."
+        )
 
 
 # Columns the backend derives from real events: hiring someone sets
@@ -130,6 +151,15 @@ class BusinessUpdate(BaseModel):
     market_name: str | None = Field(default=None, max_length=160)
     street_name: str | None = Field(default=None, max_length=160)
     line_block: str | None = Field(default=None, max_length=80)
+    # Shop pin (see BusinessCreate). Sending all three nulls clears the pin.
+    location_lat: float | None = Field(default=None, ge=-90, le=90)
+    location_lng: float | None = Field(default=None, ge=-180, le=180)
+    location_address: str | None = Field(default=None, max_length=512)
+
+    @model_validator(mode="after")
+    def _location_complete(self):
+        check_location_complete(self.location_lat, self.location_lng, self.location_address)
+        return self
 
     @model_validator(mode="after")
     def _site_matches_position(self):
@@ -254,6 +284,9 @@ class BusinessOut(BaseModel):
     market_name: str | None = None
     street_name: str | None = None
     line_block: str | None = None
+    location_lat: float | None = None
+    location_lng: float | None = None
+    location_address: str | None = None
     currency: str
     timezone: str
     verification_status: VerificationStatus

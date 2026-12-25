@@ -84,6 +84,9 @@ def to_user_out(user: User, decision: EntitlementDecision | None = None) -> User
         is_admin=user.is_admin,
         has_pin=user.pin_hash is not None,
         avatar_url=user.avatar_url,
+        default_delivery_lat=user.default_delivery_lat,
+        default_delivery_lng=user.default_delivery_lng,
+        default_delivery_address=user.default_delivery_address,
         google_id=user.google_id,
         apple_id=user.apple_id,
         created_at=user.created_at,
@@ -1051,6 +1054,21 @@ async def authenticate_oauth_user(
         await db.flush()
 
     return await _issue_session_tokens(db, user, payload.device_name, ip_address)
+
+
+async def set_delivery_address(db: AsyncSession, user: User, *, lat: float, lng: float,
+                                 formatted_address: str) -> User:
+    """Save the buyer's default delivery address, resolved by the Maps picker.
+
+    Stored verbatim (coordinates + formatted address) and reused at shipment
+    time — the server never re-geocodes a saved address.
+    """
+    user.default_delivery_lat = lat
+    user.default_delivery_lng = lng
+    user.default_delivery_address = formatted_address
+    await db.commit()
+    await db.refresh(user)
+    return user
 
 
 async def update_profile(db: AsyncSession, user: User, payload: "ProfileUpdate") -> User:
