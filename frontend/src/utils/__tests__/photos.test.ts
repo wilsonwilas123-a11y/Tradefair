@@ -1,4 +1,4 @@
-import { captureTimeFromExif } from '../photos';
+import { cameraIdentityFromExif, captureTimeFromExif } from '../photos';
 
 describe('captureTimeFromExif', () => {
   it('reads the camera DateTimeOriginal in EXIF format', () => {
@@ -36,5 +36,18 @@ describe('captureTimeFromExif', () => {
     expect(captureTimeFromExif({ DateTimeOriginal: 'not a date' })).toBeNull();
     expect(captureTimeFromExif({ DateTimeOriginal: 0 })).toBeNull();
     expect(captureTimeFromExif({ Make: 'CamPhone' })).toBeNull();
+  });
+});
+
+describe('cameraIdentityFromExif', () => {
+  it('reads Make/Model from picker EXIF', () => {
+    expect(cameraIdentityFromExif({ Make: 'Samsung', Model: 'SM-S918B' }))
+      .toEqual({ make: 'Samsung', model: 'SM-S918B' });
+  });
+
+  it('is null-safe and strips control characters', () => {
+    expect(cameraIdentityFromExif(null)).toEqual({ make: null, model: null });
+    expect(cameraIdentityFromExif({ Make: 42, Model: '  Pixel 8  ' }))
+      .toEqual({ make: null, model: 'Pixel 8' });
   });
 });

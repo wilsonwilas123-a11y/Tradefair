@@ -202,7 +202,8 @@ async def test_photos_upload_validate_and_follow_visibility(client) -> None:
     # JPEG magic over junk: passes the byte check, dies at decode — even with a
     # fresh capture time claimed alongside.
     now_iso = datetime.now(timezone.utc).isoformat()
-    fake = await client.post(url, headers=headers(tok), data={"captured_at": now_iso},
+    fake = await client.post(url, headers=headers(tok),
+                             data={"captured_at": now_iso, "exif_make": "CamPhone", "exif_model": "CamPhone 12"},
                              files={"file": ("a.jpg", b"\xff\xd8\xff" + b"\x00" * 40, "image/jpeg")})
     assert fake.status_code == 415, fake.text
     # No capture time anywhere (a gallery pick the picker re-encoded): refused.

@@ -131,21 +131,79 @@ def camera_capture_time(data: bytes) -> datetime | None:
     return None
 
 
+def _exif_tag(data: bytes, tag: int) -> str | None:
+    try:
+        with Image.open(BytesIO(data)) as image:
+            exif = image.getexif()
+            value = exif.get(tag) if exif else None
+    except (UnidentifiedImageError, OSError, ValueError):
+        return None
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", "ignore")
+    text = str(value).strip() if value is not None else ""
+    return text or None
+
+
+def device_model(data: bytes) -> str | None:
+    """'<Make> <Model>' from the file's EXIF — the camera that took it, when
+    the file is willing to say. Recorded on every stored photo so a seller's
+    photoshoot history is auditable (and inconsistent devices stand out)."""
+    make, model = _exif_tag(data, 271), _exif_tag(data, 272)
+    combined = " ".join(part for part in (make, model) if part)
+    return combined or None
+
+
+_PLACEHOLDER_CAMERAS = ("", "unknown", "virtual", "generic", "emulator", "camera", "obs")
+
+
+def _placeholder_camera(make: str | None, model: str | None) -> bool:
+    """Virtual cameras, emulators and EXIF-wiping tools share a tell: no real
+    camera identity. A genuine phone camera names its make and/or model
+    (some OEMs leave one of the two blank), so refusal needs either a
+    positive virtual tell or *no* real name at all."""
+    make_l = (make or "").strip().lower()
+    model_l = (model or "").strip().lower()
+    virtual_marks = ("emulator", "virtual", "sdk built", "vbox", "qemu")
+    if any(mark in model_l or mark in make_l for mark in virtual_marks):
+        return True
+    real_make = make_l not in _PLACEHOLDER_CAMERAS
+    real_model = model_l not in _PLACEHOLDER_CAMERAS
+    return not (real_make or real_model)
+
+
 def require_fresh_camera_capture(data: bytes, captured_at: str | None = None, *,
+                                 exif_make: str | None = None, exif_model: str | None = None,
                                  now: datetime | None = None) -> datetime:
     """Prove a product photo was freshly taken, not picked from a gallery.
 
     The file's own EXIF timestamp is authoritative when present. Some phone
     pickers re-encode the file and drop its EXIF, so the app may also send the
-    capture time it read from the camera result (`captured_at`) as a fallback.
-    That fallback is forgeable by a determined client — as is EXIF itself with
-    the right tool — so this is friction against casual gallery/screenshot/
-    download reuse (the app offers no gallery path for products at all), not
-    cryptographic proof. See docs/IMAGE_UPLOAD_POLICY.md.
+    capture time it read from the camera result (`captured_at`, plus the
+    camera make/model it reported) as a fallback. Either way a real camera
+    identity is required: a missing or placeholder make/model (virtual
+    cameras, emulators, EXIF-stamping tools that leave blanks) is refused.
+    That fallback is forgeable by a determined client — as is EXIF itself
+    with the right tool — so this is friction against casual gallery/
+    screenshot/download reuse, not cryptographic proof. The copied-photo
+    fingerprint is the barrier forgery cannot restamp away.
+    See docs/IMAGE_UPLOAD_POLICY.md.
     """
     moment = camera_capture_time(data)
-    if moment is None and captured_at:
+    if moment is not None:
+        if _placeholder_camera(_exif_tag(data, 271), _exif_tag(data, 272)):
+            raise HTTPException(
+                422,
+                "This photo does not look like it came from a camera. "
+                "Take a fresh photo with the camera in the app.",
+            )
+    elif captured_at:
         moment = _parse_iso_datetime(captured_at) or _parse_exif_datetime(captured_at)
+        if moment is not None and _placeholder_camera(exif_make, exif_model):
+            raise HTTPException(
+                422,
+                "This photo does not look like it came from a camera. "
+                "Take a fresh photo with the camera in the app.",
+            )
     if moment is None:
         raise HTTPException(
             422,
