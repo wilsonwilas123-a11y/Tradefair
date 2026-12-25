@@ -3,17 +3,28 @@
 GET /health/services reports each service's placement (co-located vs remote)
 and, for remote services, its reachability. The endpoint always returns 200
 so it can be used as a liveness probe; per-service status is in the body.
+
+It stays unauthenticated (orchestrators poll it), so it must not hand the
+internal topology to anyone who can reach the API: remote ``base_url``
+values are redacted unless the caller is a platform admin or the process
+runs in a local environment.
 """
 
 from typing import Literal
+from uuid import UUID
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 import httpx
 from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import LOCAL_ENVIRONMENTS, get_settings
 from app.core.keys import KeySetError, get_keyset
+from app.core.security_middleware import get_current_user_id
 from app.core.service_channel import InternalServiceChannel
 from app.core.service_registry import get_routing_table
+from app.db.session import get_db
+from app.modules.auth.models import User
 
 router = APIRouter(tags=["System"])
 
@@ -25,8 +36,26 @@ class ServiceHealthOut(BaseModel):
     mode: Literal["colocated", "remote", "unreachable"]
 
 
+async def _caller_sees_topology(request: Request, db: AsyncSession) -> bool:
+    """Full placement detail is for local runs and platform admins only."""
+    if get_settings().APP_ENV in LOCAL_ENVIRONMENTS:
+        return True
+    subject = await get_current_user_id(request)
+    if not subject:
+        return False
+    try:
+        user_id = UUID(str(subject))
+    except ValueError:
+        return False
+    user = await db.get(User, str(user_id))
+    return bool(user and user.is_admin)
+
+
 @router.get("/health/services", response_model=list[ServiceHealthOut])
-async def health_services() -> list[ServiceHealthOut]:
+async def health_services(
+    request: Request, db: AsyncSession = Depends(get_db)
+) -> list[ServiceHealthOut]:
+    show_topology = await _caller_sees_topology(request, db)
     table = get_routing_table()
     channel = InternalServiceChannel(timeout=2.0)
     try:
@@ -44,7 +73,7 @@ async def health_services() -> list[ServiceHealthOut]:
                 ServiceHealthOut(
                     name=info.name,
                     prefix=info.prefix,
-                    base_url=info.base_url,
+                    base_url=info.base_url if show_topology else None,
                     mode=mode,
                 )
             )

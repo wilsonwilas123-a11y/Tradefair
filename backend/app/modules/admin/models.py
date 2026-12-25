@@ -1,5 +1,6 @@
 from datetime import datetime
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import Boolean, DateTime, ForeignKey, Index, JSON, String, Text, false, func
 from sqlalchemy.orm import Mapped, mapped_column
@@ -45,6 +46,31 @@ class PlatformAdminAudit(Base):
     entity_type: Mapped[str] = mapped_column(String(80), nullable=False)
     entity_id: Mapped[str | None] = mapped_column(String(160), nullable=True)
     detail: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=func.now(), nullable=False
+    )
+
+
+class SecurityEvent(Base):
+    """One flagged request from the signing checker (see
+    ``app/core/request_signing.py``): a bad/absent/replayed signature or a
+    stale timestamp. Server-side only — the admin surface lists these, the
+    app never sees them beyond the generic 401. Rows are swept by the
+    24-hour admin-log retention loop (``app/core/log_retention.py``)."""
+
+    __tablename__ = "security_events"
+    __table_args__ = (Index("ix_security_events_created_at", "created_at"),)
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid4())
+    )
+    reason: Mapped[str] = mapped_column(String(64), nullable=False)
+    method: Mapped[str] = mapped_column(String(10), nullable=False)
+    path: Mapped[str] = mapped_column(String(512), nullable=False)
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    ip_address: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, server_default=func.now(), nullable=False
     )

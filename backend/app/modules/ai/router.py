@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.deps import get_current_user
+from app.core.entitlements import ai_daily_limit
+from app.core.entitlements import evaluate as evaluate_entitlements
 from app.db.session import get_db
 from app.modules.ai.context import build_live_context
 from app.modules.ai.guards import (
@@ -144,8 +146,30 @@ async def update_assistant_settings(
 
 _RATE_LIMIT_MESSAGES = {
     "burst": "You are asking very fast. Wait a moment and try again.",
-    "daily": "You have used today's questions for the assistant. It resets shortly.",
+    "daily": "You have reached today's AI limit on your plan. Upgrade for a higher daily limit.",
 }
+
+
+async def _enforce_ai_quota(user: User, db: AsyncSession) -> JSONResponse | None:
+    """The plan's daily AI allowance, enforced identically on every answer route.
+
+    Returns a ready 429 response when the allowance is spent, else None. The
+    allowance comes from entitlements (`ai:daily:*` features, free floor 20),
+    never from anything the request claims.
+    """
+    decision = await evaluate_entitlements(db, user)
+    limit = await check_chat_limits(user.id, ai_daily_limit(decision.features))
+    if limit is None:
+        return None
+    return JSONResponse(
+        status_code=429,
+        content={
+            "error": "RATE_LIMIT",
+            "message": _RATE_LIMIT_MESSAGES.get(limit.kind, _RATE_LIMIT_MESSAGES["burst"]),
+            "retry_after_seconds": limit.retry_after,
+        },
+        headers={"Retry-After": str(max(1, limit.retry_after))},
+    )
 
 
 async def _require_ai_consent(user: User, db: AsyncSession) -> None:
@@ -194,17 +218,9 @@ async def chat_with_assistant(
     if not settings.AI_SERVICE_URL or not settings.AI_SERVICE_SHARED_SECRET:
         raise _service_unavailable("AI assistant is temporarily unavailable.")
 
-    limit = await check_chat_limits(user.id)
-    if limit is not None:
-        return JSONResponse(
-            status_code=429,
-            content={
-                "error": "RATE_LIMIT",
-                "message": _RATE_LIMIT_MESSAGES.get(limit.kind, _RATE_LIMIT_MESSAGES["burst"]),
-                "retry_after_seconds": limit.retry_after,
-            },
-            headers={"Retry-After": str(max(1, limit.retry_after))},
-        )
+    refused = await _enforce_ai_quota(user, db)
+    if refused is not None:
+        return refused
 
     language = payload.user_language or user.assistant_language or "English"
     key = answer_cache.key(payload.message, language, payload.region or "")
@@ -285,6 +301,10 @@ async def ask_assistant(
             detail="AI assistant is temporarily unavailable.",
         )
 
+    refused = await _enforce_ai_quota(user, db)
+    if refused is not None:
+        return refused
+
     authorization = request.headers.get("authorization")
     if not authorization:
         # get_current_user already verifies this, but never construct an upstream request without it.
@@ -357,6 +377,10 @@ async def voice_ask_assistant(
     settings = get_settings()
     if not settings.AI_SERVICE_URL or not settings.AI_SERVICE_SHARED_SECRET:
         raise _service_unavailable("AI assistant is temporarily unavailable.")
+
+    refused = await _enforce_ai_quota(user, db)
+    if refused is not None:
+        return refused
 
     authorization = request.headers.get("authorization")
     if not authorization:

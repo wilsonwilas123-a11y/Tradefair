@@ -113,7 +113,12 @@ async def test_existing_user_can_complete_missing_age_policy(client, session_fac
     status_response = await client.get(
         "/api/v1/auth/me/age-policy/status", headers=headers(token)
     )
-    assert status_response.json() == {"complete": False, "is_under_18": True}
+    status_body = status_response.json()
+    assert status_body["complete"] is False
+    assert status_body["is_under_18"] is True
+    # Extended per-country assessment rides along (additive contract).
+    assert status_body["age"] is None
+    assert status_body["parental_consent_status"] is None
     completed = await client.post(
         "/api/v1/auth/me/age-policy",
         headers=headers(token),
@@ -228,15 +233,26 @@ async def test_existing_oauth_user_without_dob_records_no_consents(
 async def test_age_assurance_status_is_country_specific(client) -> None:
     strict = await client.get("/api/v1/auth/age-assurance/status?country_code=GB")
     assert strict.status_code == 200
-    assert strict.json() == {
-        "required": True,
-        "provider": "Yoti",
-        "mode": "provider_ready",
-        "description": "Yoti age assurance is ready to be activated for this country.",
-    }
+    body = strict.json()
+    assert body["required"] is True
+    assert body["provider"] == "Yoti"
+    # Honest mode: with no Yoti keys issued the status must say so, and the
+    # methods/consent-age facts ride along for the signup notice.
+    assert body["mode"] == (
+        "provider_ready" if body["provider_configured"] else "provider_not_configured"
+    )
+    assert body["consent_age"] == 13
+    assert body["enforced"] is True
+    assert [m["key"] for m in body["methods"]] == [
+        "facial_age_estimation",
+        "photo_id",
+        "parent_id",
+    ]
+    assert "CitizenCard (13-15 / 16-17 PASS card)" in body["methods"][1]["documents"]
 
     relaxed = await client.get("/api/v1/auth/age-assurance/status?country_code=NG")
     assert relaxed.status_code == 200
     assert relaxed.json()["required"] is False
     assert relaxed.json()["provider"] is None
     assert relaxed.json()["mode"] == "not_required"
+    assert relaxed.json()["enforced"] is False

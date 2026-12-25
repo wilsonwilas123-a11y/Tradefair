@@ -11,13 +11,16 @@ never proven to belong to anyone.
 
 The product rule this implements:
 
-* full access follows a **verified** phone whose country calling code is in
-  `FULL_ACCESS_PHONE_PREFIXES` — verification means the OTP challenge was
-  completed, never that a number was typed at signup;
-* a selected country (`country_code`) is localization only and can never grant
-  anything;
-* everything else is decided by an operator-defined plan subscription with a
-  server-written period end, or an explicit administrative override;
+* full access follows the account's **tracking consent** (`tracking_consent_at`
+  set) — features are unlocked by pressing "I consent" to tracking (ads and
+  analytics), never by where a phone number is from. (An earlier revision
+  granted full access to verified numbers in configured prefixes; that rule is
+  gone: a prefix proves nothing about consent, and it handed out a paid-tier
+  benefit for free to one country's users.);
+* premium capabilities are decided by **live plan subscriptions**: every active
+  subscription contributes its features, unioned, so additive purchases (an AI
+  tier here, chat persistence there, remove-ads elsewhere) stack;
+* an explicit administrative override still wins in both directions;
 * the answer is recomputed per request from the database. A token's `scope`
   claim is kept for display compatibility and is **never** consulted here.
 
@@ -30,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -51,10 +54,15 @@ LIMITED = "limited"
 # It exists so an operator can sell full access without a code change.
 FULL_ACCESS_FEATURE = "platform:full_access"
 
-# Shortest national significant number we will treat as a real subscriber number
-# (Nigerian numbers are 10 digits after +234). Guards prefix matching against
-# "country code + someone else's local number" collisions.
-MIN_NATIONAL_DIGITS = 8
+# Additive-purchase feature keys (see billing.service.CATALOG). Centralised here
+# because marketplace/chat read paths check them too.
+CHAT_PERSIST_FEATURE = "chat:persist"
+ADS_NONE_FEATURE = "ads:none"
+SELLER_VERIFIED_FEATURE = "seller:verified"
+
+# What an account with no AI plan may ask per rolling day. Paid plans raise it
+# via `ai:daily:<n>` / `ai:daily:unlimited` features; see `ai_daily_limit`.
+FREE_AI_DAILY_LIMIT = 20
 
 
 @dataclass(frozen=True)
@@ -89,41 +97,6 @@ class EntitlementDecision:
         }
 
 
-def matches_full_access(phone_e164: str | None) -> bool:
-    """True when ``phone_e164`` belongs to a full-access region.
-
-    Matching runs on the digits after ``+``, against every configured prefix, and
-    the longest match wins. Why not ``startswith("+234")``: a client that sends a
-    foreign local number while claiming ``country_code=NG`` can be normalized to
-    something like ``+2340244123456`` (a Ghanaian number with a leading trunk
-    digit). The naive check would hand that account free full access. Requiring an
-    exact prefix match, or a match that is immediately followed by a plausible
-    national digit, refuses it — and the OTP step is what makes a mistyped number
-    harmless in the first place, since the code has to be received.
-    """
-    if not phone_e164 or not phone_e164.startswith("+"):
-        return False
-    digits = phone_e164[1:]
-    # Prefixes are configured as "+234"; compare on digits so the "+" never matters.
-    prefixes = sorted(
-        (p.lstrip("+") for p in full_access_prefixes() if p.lstrip("+").isdigit()),
-        key=len,
-        reverse=True,
-    )
-    for prefix in prefixes:
-        tail = digits[len(prefix):] if digits.startswith(prefix) else None
-        if tail is None:
-            continue
-        if len(tail) >= MIN_NATIONAL_DIGITS and not tail.startswith("0"):
-            return True
-    return False
-
-
-def full_access_prefixes() -> tuple[str, ...]:
-    raw = get_settings().FULL_ACCESS_PHONE_PREFIXES or ""
-    return tuple(part.strip() for part in raw.split(",") if part.strip())
-
-
 def _as_aware(value: datetime | None) -> datetime | None:
     # SQLite returns naive datetimes for timezone-aware columns.
     if value is None:
@@ -132,12 +105,40 @@ def _as_aware(value: datetime | None) -> datetime | None:
 
 
 @dataclass
+class _LiveSub:
+    subscription: Subscription
+    plan: Plan
+    features: set[str]
+
+
+@dataclass
 class _LoadedState:
     overrides: list[EntitlementOverride] = field(default_factory=list)
-    subscription: Subscription | None = None
-    plan: Plan | None = None
-    plan_features: set[str] = field(default_factory=set)
+    # Every live subscription, newest first. Purchases are additive (an AI tier
+    # plus chat persistence plus remove-ads), so features union across all of
+    # them instead of whichever single plan was bought last.
+    live_subs: list[_LiveSub] = field(default_factory=list)
+    has_any_subscription: bool = False
     default_features: set[str] = field(default_factory=set)
+
+    @property
+    def plan_features(self) -> set[str]:
+        out: set[str] = set()
+        for live in self.live_subs:
+            out |= live.features
+        return out
+
+    @property
+    def primary_plan(self) -> Plan | None:
+        return self.live_subs[0].plan if self.live_subs else None
+
+    @property
+    def period_end(self) -> datetime | None:
+        """Latest live period end; None when any live subscription is perpetual."""
+        ends = [_as_aware(live.subscription.current_period_end) for live in self.live_subs]
+        if any(end is None for end in ends):
+            return None
+        return max(ends) if ends else None
 
 
 async def _load_state(db: AsyncSession, user: User, now: datetime) -> _LoadedState:
@@ -155,20 +156,25 @@ async def _load_state(db: AsyncSession, user: User, now: datetime) -> _LoadedSta
         if _as_aware(row.expires_at) is None or _as_aware(row.expires_at) > now
     ]
 
-    sub = await db.scalar(
+    subs = list(await db.scalars(
         select(Subscription)
         .where(Subscription.user_id == user.id)
         .order_by(Subscription.created_at.desc())
-        .limit(1)
-    )
-    if sub is not None:
-        state.subscription = sub
-        state.plan = await db.scalar(select(Plan).where(Plan.id == sub.plan_id))
-        if state.plan is not None:
-            features = await db.scalars(
-                select(PlanFeature.feature_key).where(PlanFeature.plan_id == state.plan.id)
-            )
-            state.plan_features = set(features)
+    ))
+    state.has_any_subscription = bool(subs)
+    for sub in subs:
+        period_end = _as_aware(sub.current_period_end)
+        if sub.status not in ("active", "trialing"):
+            continue
+        if period_end is not None and period_end <= now:
+            continue
+        plan = await db.scalar(select(Plan).where(Plan.id == sub.plan_id))
+        if plan is None or plan.status != "active":
+            continue
+        features = await db.scalars(
+            select(PlanFeature.feature_key).where(PlanFeature.plan_id == plan.id)
+        )
+        state.live_subs.append(_LiveSub(subscription=sub, plan=plan, features=set(features)))
 
     default_plan = await db.scalar(
         select(Plan).where(Plan.is_default.is_(True), Plan.status == "active").limit(1)
@@ -212,7 +218,7 @@ async def evaluate(
         return EntitlementDecision(
             tier=LIMITED, features=frozenset(), source="override",
             reasons=("override_deny_all", f"override_id:{deny.id}"),
-            plan_key=state.plan.key if state.plan else None,
+            plan_key=state.primary_plan.key if state.primary_plan else None,
         )
 
     grant = next((o for o in state.overrides if o.effect == "grant_full"), None)
@@ -221,54 +227,89 @@ async def evaluate(
         return EntitlementDecision(
             tier=FULL, features=features, source="override",
             reasons=("override_grant_full", f"override_id:{grant.id}"),
-            plan_key=state.plan.key if state.plan else None,
+            plan_key=state.primary_plan.key if state.primary_plan else None,
             period_end=_as_aware(grant.expires_at),
         )
 
-    # Verified +234 (or any configured full-access code) — the phone must have
-    # completed the OTP challenge. `user.is_phone_verified` is only ever set by
-    # verify-otp success or a number change that was verified the same way.
-    phone = (user.phone or "").strip()
-    if user.is_phone_verified and phone and matches_full_access(phone):
+    features = frozenset(state.default_features | state.plan_features)
+    primary = state.primary_plan
+
+    # Tracking consent is the key to full access: pressing "I consent" to
+    # tracking (ads/analytics) is what unlocks TradeFair features. Withdrawn
+    # or never given, the account stays limited no matter its phone number.
+    if user.tracking_consent_at is not None:
         return EntitlementDecision(
             tier=FULL,
-            features=frozenset(state.default_features | state.plan_features | {FULL_ACCESS_FEATURE}),
-            source="phone_policy",
-            reasons=("phone_verified",),
-            plan_key=state.plan.key if state.plan else None,
-            period_end=_as_aware(state.subscription.current_period_end)
-            if state.subscription
-            else None,
+            features=features,
+            source="tracking_consent",
+            reasons=("tracking_consent_granted",),
+            plan_key=primary.key if primary else None,
+            period_end=state.period_end,
         )
 
-    reasons = ["phone_not_verified" if not user.is_phone_verified else "phone_prefix_not_eligible"]
-
-    sub = state.subscription
-    subscription_live = False
-    if sub is not None:
-        period_end = _as_aware(sub.current_period_end)
-        subscription_live = (
-            sub.status in ("active", "trialing")
-            and state.plan is not None
-            and state.plan.status == "active"
-            and (period_end is None or period_end > now)
-        )
-        if not subscription_live:
-            reasons.append(f"subscription_{sub.status}")
-
-    features = set(state.default_features)
-    if subscription_live and state.plan is not None:
-        features |= state.plan_features
+    reasons = ["tracking_consent_missing"]
+    if state.has_any_subscription and not state.live_subs:
+        reasons.append("subscription_expired_or_inactive")
 
     tier = FULL if FULL_ACCESS_FEATURE in features else LIMITED
     return EntitlementDecision(
         tier=tier,
-        features=frozenset(features),
-        source="subscription" if subscription_live else "free_plan",
+        features=features,
+        source="subscription" if state.live_subs else "free_plan",
         reasons=tuple(reasons),
-        plan_key=state.plan.key if (subscription_live and state.plan) else None,
-        period_end=_as_aware(sub.current_period_end) if sub else None,
+        plan_key=primary.key if primary else None,
+        period_end=state.period_end,
     )
+
+
+def ai_daily_limit(features: Any) -> int | None:
+    """The rolling-day AI allowance for a feature set. None means unlimited.
+
+    Paid plans carry `ai:daily:<n>` (or `ai:daily:unlimited`); the highest
+    wins, and the free floor applies when no plan does. Features-union means a
+    user holding any AI tier automatically gets that tier's allowance.
+    """
+    best = FREE_AI_DAILY_LIMIT
+    for feature in features:
+        if feature == "ai:daily:unlimited":
+            return None
+        if feature.startswith("ai:daily:"):
+            try:
+                best = max(best, int(feature.split(":", 2)[2]))
+            except ValueError:
+                continue
+    return best
+
+
+async def verified_owner_ids(
+    db: AsyncSession, owner_ids: Any, *, now: datetime | None = None
+) -> set[str]:
+    """Which of these account ids currently hold a live verified-seller plan.
+
+    One query for a whole page of listings: the marketplace annotates seller
+    badges and sorts verified sellers first from this set, without evaluating
+    full entitlements per row.
+    """
+    ids = {oid for oid in owner_ids if oid}
+    if not ids:
+        return set()
+    now = now or utc_now()
+    rows = await db.scalars(
+        select(Subscription.user_id)
+        .join(Plan, Plan.id == Subscription.plan_id)
+        .join(PlanFeature, PlanFeature.plan_id == Plan.id)
+        .where(
+            Subscription.user_id.in_(ids),
+            PlanFeature.feature_key == SELLER_VERIFIED_FEATURE,
+            Plan.status == "active",
+            Subscription.status.in_(("active", "trialing")),
+            or_(
+                Subscription.current_period_end.is_(None),
+                Subscription.current_period_end > now,
+            ),
+        )
+    )
+    return set(rows)
 
 
 async def audit(

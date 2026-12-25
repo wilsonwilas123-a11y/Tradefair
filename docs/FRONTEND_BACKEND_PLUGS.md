@@ -210,24 +210,26 @@ npx eslint .            # 0 errors (warnings tolerated, matching repo baseline)
 | Screen (Stitch) | Plug(s) | Backend |
 |---|---|---|
 | Dashboard #5 | `cachedDashboard` | `GET /businesses/{id}/dashboard` |
-| Inventory & Stock #12 | `listProducts`, `createProduct`, `updateProduct`, `adjustStock`, `receiveStock` | `GET/POST/PATCH /businesses/{id}/products[/{id}]`, `POST …/stock/adjust`, `POST …/stock/receive` |
+| Inventory & Stock #12 | `listProducts`, `createProduct`, `updateProduct` (incl. category/barcode), `adjustStock`, `receiveStock`, `listStockMovements` (History modal per product), `stockReportCsv` | `GET/POST/PATCH /businesses/{id}/products[/{id}]`, `POST …/stock/adjust`, `POST …/stock/receive`, `GET …/stock/movements`, `GET …/reports/stock?format=csv` |
 | POS / Sales #13 | `createSale`/`recordSale` (outbox), `quickSell`, Recent sales panel (above) | `POST /businesses/{id}/sales`, `GET …/sales` |
 | Ask AI #14 | `chatAI`, `askAI`, `voiceAsk` (consent-gated, backend-only keys); voice-first screen (no chat thread): resting orb in the middle, hold-to-talk mic docked bottom-right, animated `VoiceOrb` states for listening/thinking/speaking, replies shown under the orb and spoken via `expo-speech` | `POST /ai/chat`, `POST /ai/ask`, `POST /ai/voice-ask` (multipart `audio`, ≤25s in-app; backend caps reads at 4 MB and relays to the AI service's `/voice-ask`) |
 | Employee Join #15 | `previewInvitationCode`, `acceptInvitationCode`, `declineInvitationCode` | `/me/invitations/code/…` |
-| Storefront #18 | `getStorefront`, `updateStorefront` | `/businesses/{id}/storefront` |
+| Storefront #18 | `getStorefront`, `updateStorefront`, Branches panel (foot of the edit screen): `listBranches`, `createBranch` | `/businesses/{id}/storefront`, `GET/POST /businesses/{id}/branches` |
 | Team Access #19 | `createInvitation`, `listInvitations`, `listRoles`, … | `/businesses/{id}/invitations`, `/roles` |
 | Add Product & Tiers #24 | `myListings`, `publishListing`, `unpublishListing` | `/businesses/{id}/listings` |
 | Debt Ledger #27 | `getDebts`, `getReceivablesAging` | `GET /businesses/{id}/debts`, `GET …/reports/receivables-aging` |
-| Suppliers panel #28 (component inside Debt Ledger, Suppliers segment) | `listSuppliers`, `createSupplier`, `supplierPayable`, `payablesAging`, `getDebts` (payables) | `GET/POST /businesses/{id}/suppliers`, `GET …/suppliers/{id}/payable`, `GET …/reports/payables-aging` |
-| Customers panel (component inside Debt Ledger, Owed-to-me segment) | `listCustomers`, `createCustomer`, `customerBalance`, `customerStatement` | `GET/POST /businesses/{id}/customers`, `GET …/customers/{id}/balance`, `GET …/customers/{id}/statement` |
-| Expenses & bills panel (component inside Debt Ledger, Expenses segment) | `listExpenses`, `recordExpense` (outbox), `payExpense`, `listBills`, `recordBill` (outbox), `payBill` | `GET/POST /businesses/{id}/expenses[/{id}/pay]`, `GET/POST /businesses/{id}/bills`, `POST …/bills/{id}/payments` |
-| Recent sales panel (component at foot of POS) | `listSales`, `getSale`, `recordSalePayment` | `GET /businesses/{id}/sales[/{id}]`, `POST …/sales/{id}/payments` |
-| Sales Analytics panel #29 (component inside Home) | `salesReport` (× day/branch/product) | `GET /businesses/{id}/reports/sales?group_by=&date_from=` |
+| Suppliers panel #28 (component inside Debt Ledger, Suppliers segment) | `listSuppliers`, `createSupplier`, `updateSupplier`, `supplierPayable`, `payablesAging`, `getDebts` (payables) | `GET/POST/PATCH /businesses/{id}/suppliers[/{id}]`, `GET …/suppliers/{id}/payable`, `GET …/reports/payables-aging` |
+| Customers panel (component inside Debt Ledger, Owed-to-me segment) | `listCustomers`, `createCustomer`, `updateCustomer`, `customerBalance`, `customerStatement`, `listSales` (customer's outstanding sales) + `recordSalePayment` (collect from the ledger) | `GET/POST/PATCH /businesses/{id}/customers[/{id}]`, `GET …/customers/{id}/balance`, `GET …/customers/{id}/statement`, `GET …/sales?customer_id=`, `POST …/sales/{id}/payments` |
+| Expenses & bills panel (component inside Debt Ledger, Expenses segment) | `listExpenses`, `recordExpense` (outbox), `payExpense`, `voidExpense`, `listBills`, `recordBill` (outbox), `payBill`, `voidBill`, `expensesReportCsv` | `GET/POST /businesses/{id}/expenses[/{id}/pay|/{id}/void]`, `GET/POST …/bills`, `POST …/bills/{id}/payments`, `POST …/bills/{id}/void`, `GET …/reports/expenses?format=csv` |
+| Recent sales panel (component at foot of POS) | `listSales`, `getSale`, `recordSalePayment`, `refundSalePayment`, `voidSale` | `GET /businesses/{id}/sales[/{id}]`, `POST …/sales/{id}/payments`, `POST …/sales/{id}/payments/{payment_id}/refund`, `POST …/sales/{id}/void` |
+| Sales Analytics panel #29 (component inside Home) | `salesReport` (× day/branch/product), `salesReportCsv` | `GET /businesses/{id}/reports/sales?group_by=&date_from=`, `…?format=csv` (shared as a file) |
 | Business Insights | `demandTrends`, `stockForecast`, `profitInsights`, `purchaseRecommendations` | `GET /businesses/{id}/insights/…` (consent-gated) |
 | Market Intel | `cachedMarketIntel`, `marketPrices`, `reportMarketPrice`, `suggestLocations` | `/businesses/{id}/market-intel/…`, `/markets/…`, `/locations/suggest` |
 | Delivery #32 (booking half) | `listDeliveryPartners`, `setDeliveryPartner`, `requestDelivery`, `listDeliveries` | `/businesses/{id}/partners`, `/businesses/{id}/deliveries` |
 | Payout Account #23 (partial) | `getPayoutAccount`, `setPayoutAccount`, `listBanks` | `/businesses/{id}/payout-account`, `/payments/banks` |
 | Perks | `listPerks`, `clickPerk` | `GET /perks`, `POST /perks/{id}/click` |
+| Billing & plans (panel inside Buyer Profile; consent sheet at app root) | `getPlans`, `startCheckout`, `getEntitlements`, `setTrackingConsent` | `GET /billing/plans`, `POST /billing/checkout`, `GET /billing/entitlements`, `POST /auth/me/tracking-consent`; Paystack webhook `POST /billing/webhook` |
+| Ads (AdMob native, gated by `ads:none`) | `useFeedAd`, `AdBox` | local SDK (UMP consent); production unit IDs in `src/ads/adConfig.ts` |
 
 ### Onboarding / account
 
@@ -267,30 +269,27 @@ built so each swap above is a plug-body change, not a screen rewrite.
 In priority order — each is a §2 recipe cycle, as a panel/shortcut inside an
 existing screen:
 
-1. **Branches management** — `GET/POST/PATCH /{business_id}/branches` exists;
-   no `listBranches` plug yet. Setup creates the first branch; a small panel
-   in Storefront/business settings would list/add branches.
-2. **Stock movements history** — `GET /businesses/{id}/stock/movements`;
-   an expandable history inside Inventory rows.
-3. **Record payment from Debt Ledger** — `POST /sales/{id}/payments` is wired
-   in the POS Recent Sales panel; collecting from a customer row in the
-   ledger is the same plug.
-4. **Edit supplier/customer** — `PATCH /suppliers/{id}`, `PATCH /customers/{id}`;
-   create flows exist, edit forms do not.
-5. **Product category/barcode in Edit** — fields exist on `ProductUpdate`;
-   the Edit modal covers name/prices/SKU/reorder today.
-6. **Void/refund flows** — sale/expense/bill void + payment refund endpoints
-   exist and are deliberately not in the UI yet (destructive; needs confirm
-   UX + permissions check).
-7. **Reports CSV export** — `?format=csv` on reports endpoints; needs a
-   share/download decision on device.
-8. **Audit events** — `GET /businesses/{id}/audit-events`; a read-only panel
-   (who did what) fits Team Access.
-9. **Guest marketplace preview** — the signed-out/legacy preview feed still
-   shows labelled design-preview samples; the public listings endpoints are
-   already plugged (`searchListings`), so a guest-browse wiring is a legacy
-   screen decision, not a backend one.
-10. **Admin endpoints** — backend admin router intentionally has no app UI.
+Done: branches panel (Storefront settings foot), collect payment from the
+Debt Ledger, stock movements history (Inventory), edit customer/supplier
+forms, product category/barcode in Edit; void/refund with reason forms
+(recent sales, expenses, bills — backend permissions decide who may);
+CSV exports shared as files from the system share sheet (sales-by-day,
+expenses-by-category, stock); the guest marketplace now browses the real
+public listings instead of labelled samples; the `unlimitedAccess` copy
+now states the real 25-questions-a-day limit in all 13 locales.
+
+1. **Maps key for production** — the location picker and shop/shipment maps
+   run on Google's demo key (degrades to manual address entry where the demo
+   key refuses). Before launch: Standard key + billing, restricted to Maps
+   JS + Places (New) + Geocoding, `EXPO_PUBLIC_GOOGLE_MAPS_API_KEY`.
+   (Configuration only — see `docs/LAUNCH_AND_KEYS.md`.)
+
+Done since: audit-events panel in Team Access; legacy Saved page keyed to
+real watchlist listings (`SavedItemsPanel`); self-serve seller ads
+(₦100/day campaigns + Feed serving + WhatsApp share); delivery-screen
+courier picker over the rates endpoint; Interswitch/Stripe billing
+adapters beside Paystack. Backend admin endpoints intentionally have no
+app UI.
 
 ## 5. Standing guardrails
 

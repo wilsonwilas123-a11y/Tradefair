@@ -16,7 +16,11 @@ from app.modules.auth.identifiers import login_rate_key, resolve_identifier_type
 from app.modules.auth.models import User
 from app.modules.auth.schemas import (
     AgePolicyFields,
+    AgeVerificationCallbackIn,
+    AgeVerificationSessionIn,
     LoginRequest,
+    ParentalConsentManageIn,
+    ParentalConsentRequestIn,
     OAuthLoginRequest,
     PasswordResetConfirm,
     PasswordResetConfirmResponse,
@@ -33,52 +37,84 @@ from app.modules.auth.schemas import (
     RegisterRequest,
     SessionOut,
     TokenResponse,
+    SavedLocationIn,
+    SavedLocationOut,
+    TrackingConsentIn,
     UserOut,
     is_under_18,
 )
+from app.core import age_verification as age_verification_provider
+from app.core.age_policy import (
+    STRICT_AGE_ASSURANCE_COUNTRIES,
+    assess as assess_age,
+    assurance_methods,
+    latest_parental_consent,
+    policy_for,
+)
 from app.core.entitlements import evaluate as evaluate_entitlements
+from app.core.time import utc_now
 from app.modules.auth.service import (
     authenticate_oauth_user,
     authenticate_user,
     complete_age_policy,
+    complete_verification_callback,
     confirm_password_reset,
     list_user_sessions,
+    my_parental_consent,
+    parental_consent_by_token,
     refresh_user_session,
     register_user,
+    request_parental_consent,
+    revoke_parental_consent,
+    revoke_parental_consent_by_token,
     request_password_reset,
     request_phone_link_otp,
     revoke_all_sessions,
     revoke_session,
     set_user_pin,
+    start_parental_verification,
+    start_self_verification,
     to_user_out,
     update_profile,
     verify_phone_link_otp,
     verify_user_pin,
+    set_delivery_address,
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
-
-STRICT_AGE_ASSURANCE_COUNTRIES = frozenset({
-    "US", "GB", "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI",
-    "FR", "DE", "GR", "HU", "IE", "IT", "LV", "LT", "LU", "MT", "NL",
-    "PL", "PT", "RO", "SK", "SI", "ES", "SE", "CA", "AU", "KR", "JP",
-    "BR", "CN", "NZ", "CH", "NO", "IS", "LI",
-})
+# STRICT_AGE_ASSURANCE_COUNTRIES now lives in app.core.age_policy (imported
+# above) so the status endpoint and the service gates read one table.
 
 
 @router.get("/age-assurance/status")
 async def age_assurance_status(country_code: str = "NG") -> dict[str, Any]:
-    code = country_code.upper()
-    required = code in STRICT_AGE_ASSURANCE_COUNTRIES
+    policy = policy_for(country_code)
+    provider = age_verification_provider.provider_name()
+    provider_ready = provider is not None
+    if not policy.assurance_required:
+        mode = "not_required"
+        description = "This country uses the in-app date-of-birth age gate."
+    elif provider_ready:
+        mode = "provider_ready"
+        description = "Age assurance is available for this country."
+    else:
+        # Honest state: the country requires assurance but no provider keys
+        # are issued yet. The app must not claim protection it cannot run.
+        mode = "provider_not_configured"
+        description = (
+            "This country requires age assurance. Verification opens here "
+            "once the provider account is issued; until then the "
+            "date-of-birth gate and teen service restrictions apply."
+        )
     return {
-        "required": required,
-        "provider": "Yoti" if required else None,
-        "mode": "provider_ready" if required else "not_required",
-        "description": (
-            "Yoti age assurance is ready to be activated for this country."
-            if required
-            else "This country uses the in-app date-of-birth age gate."
-        ),
+        "required": policy.assurance_required,
+        "provider": "Yoti" if policy.assurance_required else None,
+        "mode": mode,
+        "description": description,
+        "provider_configured": provider_ready,
+        "consent_age": policy.consent_age,
+        "enforced": policy.enforced,
+        "methods": assurance_methods(country_code),
     }
 
 
@@ -318,10 +354,22 @@ async def patch_me(
 @router.get("/me/age-policy/status")
 async def age_policy_status(
     current_user: User = Depends(get_current_user),
-) -> dict[str, bool]:
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    consent_row = await latest_parental_consent(db, current_user.id)
+    verified = consent_row is not None and consent_row.status == "verified"
+    result = assess_age(
+        current_user.date_of_birth,
+        current_user.country_code,
+        parental_consent_verified=verified,
+    )
     return {
         "complete": current_user.date_of_birth is not None,
         "is_under_18": is_under_18(current_user.date_of_birth),
+        **result.as_public_dict(),
+        "country_code": current_user.country_code,
+        "parental_consent_status": consent_row.status if consent_row else None,
+        "age_verified": current_user.age_verified_at is not None,
     }
 
 
@@ -333,6 +381,132 @@ async def set_age_policy(
 ) -> UserOut:
     updated = await complete_age_policy(db, current_user, payload)
     return to_user_out(updated, await evaluate_entitlements(db, updated))
+
+
+# ---------------------------------------------------------------------------
+# Parental consent (teen side) + parent manage links + verification flow.
+# The parent never needs an account: the manage token is the capability,
+# and their ID check happens inside the provider's hosted flow.
+# ---------------------------------------------------------------------------
+
+
+@router.post("/me/parental-consent/request", status_code=status.HTTP_201_CREATED)
+async def create_parental_consent_request(
+    payload: ParentalConsentRequestIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Open a consent request; returns the manage token exactly once."""
+    return await request_parental_consent(
+        db,
+        current_user,
+        parent_name=payload.parent_name,
+        parent_email=payload.parent_email,
+    )
+
+
+@router.get("/me/parental-consent")
+async def get_my_parental_consent(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Latest consent state for this teen account (no token)."""
+    row = await my_parental_consent(db, current_user)
+    return {"consent": row, **assess_age(current_user.date_of_birth, current_user.country_code).as_public_dict()}
+
+
+@router.post("/me/parental-consent/revoke")
+async def revoke_my_parental_consent(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    return await revoke_parental_consent(db, current_user)
+
+
+@router.get("/parental-consent/manage")
+async def get_parental_consent_manage(token: str, db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Parent-side view by capability token (from the teen's link)."""
+    return await parental_consent_by_token(db, token)
+
+
+@router.post("/parental-consent/manage/verify")
+async def start_parental_verification_endpoint(
+    payload: ParentalConsentManageIn, db: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    """Start the parent's ID-check session (503 until provider keys issue)."""
+    return await start_parental_verification(db, payload.token)
+
+
+@router.post("/parental-consent/manage/revoke")
+async def revoke_parental_consent_manage_endpoint(
+    payload: ParentalConsentManageIn, db: AsyncSession = Depends(get_db)
+) -> dict[str, Any]:
+    return await revoke_parental_consent_by_token(db, payload.token)
+
+
+@router.post("/age-assurance/session")
+async def create_age_verification_session(
+    payload: AgeVerificationSessionIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Start a self age check (proves 18+). 503 while unconfigured."""
+    return await start_self_verification(db, current_user)
+
+
+@router.post("/age-assurance/callback")
+async def age_verification_callback(
+    payload: AgeVerificationCallbackIn,
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Apply a finished provider outcome. The server re-fetches the result
+    from the provider; only the session id comes from the caller."""
+    return await complete_verification_callback(db, payload.provider_session_id)
+
+
+@router.post("/me/tracking-consent")
+async def set_tracking_consent(
+    payload: TrackingConsentIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Record (or withdraw) tracking consent — the key to full feature access.
+
+    Granting sets the timestamp the entitlement evaluation reads; withdrawing
+    clears it and the account falls back to limited on the next request. The
+    fresh entitlement view comes back so the app can drop its consent sheet
+    without a second round trip.
+    """
+    current_user.tracking_consent_at = utc_now() if payload.granted else None
+    await db.commit()
+    decision = await evaluate_entitlements(db, current_user)
+    return {
+        "tracking_consent_at": current_user.tracking_consent_at.isoformat()
+        if current_user.tracking_consent_at
+        else None,
+        "entitlements": decision.as_public_dict(),
+    }
+
+
+@router.put("/me/delivery-address", response_model=SavedLocationOut)
+async def set_my_delivery_address(
+    payload: SavedLocationIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> SavedLocationOut:
+    """Save the caller's default delivery address (one for now).
+
+    The Maps picker already resolved the pin to {lat, lng, formatted_address};
+    it is stored verbatim and reused at shipment time — never re-geocoded.
+    """
+    updated = await set_delivery_address(
+        db, current_user, lat=payload.lat, lng=payload.lng,
+        formatted_address=payload.formatted_address,
+    )
+    return SavedLocationOut(
+        lat=updated.default_delivery_lat, lng=updated.default_delivery_lng,
+        formatted_address=updated.default_delivery_address or "",
+    )
 
 
 @router.get("/sessions", response_model=list[SessionOut])

@@ -97,6 +97,8 @@ export interface BusinessSetupFormData {
   marketName?: string;
   streetName?: string;
   lineBlock?: string;
+  /** Shop pin dropped on the Maps picker during setup (optional). */
+  location?: { lat: number; lng: number; formatted_address: string };
   /** Which staff option was chosen, so the screen can show what was picked rather than a bool. */
   staffBand?: string;
 }

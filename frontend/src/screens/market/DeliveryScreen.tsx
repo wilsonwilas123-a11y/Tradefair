@@ -16,8 +16,10 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
 import { apiService } from '../../services/api';
-import type { DeliveryPartner, DeliveryRequestOut } from '../../services/api';
+import type { DeliveryPartner, DeliveryRateOption, DeliveryRatesOut, DeliveryRequestOut } from '../../services/api';
 import { addressLooksValid, deliveryFeeMinor, deliveryStatusLabel, formatMinor, isInFlight } from '../../utils/delivery';
+import { sanitizePhoneText } from '@utils/input';
+import { ShopMap } from '../../maps/ShopMap';
 
 interface Props { navigation: NavigationProp<any>; businessId: string; orderId?: string; orderTotalMinor?: number }
 
@@ -32,6 +34,10 @@ export const DeliveryScreen: React.FC<Props> = ({ navigation, businessId, orderI
   const [phone, setPhone] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rates, setRates] = useState<DeliveryRatesOut | null>(null);
+  const [ratesLoading, setRatesLoading] = useState(false);
+  const [ratesError, setRatesError] = useState<string | null>(null);
+  const [courierChoice, setCourierChoice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     const [p, d] = await Promise.all([apiService.listDeliveryPartners(businessId), apiService.listDeliveries(businessId)]);
@@ -45,6 +51,28 @@ export const DeliveryScreen: React.FC<Props> = ({ navigation, businessId, orderI
   useEffect(() => {
     load();
   }, [load]);
+
+  // A new partner invalidates the previous courier quotes.
+  useEffect(() => {
+    setRates(null);
+    setRatesError(null);
+    setCourierChoice(null);
+  }, [pick]);
+
+  const loadRates = async () => {
+    if (!chosen) return;
+    setRatesLoading(true);
+    setRatesError(null);
+    const res = await apiService.getDeliveryRates(businessId, chosen.id, {
+      ...(pickup.trim() ? { pickup_address: pickup.trim() } : {}),
+      ...(dropoff.trim() ? { dropoff_address: dropoff.trim() } : {}),
+    });
+    setRatesLoading(false);
+    if (res.success && res.data) {
+      setRates(res.data);
+      setCourierChoice(null);
+    } else setRatesError(res.error ?? 'Could not fetch courier prices.');
+  };
 
   const chosen = partners?.find((p) => p.id === pick) ?? null;
   const estimate = chosen ? deliveryFeeMinor({ feeFlatMinor: chosen.fee_flat_minor, feeBps: chosen.fee_bps, orderTotalMinor }) : 0;
@@ -72,6 +100,7 @@ export const DeliveryScreen: React.FC<Props> = ({ navigation, businessId, orderI
       pickup_address: pickup.trim(),
       dropoff_address: dropoff.trim(),
       ...(phone.trim() ? { contact_phone: phone.trim() } : {}),
+      ...(courierChoice ? { courier_service: courierChoice } : {}),
     });
     setBusy(false);
     if (res.success && res.data) {
@@ -164,12 +193,68 @@ export const DeliveryScreen: React.FC<Props> = ({ navigation, businessId, orderI
             <TextInput
               style={s.input}
               value={phone}
-              onChangeText={setPhone}
+              onChangeText={(v) => setPhone(sanitizePhoneText(v))}
               placeholder="Contact number for the rider (optional)"
               placeholderTextColor={c.outline}
               keyboardType="phone-pad"
               accessibilityLabel="Contact number for the rider"
             />
+            <TouchableOpacity
+              style={[s.ratesBtn, { borderColor: c.divider }]}
+              onPress={() => void loadRates()}
+              disabled={ratesLoading || !chosen}
+              accessibilityRole="button"
+            >
+              {ratesLoading
+                ? <ActivityIndicator color={c.primary} />
+                : <Text style={[typography.labelMd, { color: c.primary }]}>Check courier prices</Text>}
+            </TouchableOpacity>
+            {ratesError ? <Text style={[typography.bodySm, { color: c.error }]}>{ratesError}</Text> : null}
+            {rates && !rates.configured ? (
+              <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
+                Live courier prices aren't connected for this partner yet — the partner's own fee applies.
+              </Text>
+            ) : null}
+            {rates?.configured && rates.options.length ? (
+              <View style={s.rateList}>
+                <TouchableOpacity
+                  style={s.rateRow}
+                  onPress={() => setCourierChoice(null)}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: courierChoice === null }}
+                >
+                  <Text style={[typography.labelMd, { color: c.onSurface, flex: 1 }]}>
+                    Cheapest available{courierChoice === null ? ' ✓' : ''}
+                  </Text>
+                </TouchableOpacity>
+                {rates.options.map((o: DeliveryRateOption) => {
+                  const value = o.service || o.courier;
+                  const selected = courierChoice === value;
+                  return (
+                    <TouchableOpacity
+                      key={`${o.courier}-${o.service}-${o.amount_minor}`}
+                      style={s.rateRow}
+                      onPress={() => setCourierChoice(value)}
+                      accessibilityRole="radio"
+                      accessibilityState={{ selected }}
+                    >
+                      <Text style={[typography.labelMd, { color: c.onSurface, flex: 1 }]}>
+                        {o.courier}{o.service ? ` · ${o.service}` : ''}{selected ? ' ✓' : ''}
+                      </Text>
+                      <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
+                        {o.currency} {(o.amount_minor / 100).toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                        {o.eta_days != null ? ` · ${o.eta_days}d` : ''}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ) : null}
+            {rates?.configured && !rates.options.length ? (
+              <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
+                No courier options returned for this route yet — the cheapest available will be booked.
+              </Text>
+            ) : null}
             <TouchableOpacity style={s.primaryBtn} onPress={book} disabled={busy} accessibilityRole="button">
               {busy ? (
                 <ActivityIndicator color={c.onPrimary} />
@@ -201,6 +286,21 @@ export const DeliveryScreen: React.FC<Props> = ({ navigation, businessId, orderI
                 {j.tracking_code} · {j.dropoff_address}
                 {j.fee_minor !== null ? ` · charged ${formatMinor(j.fee_minor)}` : ''}
               </Text>
+              {/* Live jobs get pins (pickup + drop-off) from the coordinates
+                  snapshotted at booking; finished jobs keep the text trail. */}
+              {isInFlight(j.status) && (j.pickup_lat != null || j.dropoff_lat != null) && (
+                <ShopMap
+                  height={150}
+                  pins={[
+                    ...(j.pickup_lat != null && j.pickup_lng != null
+                      ? [{ lat: j.pickup_lat, lng: j.pickup_lng, label: `Pickup · ${j.pickup_address}` }]
+                      : []),
+                    ...(j.dropoff_lat != null && j.dropoff_lng != null
+                      ? [{ lat: j.dropoff_lat, lng: j.dropoff_lng, label: `Drop-off · ${j.dropoff_address}` }]
+                      : []),
+                  ]}
+                />
+              )}
               {j.history.length > 0 && (
                 <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
                   {j.history.map((h) => deliveryStatusLabel(h.status)).join(' → ')}
@@ -229,4 +329,7 @@ const makeStyles = (c: ReturnType<typeof useTradeFairColors>) =>
     job: { gap: 3, paddingTop: 10, borderTopWidth: 1, borderTopColor: c.divider },
     input: { borderWidth: 1, borderColor: c.divider, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: c.field, color: c.onSurface },
     primaryBtn: { alignItems: 'center', paddingVertical: 12, borderRadius: 10, backgroundColor: c.primary },
+    ratesBtn: { alignItems: 'center', paddingVertical: 10, borderRadius: 10, borderWidth: 1 },
+    rateList: { gap: 2 },
+    rateRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8 },
   });

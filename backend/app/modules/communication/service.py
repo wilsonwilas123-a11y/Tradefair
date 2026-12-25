@@ -1,5 +1,5 @@
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -8,6 +8,8 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import throttle, uploads
+from app.core.entitlements import CHAT_PERSIST_FEATURE
+from app.core.entitlements import evaluate as evaluate_entitlements
 from app.core.time import utc_now
 from app.modules.auth.models import User
 from app.modules.businesses.models import Business, BusinessMembership
@@ -17,6 +19,10 @@ from app.modules.marketplace.models import Listing
 from app.modules.trade.models import Product
 
 SELLER_PERMISSION = "orders:manage"
+# Free chats are ephemeral: messages older than this are cleared from view
+# (and purged when neither side pays). The `chat:persist` plan feature keeps
+# full history, WhatsApp-style.
+CHAT_TTL_HOURS = 5
 MAX_BODY = 2000
 MAX_UPLOAD = uploads.MAX_UPLOAD
 SEND_LIMIT, SEND_WINDOW = 30, 60
@@ -175,10 +181,60 @@ async def send(db: AsyncSession, user: User, conversation_id: str, payload: dict
                               attachment_id=attachment_id)
 
 
+async def _has_chat_persist(db: AsyncSession, user: User) -> bool:
+    decision = await evaluate_entitlements(db, user)
+    return CHAT_PERSIST_FEATURE in decision.features
+
+
+async def _visible_since(db: AsyncSession, user: User) -> datetime | None:
+    """Oldest message `user` may still see. None = full history (paid persist)."""
+    if await _has_chat_persist(db, user):
+        return None
+    # Naive UTC: stored timestamps come back naive from SQLite, and mixing
+    # aware cutoffs into those comparisons is how windows silently misalign.
+    return utc_now().replace(tzinfo=None) - timedelta(hours=CHAT_TTL_HOURS)
+
+
+async def _purge_expired(db: AsyncSession, conv: Conversation, cutoff: datetime) -> None:
+    """Delete this conversation's expired messages when neither side pays for persistence.
+
+    Runs opportunistically on read (bounded to the one conversation opened),
+    so expiry needs no scheduler. Attachments lose their rows with the
+    messages that referenced them; the stored files are swept with the
+    uploads volume.
+    """
+    buyer = await db.get(User, conv.buyer_id)
+    business = await db.get(Business, conv.business_id)
+    owner = await db.get(User, business.owner_id) if business else None
+    if buyer is not None and await _has_chat_persist(db, buyer):
+        return
+    if owner is not None and await _has_chat_persist(db, owner):
+        return
+    expired = list(await db.scalars(
+        select(Message).where(Message.conversation_id == conv.id, Message.created_at <= cutoff)
+    ))
+    if not expired:
+        return
+    attachment_ids = [m.attachment_id for m in expired if m.attachment_id]
+    for message in expired:
+        await db.delete(message)
+    if attachment_ids:
+        for attachment in await db.scalars(
+            select(Attachment).where(Attachment.id.in_(attachment_ids))
+        ):
+            await db.delete(attachment)
+    await db.commit()
+
+
 async def messages(db: AsyncSession, user: User, conversation_id: str, *, after: datetime | None,
                    limit: int) -> list[dict[str, Any]]:
     conv, _ = await _access(db, user, conversation_id)
+    cutoff = await _visible_since(db, user)
+    if cutoff is not None:
+        await _purge_expired(db, conv, cutoff)
     stmt = select(Message).where(Message.conversation_id == conv.id)
+    if cutoff is not None:
+        stmt = stmt.where(Message.created_at > cutoff)
     if after:
         stmt = stmt.where(Message.created_at > after).order_by(Message.created_at.asc())
     else:  # newest page, returned oldest-first
@@ -200,18 +256,25 @@ async def mark_read(db: AsyncSession, user: User, conversation_id: str) -> None:
 
 async def conversation_out(db: AsyncSession, user: User, conv: Conversation, side: str) -> dict[str, Any]:
     read = await db.get(ConversationRead, (conv.id, user.id))
-    since = read.last_read_at if read else datetime.min.replace(tzinfo=utc_now().tzinfo)
+    since = read.last_read_at if read else datetime.min
+    if since.tzinfo is not None:  # SQLite may hand back either flavour; compare naive UTC
+        since = since.replace(tzinfo=None)
+    cutoff = await _visible_since(db, user)
+    if cutoff is not None and cutoff > since:
+        since = cutoff
     unread = await db.scalar(select(func.count(Message.id)).where(
         Message.conversation_id == conv.id, Message.created_at > since,
         or_(Message.sender_id.is_(None), Message.sender_id != user.id)))
-    last = await db.scalar(select(Message).where(Message.conversation_id == conv.id)
-                           .order_by(Message.created_at.desc()).limit(1))
+    last_stmt = select(Message).where(Message.conversation_id == conv.id)
+    if cutoff is not None:
+        last_stmt = last_stmt.where(Message.created_at > cutoff)
+    last = await db.scalar(last_stmt.order_by(Message.created_at.desc()).limit(1))
     business, buyer = await db.get(Business, conv.business_id), await db.get(User, conv.buyer_id)
     return {"id": conv.id, "side": side, "order_id": conv.order_id,
             "business": {"seller_code": business.seller_code, "name": business.name},
             "buyer": {"name": buyer.full_name}, "unread": unread or 0,
             "last_message": (last.body or f"[{last.kind}]") if last else None,
-            "last_message_at": conv.last_message_at}
+            "last_message_at": last.created_at if last else None}
 
 
 async def inbox(db: AsyncSession, user: User) -> list[dict[str, Any]]:

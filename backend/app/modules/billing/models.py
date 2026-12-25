@@ -80,6 +80,14 @@ class Plan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     price_minor_units: Mapped[int | None] = mapped_column(Integer, nullable=True)
     currency: Mapped[str | None] = mapped_column(String(3), nullable=True)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # "digital" (subscription/feature unlocked in-app) vs "physical".
+    # App-store rules key off this: digital goods must use Apple IAP /
+    # Play Billing on those channels; physical goods must never. Every
+    # catalog plan is digital — the column exists so the routing rule is
+    # data, not an assumption buried in code.
+    goods_kind: Mapped[str] = mapped_column(
+        String(16), default="digital", server_default="digital", nullable=False
+    )
 
     features: Mapped[list["PlanFeature"]] = relationship(
         back_populates="plan", cascade="all, delete-orphan"

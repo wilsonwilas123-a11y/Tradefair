@@ -171,7 +171,7 @@ async def test_partner_consent_and_insight_payloads_match_the_app(client, sessio
     pid = created.json()["id"]
 
     assert set((await client.get(f"{base}/partners", headers=th)).json()[0]) == {
-        "id", "slug", "name", "kind", "is_active", "fee_flat_minor", "fee_bps", "enabled"}
+        "id", "slug", "name", "kind", "is_active", "fee_flat_minor", "fee_bps", "region", "enabled"}
     # The list only ever carries active partners, and nothing is enabled until the owner says so.
     listed = (await client.get(f"{base}/partners", headers=th)).json()[0]
     assert listed["enabled"] is False and listed["is_active"] is True
@@ -185,10 +185,13 @@ async def test_partner_consent_and_insight_payloads_match_the_app(client, sessio
         "dropoff_address": "2 Garki Road, Abuja", "contact_phone": "08039200001"})
     assert booked.status_code == 201, booked.text
     assert set(booked.json()) == {"id", "order_id", "partner", "tracking_code", "status", "pickup_address",
-                                  "dropoff_address", "fee_minor", "created_at", "history"}
+                                  "dropoff_address", "fee_minor", "platform_fee_minor", "total_fee_minor",
+                                  "created_at", "history", "external_ref",
+                                  "pickup_lat", "pickup_lng", "dropoff_lat", "dropoff_lng"}
     assert set(booked.json()["history"][0]) == {"status", "note", "at"}
     # The screen only labels a fee once it exists, so it must still be null mid-flight.
     assert booked.json()["status"] == "requested" and booked.json()["fee_minor"] is None
+    assert booked.json()["platform_fee_minor"] == 20000  # the NGN 200 regional TradeFair service fee
     assert booked.json()["tracking_code"].startswith("TFD-")
 
     # Run the job to completion the way a partner would, then close the order so a sale exists.

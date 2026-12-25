@@ -6,6 +6,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     String,
@@ -126,6 +127,14 @@ class Business(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     market_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
     street_name: Mapped[str | None] = mapped_column(String(160), nullable=True)
     line_block: Mapped[str | None] = mapped_column(String(80), nullable=True)
+
+    # The shop pin dropped on the Google Maps picker at setup: where a rider
+    # actually collects. Coordinates + Google's formatted address, captured
+    # once and reused at booking time; the free-text site fields above stay
+    # the human directions ("Line 4") a map pin cannot express.
+    location_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    location_lng: Mapped[float | None] = mapped_column(Float, nullable=True)
+    location_address: Mapped[str | None] = mapped_column(String(512), nullable=True)
 
     currency: Mapped[str] = mapped_column(String(3), default="NGN", nullable=False)
     timezone: Mapped[str] = mapped_column(String(40), default="Africa/Lagos", nullable=False)

@@ -4,12 +4,14 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
-import { formatNaira, parseNaira } from '@utils/format';
-import { apiService, type Product } from '../services/api';
+import { formatNaira } from '@utils/format';
+import { parseDecimalText, sanitizeDecimalText } from '@utils/input';
+import { apiService, type Product, type StockMovement } from '../services/api';
 import { BusinessCalculator } from '../components/common/BusinessCalculator';
 import { SuppliersPanel } from './market/SuppliersPanel';
 import { CustomersPanel } from './market/CustomersPanel';
 import { ExpensesPanel } from './market/ExpensesPanel';
+import { shareCsvFile } from '../utils/shareCsv';
 
 /**
  * Inventory & Stock (Stitch #12) and Customer & Debt Ledger (Stitch #27), in
@@ -22,6 +24,19 @@ import { ExpensesPanel } from './market/ExpensesPanel';
  */
 interface Row { id: string; title: string; detail: string; amount?: string; warn?: boolean; inStock?: boolean; sku?: string | null; product?: Product }
 interface Props { navigation: NavigationProp<any>; businessId: string; kind: 'inventory' | 'debts' }
+
+const MOVEMENT_LABELS: Record<string, string> = {
+  purchase_in: 'Received', sale_out: 'Sold', return_in: 'Returned',
+  transfer_in: 'Transfer in', transfer_out: 'Transfer out',
+  adjustment: 'Adjustment', void_reversal: 'Void reversal',
+};
+
+/** The stored quantity's sign is fixed by kind, so the display signs it the same way. */
+function signedMovementQuantity(m: StockMovement): number {
+  if (m.kind === 'adjustment') return m.quantity;
+  const magnitude = Math.abs(m.quantity);
+  return m.kind === 'sale_out' || m.kind === 'transfer_out' ? -magnitude : magnitude;
+}
 
 export function BusinessListScreen({ navigation, businessId, kind }: Props) {
   const c = useTradeFairColors();
@@ -53,6 +68,13 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
   const [editCost, setEditCost] = useState('');
   const [editSku, setEditSku] = useState('');
   const [editReorder, setEditReorder] = useState('');
+  const [editCategory, setEditCategory] = useState('');
+  const [editBarcode, setEditBarcode] = useState('');
+  const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
+  const [historyMovements, setHistoryMovements] = useState<StockMovement[] | null>(null);
+  const [historyError, setHistoryError] = useState('');
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareError, setShareError] = useState('');
   const [editError, setEditError] = useState('');
 
   const load = useCallback(async () => {
@@ -83,7 +105,7 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
   useEffect(() => { load(); }, [load]);
 
   const add = async () => {
-    const minor = Math.round(parseNaira(price) * 100);
+    const minor = Math.round((parseDecimalText(price) ?? 0) * 100);
     if (name.trim().length < 2 || !Number.isFinite(minor) || minor <= 0) { setFormError('Enter a product name and a price above zero.'); return; }
     setBusy(true); setFormError('');
     const res = await apiService.createProduct(businessId, { name: name.trim(), sale_price_minor: minor, track_stock: true });
@@ -94,7 +116,7 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
 
   const submitAdjust = async () => {
     if (!adjusting) return;
-    const qty = Number(counted.replace(',', '.'));
+    const qty = (parseDecimalText(counted) ?? NaN);
     if (!Number.isFinite(qty) || qty < 0) { setAdjustError('Enter the quantity you counted, e.g. 28.'); return; }
     if (reason.trim().length < 3) { setAdjustError('Say why the count changed (at least 3 characters).'); return; }
     setBusy(true); setAdjustError('');
@@ -112,11 +134,11 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
 
   const submitReceive = async () => {
     if (!receiving) return;
-    const qty = Number(receiveQty.replace(',', '.'));
+    const qty = (parseDecimalText(receiveQty) ?? NaN);
     if (!Number.isFinite(qty) || qty <= 0) { setReceiveError('Enter a quantity above zero.'); return; }
     let unitPrice: number | undefined;
     if (receiveCost.trim()) {
-      const minor = Math.round(parseNaira(receiveCost) * 100);
+      const minor = Math.round((parseDecimalText(receiveCost) ?? 0) * 100);
       if (!Number.isFinite(minor) || minor < 0) { setReceiveError('Enter a valid unit cost, or leave it blank.'); return; }
       unitPrice = minor;
     }
@@ -137,27 +159,30 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
     setEditCost(product.cost_price_minor == null ? '' : String(product.cost_price_minor / 100));
     setEditSku(product.sku ?? '');
     setEditReorder(product.reorder_level == null ? '' : String(product.reorder_level));
+    setEditCategory(product.category ?? '');
+    setEditBarcode(product.barcode ?? '');
     setEditError('');
   };
 
   const submitEdit = async () => {
     if (!editing) return;
     if (editName.trim().length < 1) { setEditError('Enter a product name.'); return; }
-    const patch: { name: string; sku: string | null; sale_price_minor?: number; cost_price_minor?: number; reorder_level?: number } = {
+    const patch: { name: string; sku: string | null; category: string | null; barcode: string | null; sale_price_minor?: number; cost_price_minor?: number; reorder_level?: number } = {
       name: editName.trim(), sku: editSku.trim() || null,
+      category: editCategory.trim() || null, barcode: editBarcode.trim() || null,
     };
     if (editPrice.trim()) {
-      const minor = Math.round(parseNaira(editPrice) * 100);
+      const minor = Math.round((parseDecimalText(editPrice) ?? 0) * 100);
       if (!Number.isFinite(minor) || minor < 0) { setEditError('Enter a valid sale price, or clear it.'); return; }
       patch.sale_price_minor = minor;
     }
     if (editCost.trim()) {
-      const minor = Math.round(parseNaira(editCost) * 100);
+      const minor = Math.round((parseDecimalText(editCost) ?? 0) * 100);
       if (!Number.isFinite(minor) || minor < 0) { setEditError('Enter a valid cost price, or clear it.'); return; }
       patch.cost_price_minor = minor;
     }
     if (editReorder.trim()) {
-      const level = Number(editReorder.replace(',', '.'));
+      const level = (parseDecimalText(editReorder) ?? NaN);
       if (!Number.isFinite(level) || level < 0) { setEditError('Enter a reorder level of zero or more, or clear it.'); return; }
       patch.reorder_level = level;
     }
@@ -166,6 +191,33 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
     setBusy(false);
     if (!res.success) { setEditError(res.error ?? 'Could not save the product.'); return; }
     setEditing(null); await load();
+  };
+
+  const shareStockCsv = async () => {
+    setShareBusy(true);
+    setShareError('');
+    const res = await apiService.stockReportCsv(businessId);
+    if (!res.success || typeof res.data !== 'string') {
+      setShareBusy(false);
+      setShareError(res.error ?? 'Could not prepare the CSV.');
+      return;
+    }
+    try {
+      const shared = await shareCsvFile('stock.csv', res.data);
+      if (!shared) setShareError('Sharing is not available on this device.');
+    } catch {
+      setShareError('Could not share the CSV.');
+    }
+    setShareBusy(false);
+  };
+
+  const openHistory = async (product: Product) => {
+    setHistoryProduct(product);
+    setHistoryMovements(null);
+    setHistoryError('');
+    const res = await apiService.listStockMovements(businessId, { product_id: product.id, limit: 50 });
+    if (res.success && res.data) setHistoryMovements(res.data);
+    else setHistoryError(res.error ?? 'Could not load stock history.');
   };
 
   const low = rows?.filter(r => r.warn).length ?? 0;
@@ -192,6 +244,11 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
           <View style={s.flex}><Text style={[typography.titleMd, { color: c.onTertiaryContainer }]}>{low} SKUs below threshold</Text>
             <Text style={[typography.bodySm, { color: c.onTertiaryContainer }]}>{rows?.length ?? 0} total SKUs · review stock levels</Text></View>
         </View>}
+        <TouchableOpacity disabled={shareBusy} onPress={shareStockCsv} accessibilityRole="button"
+          style={[s.adjust, { borderColor: c.divider, backgroundColor: c.surface, alignSelf: 'flex-start' }]}>
+          <Text style={[typography.labelMd, { color: c.primary }]}>{shareBusy ? 'Preparing…' : 'Share stock CSV'}</Text>
+        </TouchableOpacity>
+        {!!shareError && <Text style={{ color: c.error }}>{shareError}</Text>}
         <View style={[s.search, { backgroundColor: c.field, borderColor: c.divider }]}>
           <MaterialIcons name="search" size={21} color={c.onSurfaceVariant} />
           <TextInput value={query} onChangeText={setQuery} placeholder="Search inventory" placeholderTextColor={c.outline} style={[s.flex, { color: c.onSurface, fontSize: 15 }]} accessibilityLabel="Search inventory" />
@@ -241,6 +298,10 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
                     style={[s.adjust, { borderColor: c.divider, backgroundColor: c.surface }]}>
                     <Text style={[typography.labelMd, { color: c.primary }]}>Receive</Text>
                   </TouchableOpacity>
+                  <TouchableOpacity onPress={() => openHistory(r.product!)} accessibilityRole="button"
+                    style={[s.adjust, { borderColor: c.divider, backgroundColor: c.surface }]}>
+                    <Text style={[typography.labelMd, { color: c.primary }]}>History</Text>
+                  </TouchableOpacity>
                 </> : null}
                 <TouchableOpacity onPress={() => openEdit(r.product!)} accessibilityRole="button"
                   style={[s.adjust, { borderColor: c.divider, backgroundColor: c.surface }]}>
@@ -267,7 +328,7 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
           <Text style={[typography.titleMd, { color: c.onSurface }]}>Listing details</Text>
           {([['Product name', name, setName], ['Sale price (NGN)', price, setPrice]] as const).map(([label, value, setter]) =>
             <View key={label} style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>{label}</Text>
-              <TextInput value={value} onChangeText={setter} keyboardType={label.includes('price') ? 'decimal-pad' : 'default'}
+              <TextInput value={value} onChangeText={(v) => setter(label.includes('price') ? sanitizeDecimalText(v) : v)} keyboardType={label.includes('price') ? 'decimal-pad' : 'default'}
                 placeholder={label} placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} /></View>)}
           <BusinessCalculator onApply={value => setPrice(String(Math.round(value * 100) / 100))} applyLabel="Use as sale price" />
           {!!formError && <Text style={{ color: c.error }}>{formError}</Text>}
@@ -292,7 +353,7 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
               System shows {adjusting.on_hand ?? 0} {adjusting.unit}. Enter what you counted on the shelf — the difference is recorded as a stock adjustment with your reason.
             </Text>
             <View style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>Counted quantity</Text>
-              <TextInput value={counted} onChangeText={setCounted} keyboardType="decimal-pad" placeholder={String(adjusting.on_hand ?? 0)}
+              <TextInput value={counted} onChangeText={(v) => setCounted(sanitizeDecimalText(v))} keyboardType="decimal-pad" placeholder={String(adjusting.on_hand ?? 0)}
                 placeholderTextColor={c.outline} style={[s.input, s.money, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Counted quantity" /></View>
             <View style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>Reason</Text>
               <TextInput value={reason} onChangeText={setReason} placeholder="e.g. Damaged units removed"
@@ -320,10 +381,10 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
               On hand now: {receiving.on_hand ?? 0} {receiving.unit}. Enter what arrived — stock goes up by that quantity.
             </Text>
             <View style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>Quantity received</Text>
-              <TextInput value={receiveQty} onChangeText={setReceiveQty} keyboardType="decimal-pad" placeholder="e.g. 10"
+              <TextInput value={receiveQty} onChangeText={(v) => setReceiveQty(sanitizeDecimalText(v))} keyboardType="decimal-pad" placeholder="e.g. 10"
                 placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Quantity received" /></View>
             <View style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>Unit cost (NGN, optional)</Text>
-              <TextInput value={receiveCost} onChangeText={setReceiveCost} keyboardType="decimal-pad" placeholder="What you paid per unit"
+              <TextInput value={receiveCost} onChangeText={(v) => setReceiveCost(sanitizeDecimalText(v))} keyboardType="decimal-pad" placeholder="What you paid per unit"
                 placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Unit cost" /></View>
             <View style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>Note (optional)</Text>
               <TextInput value={receiveNote} onChangeText={setReceiveNote} placeholder="e.g. Delivery from Kano Roast"
@@ -346,9 +407,9 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
         </View>
         <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
           {!!editing && <>
-            {([['Product name', editName, setEditName, 'default'], ['Sale price (NGN)', editPrice, setEditPrice, 'decimal-pad'], ['Cost price (NGN)', editCost, setEditCost, 'decimal-pad'], ['SKU (optional)', editSku, setEditSku, 'default'], ['Reorder level (optional)', editReorder, setEditReorder, 'decimal-pad']] as const).map(([label, value, setter, kb]) =>
+            {([['Product name', editName, setEditName, 'default'], ['Sale price (NGN)', editPrice, setEditPrice, 'decimal-pad'], ['Cost price (NGN)', editCost, setEditCost, 'decimal-pad'], ['SKU (optional)', editSku, setEditSku, 'default'], ['Reorder level (optional)', editReorder, setEditReorder, 'decimal-pad'], ['Category (optional)', editCategory, setEditCategory, 'default'], ['Barcode (optional)', editBarcode, setEditBarcode, 'default']] as const).map(([label, value, setter, kb]) =>
               <View key={label} style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>{label}</Text>
-                <TextInput value={value} onChangeText={setter} keyboardType={kb}
+                <TextInput value={value} onChangeText={(v) => setter(kb === 'decimal-pad' ? sanitizeDecimalText(v) : v)} keyboardType={kb}
                   placeholder={label} placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel={label} /></View>)}
             <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
               Leave a price blank to keep the current one. Stock on hand is changed with Adjust/Receive, not here.
@@ -357,6 +418,49 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
             <TouchableOpacity disabled={busy} onPress={submitEdit} style={[s.save, { backgroundColor: c.primaryContainer }]}>
               <Text style={[typography.labelLg, { color: c.onPrimaryContainer }]}>{busy ? 'Saving…' : 'Save changes'}</Text>
             </TouchableOpacity>
+          </>}
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+
+    {/* Stock history: GET /stock/movements for this product, newest first */}
+    <Modal visible={historyProduct !== null} animationType="slide" onRequestClose={() => setHistoryProduct(null)}>
+      <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
+        <View style={[s.header, { borderColor: c.divider }]}>
+          <TouchableOpacity onPress={() => setHistoryProduct(null)}><MaterialIcons name="close" size={24} color={c.onSurface} /></TouchableOpacity>
+          <Text style={[typography.titleLg, { color: c.onSurface }]}>Stock history</Text><View style={{ width: 24 }} />
+        </View>
+        <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
+          {!!historyProduct && <>
+            <Text style={[typography.titleMd, { color: c.onSurface }]}>{historyProduct.name}</Text>
+            <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
+              Every received, sold, returned or adjusted movement, newest first.
+            </Text>
+            {!!historyError && <Text style={{ color: c.error }}>{historyError}</Text>}
+            {historyMovements === null && !historyError ? (
+              <ActivityIndicator color={c.primary} />
+            ) : historyMovements && historyMovements.length === 0 ? (
+              <Text style={[typography.bodyMd, { color: c.onSurfaceVariant }]}>No stock movements recorded yet.</Text>
+            ) : (historyMovements ?? []).map((m) => {
+              const signed = signedMovementQuantity(m);
+              return (
+                <View key={m.id} style={[s.row, { backgroundColor: c.subtle, borderColor: c.divider }]}>
+                  <View style={s.flex}>
+                    <Text style={[typography.titleMd, { color: c.onSurface }]}>
+                      {MOVEMENT_LABELS[m.kind] ?? m.kind}
+                      {m.note ? ` · ${m.note}` : ''}
+                    </Text>
+                    <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
+                      {new Date(m.occurred_at).toLocaleString()}
+                      {m.unit_cost_minor != null ? ` · cost ${formatNaira(m.unit_cost_minor / 100)}` : ''}
+                    </Text>
+                  </View>
+                  <Text style={[typography.labelLg, s.money, { color: signed < 0 ? c.error : c.primary }]}>
+                    {signed > 0 ? '+' : ''}{signed} {historyProduct.unit}
+                  </Text>
+                </View>
+              );
+            })}
           </>}
         </ScrollView>
       </SafeAreaView>

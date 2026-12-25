@@ -16,12 +16,15 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import uploads
+from app.core.entitlements import SELLER_VERIFIED_FEATURE
+from app.core.entitlements import verified_owner_ids
 from app.core.time import utc_now
 from app.modules.auth.models import User
 from app.modules.businesses.models import Business, BusinessMembership
 from app.modules.marketplace.models import (
     Listing, ListingPhoto, ListingPriceTier, Order, OrderEvent, OrderItem, OrderStatus,
 )
+from app.modules.billing.models import Plan, PlanFeature, Subscription
 from app.modules.payments import service as pay_service
 from app.modules.trade import sales as trade_sales
 from app.modules.trade.common import LIKE_ESCAPE, like_pattern, stock_on_hand, write_audit
@@ -75,7 +78,8 @@ async def _photos(db: AsyncSession, listing_ids: list[str]) -> dict[str, list[di
 
 def _listing_out(listing: Listing, product: Product, business: Business,
                  tiers: list[ListingPriceTier], on_hand: Decimal | None,
-                 photos: list[dict[str, str]] | None = None) -> dict[str, Any]:
+                 photos: list[dict[str, str]] | None = None,
+                 verified: bool = False) -> dict[str, Any]:
     return {
         "id": listing.id,
         "name": product.name,
@@ -93,7 +97,7 @@ def _listing_out(listing: Listing, product: Product, business: Business,
         "in_stock": (not product.track_stock) or (on_hand or 0) > 0,
         "currency": business.currency,
         "seller": {"seller_code": business.seller_code, "name": business.name,
-                   "city": business.city, "state": business.state},
+                   "city": business.city, "state": business.state, "verified": verified},
     }
 
 
@@ -106,11 +110,29 @@ async def search_listings(
         select(StockMovement.product_id.label("pid"), func.sum(StockMovement.quantity).label("qty"))
         .group_by(StockMovement.product_id).subquery()
     )
+    # Verified sellers (paid badge) sort to the top of the default browse.
+    verified_owners = (
+        select(Subscription.user_id.label("uid"))
+        .join(Plan, Plan.id == Subscription.plan_id)
+        .join(PlanFeature, PlanFeature.plan_id == Plan.id)
+        .where(
+            PlanFeature.feature_key == SELLER_VERIFIED_FEATURE,
+            Plan.status == "active",
+            Subscription.status.in_(("active", "trialing")),
+            or_(
+                Subscription.current_period_end.is_(None),
+                Subscription.current_period_end > utc_now(),
+            ),
+        )
+        .distinct()
+        .subquery()
+    )
     stmt = (
         select(Listing, Product, Business, stock.c.qty)
         .join(Product, Product.id == Listing.product_id)
         .join(Business, Business.id == Listing.business_id)
         .outerjoin(stock, stock.c.pid == Product.id)
+        .outerjoin(verified_owners, verified_owners.c.uid == Business.owner_id)
         .where(*_visible())
     )
     if q:
@@ -146,7 +168,7 @@ async def search_listings(
         "price_asc": (Product.sale_price_minor.asc(), Product.name.asc()),
         "price_desc": (Product.sale_price_minor.desc(), Product.name.asc()),
         "name": (Product.name.asc(),),
-    }.get(sort, (Listing.created_at.desc(), Listing.id.asc()))
+    }.get(sort, (verified_owners.c.uid.is_(None).asc(), Listing.created_at.desc(), Listing.id.asc()))
     rows = (await db.execute(stmt.order_by(*order).limit(limit).offset(offset))).all()
     tiers: dict[str, list[ListingPriceTier]] = {}
     if rows:
@@ -155,10 +177,12 @@ async def search_listings(
         ):
             tiers.setdefault(t.listing_id, []).append(t)
     photos = await _photos(db, [r[0].id for r in rows])
+    verified = await verified_owner_ids(db, [b.owner_id for _l, _p, b, _q in rows])
     return {
         "total": total or 0, "limit": limit, "offset": offset,
         "items": [_listing_out(l, p, b, tiers.get(l.id, []),
-                               Decimal(str(qty)) if qty is not None else Decimal(0), photos.get(l.id))
+                               Decimal(str(qty)) if qty is not None else Decimal(0), photos.get(l.id),
+                               verified=b.owner_id in verified)
                   for l, p, b, qty in rows],
     }
 
@@ -175,8 +199,10 @@ async def get_listing(db: AsyncSession, listing_id: str) -> dict[str, Any]:
     listing, product, business = row
     tiers = list(await db.scalars(select(ListingPriceTier).where(ListingPriceTier.listing_id == listing.id)))
     on_hand = (await stock_on_hand(db, business.id, [product.id]))[product.id] if product.track_stock else None
+    verified = await verified_owner_ids(db, [business.owner_id])
     return _listing_out(listing, product, business, tiers, on_hand,
-                        (await _photos(db, [listing.id])).get(listing.id))
+                        (await _photos(db, [listing.id])).get(listing.id),
+                        verified=business.owner_id in verified)
 
 
 async def categories(db: AsyncSession) -> list[dict[str, Any]]:
@@ -194,6 +220,8 @@ def _seller_out(b: Business, count: int, detail: bool = False) -> dict[str, Any]
     out = {"seller_code": b.seller_code, "name": b.name, "category": b.category,
            "operating_type": b.operating_type, "city": b.city, "state": b.state,
            "tagline": b.tagline, "logo_url": b.logo_url, "listings": count,
+           "location_lat": b.location_lat, "location_lng": b.location_lng,
+           "location_address": b.location_address,
            "verified": b.verification_status == "verified"}
     if detail:
         out.update(description=b.description, cover_image_url=b.cover_image_url,

@@ -23,7 +23,10 @@ import {
 } from './outbox';
 import { logRecEvent } from './reclog';
 import { readThrough } from './cache';
+import { MULTIPART_BODY_MARKER, signRequest } from '../utils/signing';
 import { clampOccurredAt, type OpKind, type OutboxOp } from '../utils/outbox';
+import type { SavedLocation } from '../maps/html';
+export type { SavedLocation };
 
 // API configuration
 // Android emulator: 10.0.2.2 maps to host machine's localhost
@@ -56,8 +59,10 @@ export interface AuthResponse {
   refresh_token: string;
   token_type: string;
   session_id: string;
-  // 'link_phone_only' is the pre-entitlements spelling of 'verify_phone_or_subscribe'.
-  access_scope: 'full' | 'verify_phone_or_subscribe' | 'link_phone_only';
+  /** Per-user request-signing key issued by the server at login (see utils/signing). */
+  signing_key?: string;
+  // 'link_phone_only' / 'verify_phone_or_subscribe' are legacy spellings of 'limited'.
+  access_scope: 'full' | 'limited' | 'link_phone_only' | 'verify_phone_or_subscribe';
   user: User;
 }
 
@@ -82,8 +87,16 @@ export interface User {
   is_email_verified: boolean;
   /** Derived by the server; clients must not use a self-reported value for ad policy. */
   is_under_18?: boolean;
+  country_code?: string | null;
+  age_band?: string;
+  needs_parental_consent?: boolean;
+  age_verified?: boolean;
   has_pin: boolean;
   avatar_url: string | null;
+  /** Saved default delivery address from the Maps picker; null until pinned. */
+  default_delivery_lat?: number | null;
+  default_delivery_lng?: number | null;
+  default_delivery_address?: string | null;
   google_id: string | null;
   apple_id: string | null;
   created_at: string;
@@ -318,18 +331,75 @@ export interface AgePolicyFields {
   date_of_birth: string;
   terms_accepted: true;
   privacy_accepted: true;
+  country_code?: string;
 }
 
 export interface AgePolicyStatus {
   complete: boolean;
   is_under_18: boolean;
+  // Extended per-country assessment (additive; older payloads omit these).
+  enforced?: boolean;
+  assurance_required?: boolean;
+  consent_age?: number;
+  age?: number | null;
+  age_band?: string;
+  below_consent_age?: boolean;
+  needs_parental_consent?: boolean;
+  parental_consent_verified?: boolean;
+  adult_service_allowed?: boolean;
+  consent_service_allowed?: boolean;
+  country_code?: string | null;
+  parental_consent_status?: string | null;
+  age_verified?: boolean;
+}
+
+export interface AgeAssuranceMethod {
+  key: 'facial_age_estimation' | 'photo_id' | 'parent_id' | string;
+  label: string;
+  documents?: string[];
 }
 
 export interface AgeAssuranceStatus {
   required: boolean;
   provider: 'Yoti' | null;
-  mode: 'provider_ready' | 'not_required';
+  mode: 'provider_ready' | 'provider_not_configured' | 'not_required';
   description: string;
+  provider_configured?: boolean;
+  consent_age?: number;
+  enforced?: boolean;
+  methods?: AgeAssuranceMethod[];
+}
+
+export interface ParentalConsentInfo {
+  id: string;
+  teen_user_id: string;
+  parent_name: string;
+  parent_email: string;
+  status: 'pending' | 'verified' | 'revoked' | string;
+  verification_method: string | null;
+  verified_at: string | null;
+  revoked_at: string | null;
+  created_at: string;
+  // Present exactly once, in the creation response.
+  manage_token?: string;
+  teen_first_name?: string | null;
+}
+
+export interface AgeVerificationSessionInfo {
+  provider: string;
+  provider_session_id: string;
+  flow_url: string | null;
+  client_session_token: string | null;
+  purpose: string;
+}
+
+export interface PaymentRoutesInfo {
+  country_code: string | null;
+  channel: string;
+  goods_kind: string;
+  required_rail: string;
+  reason: string;
+  available_rails: string[];
 }
 
 export interface OnlinePayment {
@@ -478,10 +548,72 @@ export interface DeliveryRequestOut {
   status: string;
   pickup_address: string;
   dropoff_address: string;
+  /** Coordinates snapshotted at booking (seller pin / buyer default address). */
+  pickup_lat?: number | null;
+  pickup_lng?: number | null;
+  dropoff_lat?: number | null;
+  dropoff_lng?: number | null;
+  external_ref?: string | null;
   /** Set when the job is delivered, which is when the partner is charged. Null until then. */
   fee_minor: number | null;
   created_at: string;
   history: DeliveryEventOut[];
+}
+
+export interface SellerAdCampaign {
+  id: string;
+  business_id: string;
+  title: string;
+  body: string;
+  image_url: string | null;
+  link_url: string | null;
+  daily_rate_minor: number;
+  days: number;
+  amount_minor: number;
+  status: 'pending_payment' | 'active' | 'paused' | 'ended' | string;
+  starts_at: string | null;
+  ends_at: string | null;
+  impressions: number;
+  clicks: number;
+  created_at: string;
+}
+
+export interface SellerAdFeedItem {
+  id: string;
+  title: string;
+  body: string;
+  image_url: string | null;
+  link_url: string | null;
+  business_name: string;
+  seller_code: string;
+}
+
+export interface DeliveryRateOption {
+  courier: string;
+  service: string;
+  amount_minor: number;
+  currency: string;
+  eta_days: number | null;
+}
+
+export interface DeliveryRatesOut {
+  provider: string;
+  configured: boolean;
+  currency: string;
+  service_fee_minor: number;
+  options: DeliveryRateOption[];
+}
+
+export interface AuditEventOut {
+  id: string;
+  entity_type: string;
+  entity_id: string;
+  action: string;
+  reason: string | null;
+  actor_id: string | null;
+  actor_label: string | null;
+  detail: Record<string, unknown> | null;
+  created_at: string;
 }
 
 export interface ConsentRecord {
@@ -588,7 +720,7 @@ export interface MarketListing {
   is_published?: boolean;
   publicly_visible?: boolean;
   currency: string;
-  seller: { seller_code: string; name: string; city: string | null; state: string | null };
+  seller: { seller_code: string; name: string; city: string | null; state: string | null; verified?: boolean };
 }
 
 export interface ListingDraft {
@@ -607,6 +739,10 @@ export interface SellerSummary {
   tagline: string | null;
   listings: number;
   verified: boolean;
+  /** Shop pin from the Maps picker; null until the seller drops one. */
+  location_lat?: number | null;
+  location_lng?: number | null;
+  location_address?: string | null;
 }
 
 export interface SellerDetail extends SellerSummary {
@@ -663,6 +799,7 @@ export interface Product {
   track_stock: boolean;
   sale_price_minor: number | null;
   cost_price_minor?: number | null;
+  barcode?: string | null;
   on_hand: number | null;
   reorder_level: number | null;
 }
@@ -716,6 +853,37 @@ export interface PayablesAging {
 }
 
 /** Mirrors `SupplierOut` (trade/schemas.py) — the supplier directory (Stitch #28). */
+/** Mirrors `GET/POST /businesses/{id}/branches`. Create requires `business:manage`; a
+ * branch-pinned staff account only ever sees its own branch in the list. */
+export interface Branch {
+  id: string;
+  business_id: string;
+  name: string;
+  is_headquarters: boolean;
+  country_code: string;
+  state: string | null;
+  city: string | null;
+  address: string | null;
+  phone: string | null;
+  operating_hours: Record<string, unknown> | null;
+}
+
+/** Mirrors `GET /businesses/{id}/stock/movements`. `quantity` sign is fixed by `kind`
+ * (inbound kinds positive, sale/transfer out negative, adjustments signed as counted). */
+export interface StockMovement {
+  id: string;
+  product_id: string;
+  branch_id: string;
+  kind: 'purchase_in' | 'sale_out' | 'return_in' | 'transfer_in' | 'transfer_out' | 'adjustment' | 'void_reversal' | string;
+  quantity: number;
+  unit_cost_minor: number | null;
+  reference_type: string | null;
+  reference_id: string | null;
+  note: string | null;
+  actor_id: string | null;
+  occurred_at: string;
+}
+
 export interface Supplier {
   id: string;
   name: string;
@@ -882,6 +1050,9 @@ export interface BusinessProfile {
   market_name?: string | null;
   street_name?: string | null;
   line_block?: string | null;
+  location_lat?: number | null;
+  location_lng?: number | null;
+  location_address?: string | null;
   created_at: string;
 }
 
@@ -894,6 +1065,7 @@ export interface Product {
   track_stock: boolean;
   sale_price_minor: number | null;
   cost_price_minor?: number | null;
+  barcode?: string | null;
   on_hand: number | null;
   reorder_level: number | null;
 }
@@ -976,18 +1148,61 @@ export function buyerScopeFor(userId: string | null | undefined): string {
   return userId ? `buyer:${userId}` : 'buyer:anonymous';
 }
 
+/**
+ * The path the server will see for this request, for signing. Returns null
+ * for third-party origins: our signature headers must never ride along to
+ * someone else's host. Query strings are excluded on both sides by design
+ * (see utils/signing).
+ */
+function requestSigningPath(config: { url?: string; baseURL?: string }): string | null {
+  const base = config.baseURL ?? API_BASE_URL;
+  const url = config.url ?? '';
+  if (/^https?:\/\//i.test(url)) {
+    try {
+      const target = new URL(url);
+      if (target.origin !== new URL(base).origin) return null;
+      return target.pathname;
+    } catch {
+      return null;
+    }
+  }
+  let basePath = '';
+  try {
+    basePath = new URL(base).pathname.replace(/\/+$/, '');
+  } catch {
+    basePath = '';
+  }
+  const clean = url.split('?')[0];
+  const rel = clean.startsWith('/') ? clean : `/${clean}`;
+  return `${basePath}${rel}`;
+}
+
+/** The exact body string to hash for signing (multipart signs its marker). */
+function requestSigningBody(data: unknown): string {
+  if (data == null) return '';
+  if (typeof FormData !== 'undefined' && data instanceof FormData) return MULTIPART_BODY_MARKER;
+  if (typeof data === 'string') return data;
+  return JSON.stringify(data);
+}
+
 class APIService {
   private client: AxiosInstance;
   private accessToken: string | null = null;
+  private signingKey: string | null = null;
   /** Whose purchases the outbox is holding. Set by App from the session user. */
   private actorId: string | null = null;
 
   private async saveAuth(response: AuthResponse): Promise<void> {
     this.accessToken = response.access_token;
+    if (response.signing_key) this.signingKey = response.signing_key;
     await Promise.all([
       SecureStore.setItemAsync('tradefair_access_token', response.access_token),
       SecureStore.setItemAsync('tradefair_refresh_token', response.refresh_token),
       SecureStore.setItemAsync('tradefair_session_id', response.session_id),
+      // The signing key is a credential like the tokens: SecureStore only, never AsyncStorage.
+      ...(response.signing_key
+        ? [SecureStore.setItemAsync('tradefair_signing_key', response.signing_key)]
+        : []),
     ]);
   }
 
@@ -1000,13 +1215,29 @@ class APIService {
       },
     });
 
-    // Request interceptor for auth tokens
+    // Request interceptor: auth token, then the per-request signature lock.
     this.client.interceptors.request.use(
       async (config) => {
         const token = this.accessToken ?? await SecureStore.getItemAsync('tradefair_access_token');
         if (token) {
           this.accessToken = token;
           config.headers.Authorization = `Bearer ${token}`;
+        }
+        const signingKey = this.signingKey ?? await SecureStore.getItemAsync('tradefair_signing_key');
+        if (signingKey) {
+          this.signingKey = signingKey;
+          const path = requestSigningPath(config);
+          if (path) {
+            const signed = signRequest(
+              signingKey,
+              config.method ?? 'GET',
+              path,
+              requestSigningBody(config.data),
+            );
+            config.headers['X-TF-Timestamp'] = signed.timestamp;
+            config.headers['X-TF-Nonce'] = signed.nonce;
+            config.headers['X-TF-Signature'] = signed.signature;
+          }
         }
         return config;
       },
@@ -1023,16 +1254,10 @@ class APIService {
         return response;
       },
       (error: AxiosError) => {
-        if (error.response) {
-          // Server responded with error
-          console.error('API Error:', error.response.status, error.response.data);
-        } else if (error.request) {
-          // Request made but no response
-          console.error('Network Error:', error.message);
-        } else {
-          // Error setting up request
-          console.error('Request Error:', error.message);
-        }
+        // Deliberately silent: the server keeps the access/security logs, and
+        // nothing about a request or response (headers, signatures, bodies —
+        // validation errors echo submitted input) is ever written to the
+        // device log, in any build. The rejection itself is the signal.
         return Promise.reject(error);
       }
     );
@@ -1131,6 +1356,88 @@ class APIService {
     );
   }
 
+  // Parental consent: a teen (13-17) in a strict-age country asks a
+  // parent/guardian to consent; the consent counts only after the parent
+  // verifies their own ID with the provider. The manage token is a
+  // capability link for the parent — shown once, stored hashed server-side.
+  requestParentalConsent(
+    parentName: string,
+    parentEmail: string,
+  ): Promise<APIResponse<ParentalConsentInfo>> {
+    return this.call<ParentalConsentInfo>(() =>
+      this.client.post('/auth/me/parental-consent/request', {
+        parent_name: parentName,
+        parent_email: parentEmail,
+      }),
+    );
+  }
+
+  getMyParentalConsent(): Promise<
+    APIResponse<{ consent: ParentalConsentInfo | null } & Record<string, unknown>>
+  > {
+    return this.call(() => this.client.get('/auth/me/parental-consent'));
+  }
+
+  revokeMyParentalConsent(): Promise<APIResponse<ParentalConsentInfo>> {
+    return this.call<ParentalConsentInfo>(() =>
+      this.client.post('/auth/me/parental-consent/revoke'),
+    );
+  }
+
+  getParentalConsentManage(token: string): Promise<APIResponse<ParentalConsentInfo>> {
+    return this.call<ParentalConsentInfo>(() =>
+      this.client.get('/auth/parental-consent/manage', { params: { token } }),
+    );
+  }
+
+  verifyParentalConsentManage(
+    token: string,
+  ): Promise<APIResponse<AgeVerificationSessionInfo>> {
+    return this.call<AgeVerificationSessionInfo>(() =>
+      this.client.post('/auth/parental-consent/manage/verify', { token }),
+    );
+  }
+
+  revokeParentalConsentManage(
+    token: string,
+  ): Promise<APIResponse<ParentalConsentInfo>> {
+    return this.call<ParentalConsentInfo>(() =>
+      this.client.post('/auth/parental-consent/manage/revoke', { token }),
+    );
+  }
+
+  createAgeVerificationSession(): Promise<APIResponse<AgeVerificationSessionInfo>> {
+    return this.call<AgeVerificationSessionInfo>(() =>
+      this.client.post('/auth/age-assurance/session', { purpose: 'self' }),
+    );
+  }
+
+  completeAgeVerification(
+    providerSessionId: string,
+  ): Promise<APIResponse<{ status: string; purpose: string }>> {
+    return this.call(() =>
+      this.client.post('/auth/age-assurance/callback', {
+        provider_session_id: providerSessionId,
+      }),
+    );
+  }
+
+  getPaymentRoutes(
+    countryCode: string | null,
+    channel: string,
+    goodsKind: string,
+  ): Promise<APIResponse<PaymentRoutesInfo>> {
+    return this.call<PaymentRoutesInfo>(() =>
+      this.client.get('/billing/payment-routes', {
+        params: {
+          ...(countryCode ? { country_code: countryCode } : {}),
+          channel,
+          goods_kind: goodsKind,
+        },
+      }),
+    );
+  }
+
   async logout(): Promise<void> {
     const sessionId = await SecureStore.getItemAsync('tradefair_session_id');
     if (sessionId && this.accessToken) {
@@ -1141,10 +1448,12 @@ class APIService {
       }
     }
     this.accessToken = null;
+    this.signingKey = null;
     await Promise.all([
       SecureStore.deleteItemAsync('tradefair_access_token'),
       SecureStore.deleteItemAsync('tradefair_refresh_token'),
       SecureStore.deleteItemAsync('tradefair_session_id'),
+      SecureStore.deleteItemAsync('tradefair_signing_key'),
     ]);
   }
 
@@ -1164,6 +1473,7 @@ class APIService {
 
   async restoreSession(): Promise<User | null> {
     this.accessToken = await SecureStore.getItemAsync('tradefair_access_token');
+    this.signingKey = await SecureStore.getItemAsync('tradefair_signing_key');
     if (!this.accessToken) return null;
     try {
       const response = await this.client.get<User>('/auth/me');
@@ -1239,6 +1549,15 @@ class APIService {
     }
   }
 
+  async setTrackingConsent(granted: boolean): Promise<APIResponse<{ tracking_consent_at: string | null; entitlements: EntitlementView }>> {
+    try {
+      const response = await this.client.post('/auth/me/tracking-consent', { granted });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
   async getEntitlements(): Promise<APIResponse<EntitlementView>> {
     try {
       const response = await this.client.get('/billing/entitlements');
@@ -1257,11 +1576,35 @@ class APIService {
     }
   }
 
-  async startCheckout(planKey: string): Promise<
-    APIResponse<{ provider: string; merchant_reference: string; plan: string; checkout: any }>
+  async getPaymentProviders(): Promise<APIResponse<{ providers: string[] }>> {
+    try {
+      const response = await this.client.get('/billing/providers');
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async startCheckout(
+    planKey: string,
+    provider?: string,
+    channel?: 'web' | 'android' | 'ios',
+  ): Promise<
+    APIResponse<{
+      provider: string;
+      merchant_reference?: string;
+      required_rail?: string;
+      product_id?: string;
+      plan: string;
+      checkout: any;
+    }>
   > {
     try {
-      const response = await this.client.post('/billing/checkout', { plan_key: planKey });
+      const response = await this.client.post('/billing/checkout', {
+        plan_key: planKey,
+        ...(provider ? { provider } : {}),
+        ...(channel ? { channel } : {}),
+      });
       return { success: true, data: response.data };
     } catch (error) {
       return this.handleError(error);
@@ -1360,6 +1703,14 @@ class APIService {
         ...(data.marketName ? { market_name: data.marketName } : {}),
         ...(data.streetName ? { street_name: data.streetName } : {}),
         ...(data.lineBlock ? { line_block: data.lineBlock } : {}),
+        // Shop pin from the Maps picker; all three together or none (server enforces).
+        ...(data.location
+          ? {
+              location_lat: data.location.lat,
+              location_lng: data.location.lng,
+              location_address: data.location.formatted_address,
+            }
+          : {}),
       });
 
       return {
@@ -1457,6 +1808,33 @@ class APIService {
   async updateProfile(patch: ProfileUpdate): Promise<APIResponse<User>> {
     try {
       const response = await this.client.patch('/auth/me', patch);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /**
+   * Save the buyer's default delivery address — coordinates + formatted
+   * address resolved by the Maps picker. Stored verbatim server-side and
+   * reused at shipment time; never re-geocoded.
+   */
+  async setDeliveryAddress(location: SavedLocation): Promise<APIResponse<SavedLocation>> {
+    try {
+      const response = await this.client.put('/auth/me/delivery-address', location);
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /**
+   * Save (or move) a business's shop pin — where riders collect from.
+   * Same verbatim {lat, lng, formatted_address} contract as the buyer side.
+   */
+  async setBusinessLocation(businessId: string, location: SavedLocation): Promise<APIResponse<SavedLocation>> {
+    try {
+      const response = await this.client.put(`/businesses/${businessId}/location`, location);
       return { success: true, data: response.data };
     } catch (error) {
       return this.handleError(error);
@@ -1826,9 +2204,48 @@ class APIService {
       pickup_address: string;
       dropoff_address: string;
       contact_phone?: string;
+      courier_service?: string;
     },
   ) {
     return this.call<DeliveryRequestOut>(() => this.client.post(`/businesses/${businessId}/deliveries`, body));
+  }
+  getDeliveryRates(businessId: string, partnerId: string, params?: { weight_kg?: number; pickup_address?: string; dropoff_address?: string }) {
+    return this.call<DeliveryRatesOut>(() =>
+      this.client.get(`/businesses/${businessId}/partners/${partnerId}/rates`, { params }),
+    );
+  }
+  createSellerAd(
+    businessId: string,
+    body: { title: string; body: string; image_url?: string; link_url?: string; days: number },
+  ) {
+    return this.call<SellerAdCampaign>(() => this.client.post(`/businesses/${businessId}/seller-ads`, body));
+  }
+  listSellerAds(businessId: string) {
+    return this.call<SellerAdCampaign[]>(() => this.client.get(`/businesses/${businessId}/seller-ads`));
+  }
+  setSellerAdStatus(businessId: string, campaignId: string, status: 'active' | 'paused') {
+    return this.call<SellerAdCampaign>(() =>
+      this.client.patch(`/businesses/${businessId}/seller-ads/${campaignId}`, { status }),
+    );
+  }
+  purchaseSellerAd(businessId: string, campaignId: string, provider?: string) {
+    return this.call<{ provider: string; campaign: SellerAdCampaign; checkout: any }>(() =>
+      this.client.post(`/businesses/${businessId}/seller-ads/${campaignId}/purchase`, {
+        ...(provider ? { provider } : {}),
+      }),
+    );
+  }
+  getSellerAdFeed(limit = 3) {
+    return this.call<SellerAdFeedItem[]>(() => this.client.get('/ads/feed', { params: { limit } }));
+  }
+  recordSellerAd(campaignId: string, kind: 'impression' | 'click') {
+    return this.call<void>(() => this.client.post(`/ads/${campaignId}/${kind}`));
+  }
+
+  listAuditEvents(businessId: string, limit = 30) {
+    return this.call<AuditEventOut[]>(() =>
+      this.client.get(`/businesses/${businessId}/audit-events`, { params: { limit } }),
+    );
   }
   listDeliveries(businessId: string) {
     return this.call<DeliveryRequestOut[]>(() => this.client.get(`/businesses/${businessId}/deliveries`));
@@ -1896,6 +2313,13 @@ class APIService {
     return this.call<Supplier>(() =>
       this.client.post(`/businesses/${businessId}/suppliers`, body));
   }
+  updateSupplier(businessId: string, supplierId: string, patch: {
+    name?: string; phone?: string | null; email?: string | null;
+    contact_name?: string | null; category?: string | null; note?: string | null;
+  }) {
+    return this.call<Supplier>(() =>
+      this.client.patch(`/businesses/${businessId}/suppliers/${supplierId}`, patch));
+  }
   supplierPayable(businessId: string, supplierId: string) {
     return this.call<SupplierPayable>(() =>
       this.client.get(`/businesses/${businessId}/suppliers/${supplierId}/payable`));
@@ -1913,6 +2337,13 @@ class APIService {
     return this.call<Customer>(() =>
       this.client.post(`/businesses/${businessId}/customers`, body));
   }
+  updateCustomer(businessId: string, customerId: string, patch: {
+    name?: string; phone?: string | null; email?: string | null;
+    address?: string | null; note?: string | null;
+  }) {
+    return this.call<Customer>(() =>
+      this.client.patch(`/businesses/${businessId}/customers/${customerId}`, patch));
+  }
   customerBalance(businessId: string, customerId: string) {
     return this.call<CustomerBalance>(() =>
       this.client.get(`/businesses/${businessId}/customers/${customerId}/balance`));
@@ -1921,9 +2352,28 @@ class APIService {
     return this.call<CustomerStatement>(() =>
       this.client.get(`/businesses/${businessId}/customers/${customerId}/statement`));
   }
-  listSales(businessId: string, params: { date_from?: string; date_to?: string; limit?: number } = {}) {
+  listSales(businessId: string, params: {
+    date_from?: string; date_to?: string; customer_id?: string; branch_id?: string;
+    status?: string; limit?: number; offset?: number;
+  } = {}) {
     return this.call<TradeSale[]>(() =>
       this.client.get(`/businesses/${businessId}/sales`, { params }));
+  }
+  listBranches(businessId: string) {
+    return this.call<Branch[]>(() =>
+      this.client.get(`/businesses/${businessId}/branches`));
+  }
+  createBranch(businessId: string, body: {
+    name: string; country_code?: string; state?: string; city?: string; address?: string; phone?: string;
+  }) {
+    return this.call<Branch>(() =>
+      this.client.post(`/businesses/${businessId}/branches`, body));
+  }
+  listStockMovements(businessId: string, params: {
+    product_id?: string; branch_id?: string; kind?: string; limit?: number;
+  } = {}) {
+    return this.call<StockMovement[]>(() =>
+      this.client.get(`/businesses/${businessId}/stock/movements`, { params }));
   }
   getSale(businessId: string, saleId: string) {
     return this.call<TradeSale>(() =>
@@ -1933,6 +2383,44 @@ class APIService {
   recordSalePayment(businessId: string, saleId: string, body: { amount_minor: number; method?: PaymentMethod }) {
     return this.call<unknown>(() =>
       this.client.post(`/businesses/${businessId}/sales/${saleId}/payments`, body));
+  }
+  /**
+   * Undo a payment on a sale. The backend enforces the `sales:edit` permission and requires a reason;
+   * the app's confirm form is UX, not the gate.
+   */
+  refundSalePayment(businessId: string, saleId: string, paymentId: string, body: { amount_minor: number; reason: string }) {
+    return this.call<unknown>(() =>
+      this.client.post(`/businesses/${businessId}/sales/${saleId}/payments/${paymentId}/refund`, body));
+  }
+  /** Void a whole sale (stock restored, payments reversed). Requires `sales:delete` + a reason. */
+  voidSale(businessId: string, saleId: string, body: { reason: string; payment_handling?: 'issue_refund' }) {
+    return this.call<unknown>(() =>
+      this.client.post(`/businesses/${businessId}/sales/${saleId}/void`, body));
+  }
+  /** Void an expense. Requires `expenses:manage` + a reason. */
+  voidExpense(businessId: string, expenseId: string, body: { reason: string }) {
+    return this.call<TradeExpense>(() =>
+      this.client.post(`/businesses/${businessId}/expenses/${expenseId}/void`, body));
+  }
+  /** Void a supplier bill. Requires `suppliers:manage` + a reason. */
+  voidBill(businessId: string, billId: string, body: { reason: string; payment_handling?: 'issue_refund' }) {
+    return this.call<SupplierBill>(() =>
+      this.client.post(`/businesses/${businessId}/bills/${billId}/void`, body));
+  }
+
+  // ---- Report CSV exports (same endpoints as the JSON reports, `format=csv`) ----
+
+  salesReportCsv(businessId: string, params: { group_by?: 'day' | 'product' | 'branch'; date_from?: string; date_to?: string } = {}) {
+    return this.call<string>(() =>
+      this.client.get(`/businesses/${businessId}/reports/sales`, { params: { ...params, format: 'csv' }, responseType: 'text' }));
+  }
+  expensesReportCsv(businessId: string, params: { group_by?: 'category' | 'day'; date_from?: string; date_to?: string } = {}) {
+    return this.call<string>(() =>
+      this.client.get(`/businesses/${businessId}/reports/expenses`, { params: { ...params, format: 'csv' }, responseType: 'text' }));
+  }
+  stockReportCsv(businessId: string) {
+    return this.call<string>(() =>
+      this.client.get(`/businesses/${businessId}/reports/stock`, { params: { format: 'csv' }, responseType: 'text' }));
   }
   listExpenses(businessId: string, limit = 30) {
     return this.call<TradeExpense[]>(() =>
@@ -1973,7 +2461,7 @@ class APIService {
     businessId: string,
     productId: string,
     patch: {
-      name?: string; sku?: string | null; category?: string | null;
+      name?: string; sku?: string | null; barcode?: string | null; category?: string | null;
       sale_price_minor?: number; cost_price_minor?: number;
       reorder_level?: number | null; track_stock?: boolean; note?: string | null;
     },

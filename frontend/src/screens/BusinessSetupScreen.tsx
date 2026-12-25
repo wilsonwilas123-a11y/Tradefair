@@ -29,6 +29,8 @@ import { SelectField } from '../components/common/SelectField';
 import { ShopLocationField } from '../components/common/ShopLocationField';
 import { TradeFairMark } from './auth/AuthShared';
 import type { BusinessSetupFormData } from '../types/design-system.types';
+import { LocationPicker } from '../maps/LocationPicker';
+import type { SavedLocation } from '../maps/html';
 
 interface Props {
   onContinue: (data: BusinessSetupFormData) => void | Promise<void>;
@@ -58,6 +60,9 @@ export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, o
   const [streetName, setStreetName] = useState('');
   const [lineBlock, setLineBlock] = useState('');
   const [staffBand, setStaffBand] = useState('none');
+  // Optional shop pin for riders/buyers on the map. The market/street text
+  // above stays the human directions; the pin only says where on the map.
+  const [pin, setPin] = useState<SavedLocation | null>(null);
   const [saving, setSaving] = useState(false);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
@@ -108,6 +113,7 @@ export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, o
         lineBlock: lineBlock.trim() || undefined,
         staffBand,
         hasEmployees: staffChoice?.hasEmployees,
+        ...(pin ? { location: pin } : {}),
       });
       setReady(true);
     } catch (e: any) {
@@ -211,6 +217,16 @@ export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, o
             </View>
           </>
         )}
+
+        <LocationPicker
+          label="Pin your shop on the map (optional)"
+          value={pin}
+          onChange={setPin}
+        />
+        <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
+          Helps buyers and riders find you. Inside a big market the pin may only land at the gate —
+          your Line/Block directions above still matter.
+        </Text>
 
         <View style={[s.rule, { backgroundColor: c.divider }]} />
         <SelectField label="Staff" value={staffBand} options={staff} onValueChange={setStaffBand}

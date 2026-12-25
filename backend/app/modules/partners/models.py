@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.time import utc_now
@@ -24,6 +24,9 @@ class Partner(UUIDPrimaryKeyMixin, Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     fee_flat_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     fee_bps: Mapped[int] = mapped_column(Integer, default=0, nullable=False)  # of the order total
+    # The area this partner dominates (e.g. one side of a city). Label only —
+    # businesses enable whichever partners serve them; routing picks by enablement.
+    region: Mapped[str | None] = mapped_column(String(120), nullable=True)
     webhook_secret: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
@@ -48,9 +51,20 @@ class DeliveryRequest(UUIDPrimaryKeyMixin, Base):
     status: Mapped[str] = mapped_column(String(12), default="requested", nullable=False)
     pickup_address: Mapped[str] = mapped_column(String(255), nullable=False)
     dropoff_address: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Coordinates snapshot taken at booking from the seller's shop pin and the
+    # buyer's saved default address, so pickup/drop-off pins stay stable on
+    # screens even if either side later changes their saved location.
+    pickup_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pickup_lng: Mapped[float | None] = mapped_column(Float, nullable=True)
+    dropoff_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    dropoff_lng: Mapped[float | None] = mapped_column(Float, nullable=True)
     contact_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
     external_ref: Mapped[str | None] = mapped_column(String(80), nullable=True)
     fee_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # TradeFair's flat service fee on this booking (regional DELIVERY_FEE_*
+    # anchors by seller country), on top of the partner's own fee_minor. Set at
+    # booking time so later price changes never rewrite history.
+    platform_fee_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_by: Mapped[str | None] = mapped_column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

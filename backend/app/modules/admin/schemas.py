@@ -41,6 +41,21 @@ class AdminAuditOut(BaseModel):
     created_at: datetime
 
 
+class SecurityEventOut(BaseModel):
+    """A request the signing checker flagged. Admin-only surface; the app
+    itself only ever sees the generic 401."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    reason: str
+    method: str
+    path: str
+    user_id: str | None
+    ip_address: str
+    created_at: datetime
+
+
 class AdminTwoFactorSetupOut(BaseModel):
     secret: str
     otpauth_uri: str

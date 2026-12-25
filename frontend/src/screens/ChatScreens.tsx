@@ -15,6 +15,7 @@ import { useTradeFairColors, type TradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { apiService } from '../services/api';
 import { formatDuration, MAX_VOICE_SECONDS, MIN_VOICE_SECONDS } from '../utils/duration';
+import { loadEntitlements } from '../utils/entitlements';
 import type { ChatMessage, Conversation } from '../services/api';
 
 export const ChatInboxScreen: React.FC<{ navigation: NavigationProp<any> }> = ({ navigation }) => {
@@ -161,6 +162,7 @@ export const ChatThreadScreen: React.FC<ThreadProps> = ({ navigation, route }) =
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [chatPersist, setChatPersist] = useState<boolean | null>(null);
   const seen = useRef(new Set<string>());
 
   // Voice notes: 64 kbps AAC in an m4a, which both platforms record and the server accepts.
@@ -185,6 +187,10 @@ export const ChatThreadScreen: React.FC<ThreadProps> = ({ navigation, route }) =
     if (res.success && res.data) merge(res.data);
     else if (!res.success) setError(res.error ?? 'Could not load messages.');
   }, [conversation.id, merge]);
+
+  useEffect(() => {
+    loadEntitlements().then((view) => setChatPersist(!!view?.features.includes('chat:persist')));
+  }, []);
 
   useEffect(() => {
     poll();
@@ -278,6 +284,13 @@ export const ChatThreadScreen: React.FC<ThreadProps> = ({ navigation, route }) =
         <Text style={styles.title}>{title}</Text>
         <View style={{ width: 40 }} />
       </View>
+      {chatPersist === false ? (
+        <View style={styles.ttlNote}>
+          <Text style={styles.ttlNoteText}>
+            Free chats clear after 5 hours. Chat Saver (₦4,000/month) keeps your history — see Plans & billing in your profile.
+          </Text>
+        </View>
+      ) : null}
       <FlatList
         data={messages}
         keyExtractor={(m) => m.id}
@@ -365,6 +378,8 @@ function makeStyles(colors: TradeFairColors) {
   badgeText: { color: colors.onPrimary, fontSize: 12, fontWeight: '700' },
   empty: { textAlign: 'center', color: colors.onSurfaceVariant, marginTop: 40 },
   error: { color: '#B91C1C', textAlign: 'center', padding: 8 },
+  ttlNote: { marginHorizontal: 16, marginBottom: 8, padding: 10, borderRadius: 10, backgroundColor: colors.primaryContainer },
+  ttlNoteText: { fontSize: 12, color: colors.onPrimaryContainer, textAlign: 'center' },
   thread: { padding: 16, gap: 8 },
   system: { textAlign: 'center', color: colors.onSurfaceVariant, fontSize: 12 },
   bubble: { maxWidth: '80%', borderRadius: 14, padding: 10, gap: 4 },
@@ -377,6 +392,6 @@ function makeStyles(colors: TradeFairColors) {
   voiceMine: { color: colors.onPrimary },
   recording: { color: '#B91C1C', fontWeight: '600' },
   composer: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderTopWidth: 1, borderTopColor: colors.outlineVariant },
-  input: { borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 12, padding: 10, maxHeight: 100, color: colors.onSurface },
+  input: { borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 12, padding: 10, maxHeight: 100, color: colors.onSurface, textAlignVertical: 'top' },
   });
 }

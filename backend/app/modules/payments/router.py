@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.age_policy import require_service_access
 from app.core.deps import BusinessContext, get_current_user, require_admin, require_business_access
 from app.db.session import get_db
 from app.modules.auth.models import User
@@ -42,7 +43,11 @@ async def get_payout(ctx: BusinessContext = Depends(require_business_access("fin
 
 @router.put("/businesses/{business_id}/payout-account")
 async def put_payout(payload: PayoutIn, ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
+                     user: User = Depends(get_current_user),
                      db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    # Directing money to a bank account is an adult service in
+    # strict-age countries — 18+, or a verified parent/guardian consent.
+    await require_service_access(db, user, "payout_account")
     return await service.set_payout_account(db, ctx.business, payload.bank_code, payload.account_number)
 
 

@@ -109,6 +109,9 @@ async def client(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> AsyncGenerator[AsyncClient, None]:
     app = create_app()
+    # Middleware records security events outside the get_db dependency;
+    # point it at the test engine the same way.
+    app.state.session_factory = session_factory
 
     async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
         async with session_factory() as session:

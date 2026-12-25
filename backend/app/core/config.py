@@ -90,9 +90,9 @@ class Settings(BaseSettings):
     JWT_CLOCK_SKEW_SECONDS: int = 5
 
     # --- Entitlements: server-side eligibility -------------------------------
-    # Country calling codes whose VERIFIED numbers get full access. This is a
-    # policy list, not a product opinion: change it in the environment.
-    FULL_ACCESS_PHONE_PREFIXES: str = "+234"
+    # Access is decided by tracking consent plus live plan features (see
+    # app/core/entitlements.py). There is deliberately no country-based rule:
+    # a phone prefix says nothing about consent.
     # Incident escape hatch. When false every account is treated as full access
     # so broken entitlement data cannot brick the product.
     ENTITLEMENTS_ENABLED: bool = True
@@ -153,6 +153,24 @@ class Settings(BaseSettings):
     # Paystack (online payments). Unset means the pay routes answer 503, never a half-working flow.
     PAYSTACK_SECRET_KEY: str | None = None
     PAYSTACK_BASE_URL: str = "https://api.paystack.co"
+    # Self-serve seller ads: flat daily rate (minor units) x campaign days,
+    # charged through the same billing checkout rails as subscriptions.
+    SELLER_AD_DAILY_RATE_MINOR: int = 10000  # N100/day
+    SELLER_AD_CURRENCY: str = "NGN"
+    # Stripe (international cards). Checkout Sessions API; webhook signed
+    # with STRIPE_WEBHOOK_SECRET (whsec_... from the Stripe dashboard).
+    STRIPE_SECRET_KEY: str | None = None
+    STRIPE_WEBHOOK_SECRET: str | None = None
+    STRIPE_BASE_URL: str = "https://api.stripe.com"
+    STRIPE_SUCCESS_URL: str = "tradefair://billing/success"
+    STRIPE_CANCEL_URL: str = "tradefair://billing/cancel"
+    # Interswitch WebPay (Verve / local cards). Form-post gateway; the hash
+    # is SHA512 over merchantCode+txnRef+payItemId+amount+redirectUrl+secret.
+    INTERSWITCH_MERCHANT_CODE: str | None = None
+    INTERSWITCH_PAY_ITEM_ID: str | None = None
+    INTERSWITCH_SECRET_KEY: str | None = None
+    INTERSWITCH_GATEWAY_URL: str = "https://webpay.interswitchng.com/paydirect/webpay/pay"
+    INTERSWITCH_CALLBACK_URL: str = ""
     # OPay hosted checkout. All three are issued from the OPay merchant dashboard; unset means the
     # OPay option is absent from the picker rather than half-working. Keys are `Bearer` material and
     # `PAYMENT`-scoped secrets: never send them to a device.
@@ -166,6 +184,40 @@ class Settings(BaseSettings):
     PLATFORM_FEE_BPS: int = 100
     PLATFORM_FEE_MIN_MINOR: int = 5000       # N50
     PLATFORM_FEE_MAX_MINOR: int = 100000     # N1,000
+    # TradeFair's flat fee on every delivery booking, on top of the partner's own fee.
+    # Fallback TradeFair service fee per delivery booking (NGN minor). Regional
+    # anchors below override it by seller country — see partners/providers.py.
+    PLATFORM_DELIVERY_FEE_MINOR: int = 20000  # N200
+    # Per-region delivery service fees (minor units of each currency): priced at
+    # the same "trivial, don't-think-about-it" position locally, NOT by FX
+    # conversion of the naira anchor. Placed on top of the real courier rate.
+    DELIVERY_FEE_NG_MINOR: int = 20000   # NGN 200
+    DELIVERY_FEE_ZA_MINOR: int = 2000    # ZAR 20
+    DELIVERY_FEE_EU_MINOR: int = 200     # EUR 2
+    DELIVERY_FEE_US_MINOR: int = 200     # USD 2
+    DELIVERY_FEE_FALLBACK_MINOR: int = 200  # USD 2 via the global fallback provider
+    # Regional shipping providers (keys are server env only; absent = provider
+    # not configured and bookings fall back to the manual partner flow).
+    SHIPBUBBLE_API_KEY: str | None = None
+    SHIPBUBBLE_BASE_URL: str = "https://api.shipbubble.com/v1"
+    SHIPBUBBLE_WEBHOOK_SECRET: str | None = None
+    BOBGO_API_KEY: str | None = None
+    BOBGO_BASE_URL: str | None = None  # default: sandbox unless APP_ENV=production
+    SENDCLOUD_PUBLIC_KEY: str | None = None
+    SENDCLOUD_SECRET_KEY: str | None = None
+    SENDCLOUD_BASE_URL: str = "https://panel.sendcloud.sc/api/v2"
+    # Sendcloud has no sandbox: every announce buys a real label. Label calls
+    # stay refused (manual fallback) until this is explicitly enabled.
+    SENDCLOUD_LIVE_LABELS: bool = False
+    # Google Maps Platform key for the same project the app embeds
+    # (EXPO_PUBLIC_GOOGLE_MAPS_API_KEY). The backend does not call Google
+    # today — coordinates arrive resolved from the picker and are stored —
+    # so this is recorded here for any future server-side geocoding/audit and
+    # to keep one env var naming the project. Restrict it in the Cloud
+    # Console to Maps JavaScript API, Places API (New) and Geocoding API.
+    GOOGLE_MAPS_API_KEY: str = ""
+    EASYSHIP_API_KEY: str | None = None
+    EASYSHIP_BASE_URL: str = "https://api.easyship.com/2024-09"
     # Chat attachments are stored here. In a container, mount a volume at this path.
     UPLOAD_DIR: str = "./uploads"
     LOGIN_MAX_FAILED_ATTEMPTS: int = 5
@@ -196,6 +248,46 @@ class Settings(BaseSettings):
 
     # Shared rate-limit storage (falls back to in-process when unset)
     REDIS_URL: str | None = None
+
+    # --- Request signing ("the lock") ---------------------------------------
+    # Every request the signed-in app sends carries an HMAC signature made with
+    # a per-user key derived from this master secret (see
+    # app/core/request_signing.py). The master lives only on the server; the
+    # derived per-user key is handed to that user's devices at login and kept
+    # in the phone's secure store. REQUEST_SIGNING_REQUIRED flips the checker
+    # from "verify when present" to "reject when absent" for authenticated and
+    # mutating traffic; it stays off until the app version that signs has
+    # shipped, so flipping it early would lock the current build out.
+    REQUEST_SIGNING_SECRET: str | None = None
+    REQUEST_SIGNING_REQUIRED: bool = False
+    REQUEST_SIGNING_MAX_SKEW_SECONDS: int = 300
+
+    # Admin-facing logs (platform admin audit + request-signing security
+    # flags) are operational noise with a short useful life: rows older than
+    # this many hours are purged by the retention loop in app/main.py.
+    # Set to 0 to disable the sweep and keep the rows indefinitely.
+    ADMIN_LOG_RETENTION_HOURS: int = 24
+
+    # Age assurance + store billing (docs/STORE_POLICIES_AGE_PAYMENTS.md).
+    # Everything here is off until the operator issues keys; the code paths
+    # answer an honest 503 while unconfigured rather than faking a pass.
+    # Yoti verifies a teen's own age (facial age estimation or photo ID) and
+    # a parent's identity for parental consent.
+    AGE_ASSURANCE_PROVIDER: str = ""  # "yoti" once YOTI_* below are issued
+    YOTI_CLIENT_SDK_ID: str | None = None
+    YOTI_CLIENT_SECRET: str | None = None
+    # Google Play Billing (digital goods on Android). The service-account
+    # JSON unlocks the Android Publisher API purchase verification.
+    GOOGLE_PLAY_PACKAGE_NAME: str | None = None
+    GOOGLE_PLAY_SERVICE_ACCOUNT_JSON: str | None = None  # path to the SA key file
+    GOOGLE_PLAY_ALT_BILLING_US: bool = False  # enrolled in the US alt-billing program
+    # Apple In-App Purchase (digital goods on iOS). The .p8 key from App
+    # Store Connect signs App Store Server API requests (ES256 JWT).
+    APPLE_BUNDLE_ID: str | None = None
+    APPLE_IAP_KEY_ID: str | None = None
+    APPLE_IAP_ISSUER_ID: str | None = None
+    APPLE_IAP_PRIVATE_KEY: str | None = None  # PEM text; literal \n sequences accepted
+    APPLE_EXTERNAL_PURCHASE_US: bool = False  # US storefront link-out enabled
 
     # Registration abuse control
     SIGNUP_MAX_PER_IP: int = 5

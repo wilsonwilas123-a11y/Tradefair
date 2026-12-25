@@ -29,8 +29,10 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useTradeFairColors } from '@theme';
+import { sanitizePhoneText } from '@utils/input';
 import { apiService } from '../services/api';
 import type { BusinessRole, CreatedInvitation, Invitation } from '../services/api';
+import { AuditEventsPanel } from './market/AuditEventsPanel';
 
 interface TeamInviteScreenProps {
   businessId: string;
@@ -151,10 +153,11 @@ export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScree
           style={styles.input}
           value={contact}
           autoCapitalize="none"
+          autoCorrect={false}
           keyboardType={looksLikePhone ? 'phone-pad' : 'email-address'}
           placeholder="08034001234 or amike@shop.ng"
           placeholderTextColor={colors.outline}
-          onChangeText={setContact}
+          onChangeText={(v) => setContact(/[@a-zA-Z]/.test(v) ? v : sanitizePhoneText(v))}
         />
 
         <Text style={styles.label}>Role</Text>
@@ -258,6 +261,7 @@ export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScree
             </TouchableOpacity>
           </View>)}
       </View>
+      <AuditEventsPanel businessId={businessId} />
       </ScrollView>
     </SafeAreaView>
   );

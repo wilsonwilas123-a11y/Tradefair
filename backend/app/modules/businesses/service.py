@@ -67,6 +67,9 @@ async def create_business(
         market_name=payload.market_name,
         street_name=payload.street_name,
         line_block=payload.line_block,
+        location_lat=payload.location_lat,
+        location_lng=payload.location_lng,
+        location_address=(payload.location_address or "").strip() or None,
     )
     db.add(business)
     await db.flush()
@@ -123,6 +126,18 @@ async def list_user_businesses(db: AsyncSession, user_id: str) -> list[Business]
         .order_by(Business.created_at.desc())
     )
     return list(result.all())
+
+
+async def set_business_location(db: AsyncSession, business: Business, *, lat: float,
+                                  lng: float, formatted_address: str) -> Business:
+    """Save the shop pin: where a rider collects. Captured by the Maps picker
+    and stored verbatim; reused at booking time without re-geocoding."""
+    business.location_lat = lat
+    business.location_lng = lng
+    business.location_address = formatted_address
+    await db.commit()
+    await db.refresh(business)
+    return business
 
 
 async def update_business(

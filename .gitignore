@@ -10,8 +10,13 @@ venv/
 
 # Environment & Secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.prod.example
+!.env.staging.example
+deploy/app.env
+deploy/certs/
+deploy/jwt-keyset/
 
 # Node / Frontend
 node_modules/

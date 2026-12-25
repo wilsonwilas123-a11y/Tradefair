@@ -10,6 +10,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.age_policy import require_service_access
 from app.core.deps import BusinessContext, get_current_user, require_business_access
 from app.db.session import get_db
 from app.modules.auth.models import User
@@ -137,7 +138,11 @@ async def list_my_listings(ctx: BusinessContext = Depends(require_business_acces
 @seller_router.put("/listings/{product_id}")
 async def publish_listing(product_id: str, payload: ListingUpsert,
                           ctx: BusinessContext = Depends(require_business_access("listings:manage")),
+                          user: User = Depends(get_current_user),
                           db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    # Below the country's digital-consent age, selling needs a verified
+    # parent/guardian consent (no-op outside strict-age countries).
+    await require_service_access(db, user, "publish_listing")
     return await service.upsert_listing(db, ctx.business, product_id, payload.model_dump())
 
 

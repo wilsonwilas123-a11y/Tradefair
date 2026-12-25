@@ -5,6 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
 import { useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
+import { parseDecimalText, sanitizeDecimalText } from '@utils/input';
 import { apiService } from '../../services/api';
 import type { MarketListing } from '../../services/api';
 import { lineTotalMinor, nextTier, unitPriceFor } from '../../utils/pricing';
@@ -57,7 +58,7 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
     );
   }
 
-  const quantity = Number(qty);
+  const quantity = parseDecimalText(qty) ?? NaN;
   const valid = quantity >= listing.min_order_quantity;
   const unit = valid ? unitPriceFor(listing.retail_price_minor, listing.wholesale_tiers, quantity) : null;
   const upsell = valid ? nextTier(listing.wholesale_tiers, quantity) : null;
@@ -128,6 +129,7 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
         >
           {listing.seller.name}
           {listing.seller.city ? ` · ${listing.seller.city}` : ''}
+          {listing.seller.verified ? '  ✓ Verified' : ''}
         </Text>
         {listing.description ? <Text style={styles.text}>{listing.description}</Text> : null}
         <Text style={styles.price}>
@@ -155,7 +157,7 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
         <TextInput
           style={styles.input}
           value={qty}
-          onChangeText={setQty}
+          onChangeText={(v) => setQty(sanitizeDecimalText(v))}
           keyboardType="decimal-pad"
           accessibilityLabel="Quantity"
           placeholderTextColor={c.outline}

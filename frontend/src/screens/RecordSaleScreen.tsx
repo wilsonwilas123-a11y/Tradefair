@@ -16,7 +16,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
-import { formatNaira, parseNaira } from '@utils/format';
+import { formatNaira } from '@utils/format';
+import { parseDecimalText, sanitizeDecimalText } from '@utils/input';
 import { newReference as makeReference } from '../utils/reference';
 import { countUnsynced } from '../utils/outbox';
 import { listOps } from '../services/outbox';
@@ -81,11 +82,11 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, route, businessI
     ? products.filter((p) => p.name.toLowerCase().includes(typed) && p !== match).slice(0, 4)
     : [];
   const total = lines.reduce((sum, l) => sum + l.quantity * l.unitPriceMinor, 0);
-  const draftQuantity = Number(quantity);
-  const draftPrice = parseNaira(price);
+  const draftQuantity = parseDecimalText(quantity) ?? NaN;
+  const draftPrice = parseDecimalText(price) ?? 0;
   const draftTotal = Number.isFinite(draftQuantity * draftPrice) && draftQuantity > 0 && draftPrice > 0
     ? Math.round(draftQuantity * Math.round(draftPrice * 100)) / 100 : null;
-  const receivedMinor = cashReceived.trim() ? Math.round(parseNaira(cashReceived) * 100) : null;
+  const receivedMinor = cashReceived.trim() ? Math.round((parseDecimalText(cashReceived) ?? 0) * 100) : null;
   const changeMinor = receivedMinor === null ? null : receivedMinor - total;
 
   const pick = (p: Product) => {
@@ -94,8 +95,8 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, route, businessI
   };
 
   const addLine = async () => {
-    const qty = Number(quantity);
-    const minor = Math.round(parseNaira(price) * 100);
+    const qty = parseDecimalText(quantity) ?? NaN;
+    const minor = Math.round((parseDecimalText(price) ?? 0) * 100);
     if (!name.trim() || !(qty > 0) || !(minor > 0)) {
       Alert.alert('Check the item', 'Enter a product, a quantity and a price above zero.');
       return;
@@ -212,9 +213,9 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, route, businessI
         </TouchableOpacity>)}
         <View style={styles.row}>
           <TextInput style={[styles.input, styles.flex, { backgroundColor: colors.field, borderColor: colors.divider, color: colors.onSurface }]}
-            value={quantity} onChangeText={setQuantity} keyboardType="decimal-pad" placeholder="Quantity" placeholderTextColor={colors.outline} />
+            value={quantity} onChangeText={(v) => setQuantity(sanitizeDecimalText(v))} keyboardType="decimal-pad" placeholder="Quantity" placeholderTextColor={colors.outline} />
           <TextInput style={[styles.input, styles.flex, { backgroundColor: colors.field, borderColor: colors.divider, color: colors.onSurface }]}
-            value={price} onChangeText={setPrice} keyboardType="decimal-pad" placeholder="Unit price (₦)" placeholderTextColor={colors.outline} />
+            value={price} onChangeText={(v) => setPrice(sanitizeDecimalText(v))} keyboardType="decimal-pad" placeholder="Unit price (₦)" placeholderTextColor={colors.outline} />
         </View>
         {draftTotal !== null && <View style={[styles.calculation, { backgroundColor: colors.subtle, borderColor: colors.divider }]}>
           <Text style={[typography.bodyMd, { color: colors.onSurfaceVariant }]}>{draftQuantity} × {formatNaira(draftPrice, true)}</Text>
@@ -236,7 +237,7 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, route, businessI
         <Text style={[typography.titleLg, { color: colors.onSurface }]}>Sale total · {formatNaira(total / 100, true)}</Text>
         {method.method === 'cash' && <View style={{ gap: 7 }}>
           <Text style={[typography.labelLg, { color: colors.onSurface }]}>Cash received (optional)</Text>
-          <TextInput value={cashReceived} onChangeText={setCashReceived} keyboardType="decimal-pad" placeholder="Amount in ₦"
+          <TextInput value={cashReceived} onChangeText={(v) => setCashReceived(sanitizeDecimalText(v))} keyboardType="decimal-pad" placeholder="Amount in ₦"
             placeholderTextColor={colors.outline} style={[styles.input, { backgroundColor: colors.field, borderColor: colors.divider, color: colors.onSurface }]} />
           {changeMinor !== null && <Text style={[typography.titleMd, { color: changeMinor < 0 ? colors.error : colors.primary }]}>
             {changeMinor < 0 ? 'Shortfall' : 'Change to return'} · {formatNaira(Math.abs(changeMinor) / 100, true)}

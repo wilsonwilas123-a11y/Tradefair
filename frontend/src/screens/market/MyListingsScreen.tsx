@@ -4,7 +4,8 @@ import { Alert, FlatList, ScrollView, Switch, Text, TextInput, TouchableOpacity,
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
 import { useTradeFairColors } from '@theme';
-import { formatNaira, parseNaira } from '@utils/format';
+import { formatNaira } from '@utils/format';
+import { parseDecimalText, sanitizeDecimalText } from '@utils/input';
 import { apiService } from '../../services/api';
 import type { MarketListing, PriceTier, Product } from '../../services/api';
 import { Button, Header, styles } from './common';
@@ -85,7 +86,7 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
   const save = async () => {
     const price_tiers: PriceTier[] = tiers
       .filter((t) => t.qty.trim() && t.price.trim())
-      .map((t) => ({ min_quantity: Number(t.qty), unit_price_minor: Math.round(parseNaira(t.price) * 100) }));
+      .map((t) => ({ min_quantity: (parseDecimalText(t.qty) ?? NaN), unit_price_minor: Math.round((parseDecimalText(t.price) ?? 0) * 100) }));
     if (price_tiers.some((t) => !(t.min_quantity > 0) || !(t.unit_price_minor > 0))) {
       Alert.alert('Check the wholesale prices', 'Each tier needs a quantity and a price above zero.');
       return;
@@ -93,7 +94,7 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
     setBusy(true);
     const res = await apiService.publishListing(businessId, product.id, {
       description: description.trim() || null,
-      min_order_quantity: Number(minQty) > 0 ? Number(minQty) : 1,
+      min_order_quantity: (parseDecimalText(minQty) ?? NaN) > 0 ? (parseDecimalText(minQty) ?? NaN) : 1,
       is_published: published,
       price_tiers,
     });
@@ -128,7 +129,7 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
           maxLength={2000}
         />
         <Text style={styles.h2}>Minimum order ({product.unit})</Text>
-        <TextInput style={styles.input} value={minQty} onChangeText={setMinQty} keyboardType="decimal-pad" />
+        <TextInput style={styles.input} value={minQty} onChangeText={(v) => setMinQty(sanitizeDecimalText(v))} keyboardType="decimal-pad" />
         <Text style={styles.h2}>Wholesale prices</Text>
         <Text style={styles.muted}>From this quantity, each unit costs this much. Prices must not rise as quantity grows.</Text>
         {tiers.map((t, i) => (
@@ -140,7 +141,7 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
               keyboardType="decimal-pad"
               placeholder="From qty"
               placeholderTextColor={c.outline}
-              onChangeText={(v) => setTiers(tiers.map((x, j) => (j === i ? { ...x, qty: v } : x)))}
+              onChangeText={(v) => setTiers(tiers.map((x, j) => (j === i ? { ...x, qty: sanitizeDecimalText(v) } : x)))}
             />
             <TextInput
               style={[styles.input, styles.flex]}
@@ -148,14 +149,14 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
               keyboardType="decimal-pad"
               placeholder="Each (₦)"
               placeholderTextColor={c.outline}
-              onChangeText={(v) => setTiers(tiers.map((x, j) => (j === i ? { ...x, price: v } : x)))}
+              onChangeText={(v) => setTiers(tiers.map((x, j) => (j === i ? { ...x, price: sanitizeDecimalText(v) } : x)))}
             />
             <TouchableOpacity onPress={() => setTiers(tiers.filter((_, j) => j !== i))}>
               <Text style={styles.link}>Remove</Text>
             </TouchableOpacity>
           </View>
-          {Number(t.qty) > 0 && parseNaira(t.price) > 0 && <Text style={styles.muted}>
-            {t.qty} × {formatNaira(parseNaira(t.price), true)} = {formatNaira(Number(t.qty) * parseNaira(t.price), true)}
+          {(parseDecimalText(t.qty) ?? NaN) > 0 && (parseDecimalText(t.price) ?? 0) > 0 && <Text style={styles.muted}>
+            {t.qty} × {formatNaira((parseDecimalText(t.price) ?? 0), true)} = {formatNaira((parseDecimalText(t.qty) ?? NaN) * (parseDecimalText(t.price) ?? 0), true)}
           </Text>}
           </View>
         ))}

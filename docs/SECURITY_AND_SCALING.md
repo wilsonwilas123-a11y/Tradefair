@@ -1,0 +1,160 @@
+# Security & scaling — audit results, the request lock, and the fast stack
+
+Last audited against commit `bb4e1b4` + the signing changeset that follows it.
+
+## 1. Frontend audit: what an attacker can extract from the app binary
+
+**Nothing that unlocks the backend.** Verified by inspection:
+
+- **No backend secrets in the bundle.** No payment keys, no signing secrets,
+  no passwords — the only keys present are the public Google Maps demo key
+  (Google's own sample key, by design) and whatever you set in
+  `EXPO_PUBLIC_GOOGLE_MAPS_API_KEY`. All `EXPO_PUBLIC_*` values are compiled
+  into the app and readable by anyone, so they must only ever hold *public*
+  values: `EXPO_PUBLIC_API_URL`, the Maps key (restrict it — API +
+  Android/iOS app restrictions + quota caps, per `LAUNCH_AND_KEYS.md`), and
+  the Google *web* client ID (a public identifier, not a secret). Backend
+  secrets live only in `backend/.env` / host env.
+- **Tokens are in SecureStore, not AsyncStorage.** Access token, refresh
+  token, session id, the session-lock verifier, and now the request-signing
+  key all use `expo-secure-store` (hardware-backed keystore/keychain where
+  available). AsyncStorage holds only non-secret data: language choice,
+  cached catalogues/summaries, buyer preferences, and the offline outbox
+  (queued sale/expense records awaiting sync — business data the user
+  created, protected by device encryption, never credentials).
+- **The device log stays silent.** The API error interceptor used to
+  `console.error` the full error response; FastAPI validation errors echo
+  submitted input, so a failed login could write the password to the device
+  log. It now logs nothing at all, in any build — a regression test
+  (`signing.test.ts`) asserts the signing and HTTP layers contain no
+  `console.` calls. Flagged requests exist only in server-side logs.
+
+Route-level: deep links and share URLs carry invite codes by design (they
+are bearer invitations, single-purpose and expiring); no route puts tokens
+or passwords in a URL.
+
+## 2. Backend audit: leaks checked
+
+Already in place before this changeset:
+
+- **JWT signing is RS256 with a rotating keyset** (`app/core/keys.py`,
+  `docs/KEY_MANAGEMENT.md`): only the auth signer holds private keys;
+  production *refuses to boot* on the checked-in dev secret, on legacy HS256,
+  or without a mounted keyset.
+- **API docs are off in production** (`/docs`, `/redoc`, `/openapi.json`
+  disabled when `APP_ENV=production`).
+- **Security headers** on every response (nosniff, frame denial, referrer
+  policy, HSTS + CSP in production).
+- **Global rate limiting** per verified account + per origin, shared across
+  workers via Redis when `REDIS_URL` is set; login lockout and signup abuse
+  caps on top.
+- **Injection-pattern screening** of path/query in
+  `app/core/security_middleware.py`.
+- **CORS** is restricted to local dev origins (the mobile app needs no CORS).
+- **`.gitignore`** now covers `.env.*` (except the tracked `*.example`
+  templates), `deploy/app.env`, certificates and the JWT keyset — a real
+  env file cannot be committed by accident.
+- **`/health/services` no longer discloses internal topology**: it stays an
+  unauthenticated liveness probe (always 200, modes reported), but remote
+  service `base_url`s are redacted outside local environments unless the
+  caller is a platform admin.
+- **Admin logs clear every 24 hours.** The platform admin audit
+  (`platform_admin_audit`) and the signing checker's security flags
+  (`security_events`, listed at `GET /admin/security-events` for admins)
+  are swept by a retention loop at boot and hourly
+  (`app/core/log_retention.py`): rows older than
+  `ADMIN_LOG_RETENTION_HOURS` (24 by default, `0` disables) are deleted.
+  Business audit trails are *not* swept — they belong to traders.
+
+## 3. The request lock + checker (request signing)
+
+Every API message from the app now carries a lock the server checks before
+anything else runs (`backend/app/core/request_signing.py`,
+`frontend/src/utils/signing.ts`):
+
+```
+X-TF-Timestamp  unix seconds (5-minute validity window)
+X-TF-Nonce      unique per request — a replayed nonce is rejected
+X-TF-Signature  HMAC-SHA256(key, METHOD\nPATH\nTIMESTAMP\nNONCE\nSHA256(body))
+```
+
+- **The server holds the master key** (`REQUEST_SIGNING_SECRET`, falling
+  back to `SECRET_KEY`). Each user's key is *derived* from it
+  (`HMAC(master, "tf-signing:v1:<user_id>")`) and handed to that user's
+  device once at login/register/refresh as `signing_key`, stored in
+  SecureStore. The server stores **no** per-user keys — it recomputes the
+  derived key to verify, so a database leak alone cannot forge signatures.
+  A key extracted from one phone only ever compromises that one account.
+- **The checker** is middleware on the server: it verifies signature,
+  timestamp window and nonce freshness (replay cache in Redis when
+  `REDIS_URL` is set, in-process otherwise). Failures return a generic
+  `401 {"code": "request_signature_invalid"}` — which check failed is logged
+  server-side (`tradefair.security`) as the flag trail, never returned to
+  the caller as an oracle.
+- **Always exempt:** `/health*`, provider webhooks (Paystack/Stripe/
+  Interswitch/Shipbubble carry their own signatures), CORS preflights, and
+  bootstrap auth (`register`, `login`, `oauth/login`, `refresh`,
+  `password/reset*`) which run before any key exists.
+- **Rollout switch:** `REQUEST_SIGNING_REQUIRED` (default `false`).
+  Off = verify-if-present (old app versions keep working). On = every
+  authenticated request and every mutating request must be signed; guest
+  GET browsing stays open. **Flip it only after the signing app version has
+  shipped** — that is the whole sequence:
+  1. Deploy backend with `REQUEST_SIGNING_REQUIRED=false`.
+  2. Ship the app build that signs (it starts signing as soon as a login
+     returns `signing_key`).
+  3. Confirm `tradefair.security` logs show signatures arriving, then set
+     `REQUEST_SIGNING_REQUIRED=true` and redeploy/restart the app tier.
+- **Rotate:** changing `REQUEST_SIGNING_SECRET` invalidates all derived keys
+  at once; devices receive fresh keys at next login/refresh. Treat a master
+  leak exactly like a `SECRET_KEY` leak.
+- Honest limits: signing proves the request was assembled by a holder of
+  that user's key and wasn't altered or replayed — it sits *inside* TLS,
+  not instead of it. The chat WebSocket authenticates with the access token
+  in its first message (HTTP middleware does not cover sockets). Device
+  attestation (Play Integrity / App Attest) is the natural next layer if
+  abuse from scripted clients becomes a problem.
+
+## 4. The fast stack (load balancer, Redis, replicas)
+
+WhatsApp-scale is Erlang clusters and planet-wide sharding; TradeFair needs
+the same *shape* at a fraction of the scale: stateless app tier behind a
+balancer, shared Redis for the distributed state (rate limits + signing
+nonces), one Postgres primary. That is `deploy/docker-compose.prod.yml`:
+
+```
+internet ──► nginx :443 (TLS, least_conn, auth-zone throttling)
+                │
+        ┌───────┼───────┐
+        ▼       ▼       ▼
+      app:2w  app:2w  app:2w        (3 replicas × WEB_CONCURRENCY workers)
+        │       │       │
+        └───────┼───────┘
+           Redis  Postgres
+```
+
+- `deploy/nginx.conf` — TLS termination (certs in `deploy/certs/`), HSTS via
+  the app, `least_conn` balancing, overwrites `X-Forwarded-For` (which is
+  what makes `TRUST_PROXY_HEADERS=true` safe), generous timeouts for AI
+  endpoints, and an access log with upstream latency.
+- One automatic `alembic upgrade head` run (`migrate` service completes
+  before any app replica starts).
+- **Analytics-lite:** every request already emits `X-Process-Time`; the app
+  now also writes one structured access-log line (`METHOD path status ms`,
+  no headers/bodies), and nginx logs upstream times — feed either into your
+  log viewer to see slow endpoints and error rates per route. The in-product
+  audit trail (business audit events) is unchanged. A separate analytics
+  service is deliberately *not* built until there's volume to justify it.
+- **To scale:** raise `deploy.replicas` and/or `WEB_CONCURRENCY`, then
+  recreate nginx (it resolves the app hostname at startup).
+  `docker compose -f deploy/docker-compose.prod.yml up -d`
+
+Host env the stack requires: `POSTGRES_PASSWORD`, `SECRET_KEY`,
+`JWT_KEYSET_DIR` (the mounted RS256 keyset, see `docs/KEY_MANAGEMENT.md`);
+optional: `CERT_DIR`, `REQUEST_SIGNING_SECRET`, `REQUEST_SIGNING_REQUIRED`,
+and provider keys via an untracked `deploy/app.env`.
+
+Watch-first bottlenecks as you grow: the single Postgres primary (add a read
+replica / PgBouncer when write load demands), then splitting services along
+the existing `*_SERVICE_URL` seams (`docs/KEY_MANAGEMENT.md` describes the
+multi-service direction already prepared in the code).

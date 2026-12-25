@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, false
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.time import utc_now
@@ -14,6 +14,17 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     email: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     date_of_birth: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # Signup country (ISO-3166 alpha-2). Drives the per-country age policy
+    # (app/core/age_policy.py); NULL = not stated yet, which the policy
+    # treats as unenforced rather than guessing a regime.
+    country_code: Mapped[str | None] = mapped_column(String(2), nullable=True)
+    # When an external provider (or manual review) confirmed this user is
+    # over 18. The method says by what; neither field is ever set from a
+    # client claim.
+    age_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    age_verified_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
     assistant_name: Mapped[str | None] = mapped_column(String(32), nullable=True)
     assistant_language: Mapped[str | None] = mapped_column(String(12), nullable=True)
     password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
@@ -24,6 +35,21 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     phone_verified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # When this account accepted tracking (ads/analytics) consent. This, not
+    # the phone number, is what unlocks full feature access — see
+    # app/core/entitlements.py. NULL means consent was never given or was withdrawn.
+    tracking_consent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+    # Default delivery address, captured once with the Google Maps location
+    # picker (signup / profile) as coordinates plus Google's formatted
+    # address. Saved verbatim and reused at shipment time — nothing on the
+    # server re-geocodes it. One address for now; multiple saved addresses
+    # later move this to its own table without changing the picker contract.
+    default_delivery_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    default_delivery_lng: Mapped[float | None] = mapped_column(Float, nullable=True)
+    default_delivery_address: Mapped[str | None] = mapped_column(String(512), nullable=True)
 
     # Pending phone-link verification (OTP)
     pending_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
@@ -86,3 +112,105 @@ class UserSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     user: Mapped[User] = relationship(back_populates="sessions")
+
+
+class ParentalConsent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A parent/guardian's consent for a teen (13-17) account.
+
+    Lifecycle: ``pending`` (teen asked) -> ``verified`` (the parent's own
+    identity was checked by the provider, or an admin manually reviewed
+    it and marked parental identification satisfied) -> ``revoked``.
+    Only ``verified`` unlocks restricted services. The parent never gets
+    an account here: the manage token (hashed at rest, shown once to the
+    teen who relays it) is their capability link, and the identity check
+    happens inside the provider's hosted flow — we store the outcome,
+    never document images.
+    """
+
+    __tablename__ = "parental_consents"
+
+    teen_user_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    parent_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    parent_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    # yoti_id | yoti_face | manual_review | store_signal
+    verification_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    provider_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    manage_token_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class GuardianVerification(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One guardian identity check, kept apart from user age checks.
+
+    A guardian consenting for a teen is **not** a TradeFair user: they
+    may have no account at all, or their own unrelated adult account.
+    Their verification must therefore never merge with — or be mistaken
+    for — an adult's self age verification, so guardian checks live in
+    this table only, keyed by the consent row, never by a user id. The
+    only join back to the teen is through ``parental_consents``.
+    ``provider_session_id`` is NULL for manual reviews.
+    """
+
+    __tablename__ = "guardian_verifications"
+
+    consent_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("parental_consents.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider_session_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    # yoti_id | yoti_face | manual_review
+    method: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class AgeVerificationSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One provider age-check attempt by a signed-in user proves 18+.
+
+    Self-verification only. Guardian checks for a teen's consent live in
+    ``guardian_verifications`` (above) — a different table on purpose, so
+    a parent's ID check can never collide with an adult account's own
+    signup verification. The ``purpose`` column is retained for rows
+    written before the split. The provider session id is the only join
+    key back to the outcome; ambiguous outcomes grant nothing.
+    """
+
+    __tablename__ = "age_verification_sessions"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    purpose: Mapped[str] = mapped_column(String(16), nullable=False)
+    consent_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("parental_consents.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    provider_session_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    outcome_method: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )

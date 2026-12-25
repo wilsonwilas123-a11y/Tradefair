@@ -1,8 +1,10 @@
 from datetime import date, datetime, timezone
 import re
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
+
+from app.core.request_signing import derive_user_signing_key
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -49,6 +51,15 @@ class AgePolicyFields(BaseModel):
     date_of_birth: date
     terms_accepted: StrictBool
     privacy_accepted: StrictBool
+    # Optional here so the age-policy completion endpoint can learn the
+    # user's country after signup; RegisterRequest pins its own default.
+    country_code: str | None = Field(default=None, pattern=r"^[A-Za-z]{2}$")
+
+    @field_validator("country_code", mode="after")
+    @classmethod
+    def normalize_country_code(cls, value: str | None) -> str | None:
+        return value.upper() if value else None
+
 
     @field_validator("date_of_birth", mode="before")
     @classmethod
@@ -60,6 +71,40 @@ class AgePolicyFields(BaseModel):
         if not self.terms_accepted or not self.privacy_accepted:
             raise ValueError("You must accept the Terms of Service and Privacy Policy.")
         return self
+
+
+class TrackingConsentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    granted: StrictBool
+
+
+class SavedLocationIn(BaseModel):
+    """A place resolved by the Google Maps picker: coordinates plus the
+    formatted address Google returned. Shared by the buyer's default delivery
+    address and the seller's shop pin — the app resolves once, the server
+    stores verbatim and never re-geocodes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lat: float = Field(..., ge=-90, le=90)
+    lng: float = Field(..., ge=-180, le=180)
+    formatted_address: str = Field(..., min_length=1, max_length=512)
+
+    @field_validator("formatted_address")
+    @classmethod
+    def _address_not_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("formatted_address must not be blank.")
+        return cleaned
+
+
+class SavedLocationOut(BaseModel):
+    lat: float
+    lng: float
+    formatted_address: str
+
 
 # Dial codes for supported countries (ISO-3166 alpha-2 -> calling code).
 _DIAL_CODES: dict[str, str] = {
@@ -201,6 +246,12 @@ class OAuthLoginRequest(BaseModel):
     date_of_birth: date | None = None
     terms_accepted: StrictBool | None = None
     privacy_accepted: StrictBool | None = None
+    country_code: str | None = Field(default=None, pattern=r"^[A-Za-z]{2}$")
+
+    @field_validator("country_code", mode="after")
+    @classmethod
+    def normalize_oauth_country_code(cls, value: str | None) -> str | None:
+        return value.upper() if value else None
 
     @field_validator("date_of_birth", mode="before")
     @classmethod
@@ -247,6 +298,15 @@ class UserOut(BaseModel):
     email: str | None
     full_name: str
     is_under_18: bool = True
+    country_code: str | None = None
+    # Computed from date_of_birth + country_code by the server (never
+    # accepted from a client). age_band is informational; the parental
+    # consent flag tells the app whether a teen still needs a verified
+    # parent before restricted services unlock — the backend enforces
+    # either way.
+    age_band: str = "unknown"
+    needs_parental_consent: bool = False
+    age_verified: bool = False
     access_tier: Literal["full", "limited"] = "limited"
     # Informational only. The backend re-evaluates entitlements on every
     # protected request; nothing here is trusted as an authorization decision.
@@ -261,6 +321,11 @@ class UserOut(BaseModel):
     is_admin: bool = False
     has_pin: bool = False
     avatar_url: str | None = None
+    # The buyer's saved default delivery address (one for now), exactly as the
+    # Maps picker resolved it. Null until the user drops a pin.
+    default_delivery_lat: float | None = None
+    default_delivery_lng: float | None = None
+    default_delivery_address: str | None = None
     google_id: str | None = None
     apple_id: str | None = None
     created_at: datetime
@@ -271,12 +336,21 @@ class TokenResponse(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
     session_id: str
+    # Per-user request-signing key (derived server-side from the master
+    # secret; see app/core/request_signing.py). Filled from the user id below
+    # so every token-issuing path — register, login, OAuth, refresh, phone
+    # linking — hands the device its key without each call site repeating it.
+    signing_key: str = ""
     # ``verify_phone_or_subscribe`` replaces ``link_phone_only``: a session is
     # restricted either because no phone is verified yet or because the verified
     # number is outside the free full-access region. ``link_phone_only`` stays
     # accepted so a token issued before this change still validates.
-    access_scope: Literal["full", "verify_phone_or_subscribe", "link_phone_only"] = "full"
+    access_scope: Literal["full", "limited", "verify_phone_or_subscribe", "link_phone_only"] = "full"
     user: UserOut
+
+    def model_post_init(self, __context: Any) -> None:
+        if not self.signing_key:
+            self.signing_key = derive_user_signing_key(str(self.user.id))
 
 
 class ProfileUpdate(BaseModel):
@@ -386,3 +460,53 @@ class PasswordResetConfirm(BaseModel):
 class PasswordResetConfirmResponse(BaseModel):
     message: str
     sessions_revoked: int
+
+
+class ParentalConsentRequestIn(BaseModel):
+    """A teen asks a parent/guardian to consent (and verify their ID)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    parent_name: str = Field(..., min_length=2, max_length=120)
+    parent_email: str = Field(..., max_length=255)
+
+    @field_validator("parent_name")
+    @classmethod
+    def clean_parent_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Enter the parent or guardian's name.")
+        return cleaned
+
+    @field_validator("parent_email")
+    @classmethod
+    def validate_parent_email(cls, v: str) -> str:
+        cleaned = v.strip().lower()
+        if not _EMAIL_RE.fullmatch(cleaned):
+            raise ValueError("Enter a valid email address for the parent or guardian.")
+        return cleaned
+
+
+class ParentalConsentManageIn(BaseModel):
+    """Capability-token calls from the parent side (no account needed)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(..., min_length=16, max_length=256)
+
+
+class AgeVerificationSessionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # "self" = the signed-in user proves they are 18+. Parental sessions
+    # are started from the parent manage token, never from the teen side.
+    purpose: Literal["self"] = "self"
+
+
+class AgeVerificationCallbackIn(BaseModel):
+    """Delivered after the hosted flow; the server re-fetches the outcome
+    from the provider — nothing in this body is trusted as a result."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider_session_id: str = Field(..., min_length=8, max_length=255)

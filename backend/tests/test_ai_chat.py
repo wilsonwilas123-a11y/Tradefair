@@ -208,14 +208,14 @@ async def test_the_chat_limit_is_per_user_not_global(client, monkeypatch):
 async def test_the_daily_allowance_is_a_rolling_window_not_a_calendar_date(
     client, monkeypatch
 ):
-    """Twenty-five per rolling 24 hours: no midnight, no timezone, no reset an attacker can schedule."""
+    """The plan allowance per rolling 24 hours: no midnight, no timezone, no reset an attacker can schedule."""
     FakeAI().install(monkeypatch)
     auth = await register_verified(client, phone="08038110008", email="chat-day@e.ng", full_name="Daily")
     await _consent(client, auth)
     h = headers(auth["access_token"])
 
     monkeypatch.setattr(guards, "CHAT_MINUTE_LIMIT", 10_000)
-    monkeypatch.setattr(guards, "CHAT_DAY_LIMIT", 3)
+    monkeypatch.setattr("app.modules.ai.router.ai_daily_limit", lambda features: 3)
     assert guards.CHAT_DAY_WINDOW_SECONDS == 86_400
 
     for index in range(3):

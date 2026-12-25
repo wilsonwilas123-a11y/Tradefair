@@ -13,6 +13,9 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import store_billing
+from app.core.age_policy import require_service_access
+from app.core.config import get_settings
 from app.core.entitlements import audit as audit_entitlement, evaluate as evaluate_entitlements
 from app.core.payments import VerifiedPaymentEvent
 from app.core.time import utc_now
@@ -120,31 +123,146 @@ async def create_plan(
     return plan
 
 
-async def start_checkout(db: AsyncSession, user: User, plan_key: str) -> dict[str, Any]:
+def payment_routes(country_code: str | None, channel: str, goods_kind: str) -> dict[str, Any]:
+    """Which payment rail store policy allows for this purchase.
+
+    The matrix (docs/STORE_POLICIES_AGE_PAYMENTS.md):
+    - physical goods/services (orders, delivery): external gateway on
+      every channel — store billing is forbidden for them;
+    - digital goods on web: external gateway;
+    - digital goods on android: Google Play Billing, except US
+      alternative billing once enrolled;
+    - digital goods on ios: Apple IAP, except the US storefront
+      external-purchase exception once enabled.
+    """
+    settings = get_settings()
+    code = (country_code or "").upper()
+    if goods_kind != "digital" or channel == "web":
+        rail, reason = "external_gateway", "External payment gateway (card/bank rails)."
+    elif channel == "android":
+        if code == "US" and settings.GOOGLE_PLAY_ALT_BILLING_US:
+            rail, reason = "google_play_alt_billing", "Google Play alternative billing (US program)."
+        else:
+            rail, reason = "google_play_billing", "Google Play Billing (required for digital goods)."
+    elif channel == "ios":
+        if code == "US" and settings.APPLE_EXTERNAL_PURCHASE_US:
+            rail, reason = "apple_external_purchase", "External purchase link (US storefront exception)."
+        else:
+            rail, reason = "apple_iap", "Apple In-App Purchase (required for digital goods)."
+    else:
+        rail, reason = "external_gateway", "External payment gateway (card/bank rails)."
+    return {
+        "country_code": code or None,
+        "channel": channel,
+        "goods_kind": goods_kind,
+        "required_rail": rail,
+        "reason": reason,
+        "available_rails": [
+            "external_gateway",
+            "google_play_billing",
+            "google_play_alt_billing",
+            "apple_iap",
+            "apple_external_purchase",
+        ],
+    }
+
+
+async def start_checkout(db: AsyncSession, user: User, plan_key: str,
+                         provider_name: str | None = None,
+                         channel: str = "web") -> dict[str, Any]:
     """Ask the configured provider for a checkout handle.
 
     Nothing about the subscription changes here. An abandoned checkout, a
     fabricated client claim, or a provider that is not configured cannot widen
     access — only `apply_verified_event` (reached from the signed webhook) can.
+    Store-billing channels answer with the store flow instead; the grant
+    happens only after `verify_and_apply_store_purchase` confirms with the
+    store itself.
     """
     from app.core.payments import get_provider
 
+    await require_service_access(db, user, "checkout")
     plan = await db.scalar(select(Plan).where(Plan.key == plan_key))
     if plan is None or plan.status != PlanStatus.ACTIVE.value:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Plan not found.")
-    provider = get_provider()
+    goods_kind = plan.goods_kind or "digital"
+    routes = payment_routes(user.country_code, channel, goods_kind)
+    rail = routes["required_rail"]
+
+    if rail == "google_play_billing":
+        if not store_billing.play_configured():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Google Play Billing is not configured yet.",
+            )
+        return {
+            "provider": "google_play_billing",
+            "required_rail": rail,
+            "plan": plan.key,
+            "product_id": plan.key,
+            "checkout": {"state": "awaiting_store_purchase"},
+        }
+    if rail == "apple_iap":
+        if not store_billing.apple_configured():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Apple In-App Purchase is not configured yet.",
+            )
+        return {
+            "provider": "apple_iap",
+            "required_rail": rail,
+            "plan": plan.key,
+            "product_id": plan.key,
+            "checkout": {"state": "awaiting_store_purchase"},
+        }
+
+    provider = get_provider(provider_name)
     session = await provider.create_checkout(
         user_id=user.id,
         plan_key=plan.key,
         amount_minor=plan.price_minor_units,
         currency=plan.currency,
+        email=user.email,
     )
     return {
         "provider": provider.name,
+        "required_rail": rail,
         "merchant_reference": f"{plan.key}:{user.id}:{session.reference}",
         "plan": plan.key,
         "checkout": session.public_payload,
     }
+
+
+async def verify_and_apply_store_purchase(
+    db: AsyncSession, user: User, *, store: str, plan_key: str, credential: str
+) -> dict[str, Any]:
+    """Confirm a store purchase with the store, then grant via the same
+    verified-event path webhooks use (idempotent on the transaction ref)."""
+    await require_service_access(db, user, "store_purchase")
+    plan = await db.scalar(select(Plan).where(Plan.key == plan_key))
+    if plan is None or plan.status != PlanStatus.ACTIVE.value:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Plan not found.")
+    try:
+        result = await store_billing.verify_store_purchase(store, credential, plan.key)
+    except store_billing.StoreBillingNotConfigured as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except store_billing.StorePurchaseInvalid as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+    provider_name = "google_play_billing" if store == "google_play" else "apple_iap"
+    txn_ref = str(result["transaction_reference"])
+    event = VerifiedPaymentEvent(
+        provider=provider_name,
+        provider_event_id=txn_ref,
+        event_type="checkout.completed",
+        reference=f"{plan.key}:{user.id}:{txn_ref}",
+        external_reference=txn_ref,
+        occurred_at=utc_now(),
+    )
+    return await apply_verified_event(db, event)
 
 
 async def set_override(
@@ -268,17 +386,46 @@ async def apply_verified_event(db: AsyncSession, event: VerifiedPaymentEvent) ->
     user = await db.scalar(select(User).where(User.id == user_id))
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+    # Seller-ad checkouts ride the same rails: their plan_key is
+    # "seller-ad-<campaign_id>", and a verified completion opens that
+    # campaign's flight window instead of touching subscriptions.
+    if plan_key.startswith("seller-ad-"):
+        if event.event_type != "checkout.completed":
+            return {"applied": False, "reason": f"unhandled event type {event.event_type!r}"}
+        from app.modules.seller_ads.service import activate_campaign
+
+        campaign = await activate_campaign(
+            db,
+            campaign_id=plan_key.removeprefix("seller-ad-"),
+            user_id=user_id,
+            payment_ref=parts[2] if len(parts) > 2 else None,
+            provider_name=event.provider,
+        )
+        db.add(PaymentEvent(
+            provider=event.provider,
+            provider_event_id=event.provider_event_id,
+            event_type=event.event_type,
+            payload={"reference": event.reference, "occurred_at": event.occurred_at.isoformat()},
+            processed_at=utc_now(),
+        ))
+        await db.commit()
+        return {"applied": True, "campaign_id": campaign.id, "status": campaign.status}
+
     plan = await db.scalar(select(Plan).where(Plan.key == plan_key))
     if plan is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Plan not found.")
 
     now = utc_now()
+    # One row per (user, plan): purchases are additive, so renewing plan A must
+    # extend A's row even when the user's most recent purchase was plan B.
     subscription = await db.scalar(
-        select(Subscription).where(Subscription.user_id == user_id).order_by(
-            Subscription.created_at.desc()
-        ).limit(1)
+        select(Subscription).where(
+            Subscription.user_id == user_id,
+            Subscription.plan_id == plan.id,
+        ).order_by(Subscription.created_at.desc()).limit(1)
     )
-    if subscription is None or subscription.plan_id != plan.id:
+    if subscription is None:
         subscription = Subscription(user_id=user_id, plan_id=plan.id, status=SubscriptionStatus.ACTIVE.value)
         db.add(subscription)
 
@@ -318,3 +465,118 @@ async def apply_verified_event(db: AsyncSession, event: VerifiedPaymentEvent) ->
 
 def _aware(value):
     return value if (value is None or value.tzinfo) else value.replace(tzinfo=utc_now().tzinfo)
+
+
+# ---------------------------------------------------------------------------
+# Operator catalog
+#
+# The purchasable products. Purchases are additive — each plan is its own
+# subscription row and entitlements union the features of every live one —
+# so an account can hold e.g. ai-max + chat-persist + remove-ads at once.
+# `seed_catalog` is idempotent: run `python scripts/seed_billing_catalog.py`
+# after migrations; prices/features here are the single source the app's
+# pricing screen renders (nothing is priced in the client).
+# ---------------------------------------------------------------------------
+
+CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "key": "free",
+        "name": "Free",
+        "description": "Core selling, marketplace and 20 AI questions a day.",
+        "billing_interval": BillingInterval.NONE.value,
+        "price_minor_units": None,
+        "currency": None,
+        "is_default": True,
+        "features": ["ai:daily:20"],
+    },
+    {
+        "key": "ai-lite",
+        "name": "AI Lite",
+        "description": "200 AI questions a day.",
+        "billing_interval": BillingInterval.MONTH.value,
+        "price_minor_units": 50000,
+        "currency": "NGN",
+        "is_default": False,
+        "features": ["ai:daily:200"],
+    },
+    {
+        "key": "ai-max",
+        "name": "AI Max",
+        "description": "1,000 AI questions a day.",
+        "billing_interval": BillingInterval.MONTH.value,
+        "price_minor_units": 100000,
+        "currency": "NGN",
+        "is_default": False,
+        "features": ["ai:daily:1000"],
+    },
+    {
+        "key": "ai-unlimited",
+        "name": "AI Unlimited",
+        "description": "Unlimited AI questions.",
+        "billing_interval": BillingInterval.MONTH.value,
+        "price_minor_units": 300000,
+        "currency": "NGN",
+        "is_default": False,
+        "features": ["ai:daily:unlimited"],
+    },
+    {
+        "key": "chat-persist",
+        "name": "Chat Saver",
+        "description": "Your chats stay saved like WhatsApp instead of clearing every 5 hours.",
+        "billing_interval": BillingInterval.MONTH.value,
+        "price_minor_units": 400000,
+        "currency": "NGN",
+        "is_default": False,
+        "features": ["chat:persist"],
+    },
+    {
+        "key": "remove-ads",
+        "name": "Remove Ads",
+        "description": "No ads in TradeFair, billed monthly.",
+        "billing_interval": BillingInterval.MONTH.value,
+        "price_minor_units": 50000,
+        "currency": "NGN",
+        "is_default": False,
+        "features": ["ads:none"],
+    },
+    {
+        "key": "verified-seller",
+        "name": "Verified Seller",
+        "description": "A verified badge on your storefront and your products shown at the top.",
+        "billing_interval": BillingInterval.NONE.value,
+        "price_minor_units": 100000,
+        "currency": "NGN",
+        "is_default": False,
+        "features": ["seller:verified"],
+    },
+)
+
+
+async def seed_catalog(db: AsyncSession) -> list[Plan]:
+    """Create or update every catalog plan by key. Idempotent; caller commits."""
+    plans: list[Plan] = []
+    for entry in CATALOG:
+        plan = await db.scalar(select(Plan).where(Plan.key == entry["key"]))
+        if plan is None:
+            plan = Plan(key=entry["key"])
+            db.add(plan)
+        plan.name = entry["name"]
+        plan.description = entry["description"]
+        plan.billing_interval = entry["billing_interval"]
+        plan.price_minor_units = entry["price_minor_units"]
+        plan.currency = entry["currency"]
+        plan.is_default = entry["is_default"]
+        plan.status = PlanStatus.ACTIVE.value
+        await db.flush()
+        existing = list(await db.scalars(
+            select(PlanFeature).where(PlanFeature.plan_id == plan.id)
+        ))
+        for row in existing:
+            await db.delete(row)
+        if existing:
+            await db.flush()  # deletes must land before the re-inserts (unique key)
+        for feature_key in entry["features"]:
+            db.add(PlanFeature(plan_id=plan.id, feature_key=feature_key))
+        plans.append(plan)
+    await db.flush()
+    return plans

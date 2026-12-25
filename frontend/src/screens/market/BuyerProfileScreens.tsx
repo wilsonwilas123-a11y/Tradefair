@@ -8,6 +8,7 @@ import { useAppLocale } from '../../i18n';
 import { apiService, type User } from '../../services/api';
 import { SavedItemsPanel } from './SavedItemsPanel';
 import { NotificationsPanel } from './NotificationsPanel';
+import { BillingPanel } from './BillingPanel';
 
 /**
  * Buyer Profile (Stitch #16) with Settings (Stitch #17) merged in as sections —
@@ -137,6 +138,9 @@ export function BuyerProfileScreen({ navigation, user, onUserChange, onOpenAISet
         <Text style={styles.sectionLabel}>Latest updates</Text>
         <NotificationsPanel navigation={navigation} limit={6} />
 
+        <Text style={styles.sectionLabel}>Plans & billing</Text>
+        <BillingPanel />
+
         <Text style={styles.sectionLabel}>{t('preferences')}</Text>
         <View style={styles.card}>
           <Text style={[typography.titleMd, { color: c.onSurface }]}>{t('appearance')}</Text>
@@ -161,6 +165,9 @@ export function BuyerProfileScreen({ navigation, user, onUserChange, onOpenAISet
         <View style={styles.card}>
           {navRow('smart-toy', t('aiSettingsTitle'), onOpenAISettings)}
           {navRow('language', t('languageSettings'), onOpenLanguage)}
+          {user?.age_band === '13_15' || user?.age_band === '16_17'
+            ? navRow('verified-user', 'Parent consent', () => navigation.navigate('ParentConsent'))
+            : null}
         </View>
         {onSignOut ? (
           <View style={styles.card}>

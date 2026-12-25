@@ -43,6 +43,7 @@ import { BusinessListScreen } from './src/screens/BusinessListScreen';
 import { ChatInboxScreen, ChatThreadScreen } from './src/screens/ChatScreens';
 import { MarketHomeScreen } from './src/screens/market/MarketHomeScreen';
 import { ListingDetailScreen } from './src/screens/market/ListingDetailScreen';
+import { TrackingConsentGate } from './src/screens/market/TrackingConsentGate';
 import { SellerPageScreen } from './src/screens/market/SellerPageScreen';
 import { OrderDetailScreen, OrderListScreen } from './src/screens/market/OrderScreens';
 import { ListingEditorScreen, MyListingsScreen } from './src/screens/market/MyListingsScreen';
@@ -54,6 +55,8 @@ import InvitationCodeScreen from './src/screens/InvitationCodeScreen';
 import { rootStage } from './src/navigation/rootStage';
 import { ConsentScreen } from './src/screens/ConsentScreen';
 import { AgePolicyGateScreen } from './src/screens/AgePolicyGateScreen';
+import { ParentConsentScreen } from './src/screens/ParentConsentScreen';
+import { resolveServerIsUnder18 } from './src/ads/adConfig';
 import { PolicyScreen } from './src/screens/PolicyScreen';
 import { DeliveryScreen } from './src/screens/market/DeliveryScreen';
 import { InsightsScreen } from './src/screens/market/InsightsScreen';
@@ -100,6 +103,10 @@ function TradeFairStatusBar() {
 function AppContent(): React.JSX.Element {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [agePolicyComplete, setAgePolicyComplete] = useState(false);
+  // True only right after a DOB completion that lands a teen below their
+  // country's consent age: the gate flow then continues to ParentConsent
+  // (request now, verify later) instead of dropping them into the app.
+  const [parentalConsentStep, setParentalConsentStep] = useState(false);
   // Unknown is treated as teen-safe until the server confirms the account's status.
   const [serverIsUnder18, setServerIsUnder18] = useState(true);
   const [isRestoringSession, setIsRestoringSession] = useState(true);
@@ -167,13 +174,19 @@ function AppContent(): React.JSX.Element {
   // and one that re-subscribes 40 times a minute.
   const buyerScope = buyerUser ? buyerScopeFor(buyerUser.id) : null;
 
-  const refreshAgePolicyStatus = async (): Promise<AgePolicyStatus> => {
+  const refreshAgePolicyStatus = async (justCompleted = false): Promise<AgePolicyStatus> => {
     const response = await apiService.getAgePolicyStatus();
     if (response.success && response.data) {
-      setAgePolicyComplete(response.data.complete);
+      const needsParentStep =
+        justCompleted &&
+        Boolean(response.data.needs_parental_consent) &&
+        !response.data.parental_consent_verified;
+      setParentalConsentStep(needsParentStep);
+      setAgePolicyComplete(response.data.complete && !needsParentStep);
       setServerIsUnder18(response.data.is_under_18);
       return response.data;
     }
+    setParentalConsentStep(false);
     setAgePolicyComplete(false);
     setServerIsUnder18(true);
     return { complete: false, is_under_18: true };
@@ -397,7 +410,8 @@ function AppContent(): React.JSX.Element {
     if (response.success && response.data) {
       // Registration cannot succeed without all policy fields; this is the server's derived age.
       setAgePolicyComplete(true);
-      setServerIsUnder18(response.data.user.is_under_18 ?? true);
+      // Fail-closed ad treatment: unknown age ⇒ teen-safe (non-personalised) ads.
+      setServerIsUnder18(resolveServerIsUnder18(response.data.user));
       setBuyerUser(response.data.user);
       if (buyerMode) setShowBuyerSetup(true);
       setIsAuthenticated(true);
@@ -412,7 +426,7 @@ function AppContent(): React.JSX.Element {
     if (!response.success) {
       throw new Error(response.error || 'Could not save your age and policy choices.');
     }
-    const status = await refreshAgePolicyStatus();
+    const status = await refreshAgePolicyStatus(true);
     if (!status.complete) {
       throw new Error('Age details are still unconfirmed. Please try again or contact support.');
     }
@@ -602,21 +616,36 @@ function AppContent(): React.JSX.Element {
         <TradeFairStatusBar />
         <NavigationContainer>
           <Stack.Navigator
+            key={parentalConsentStep ? 'parental-consent-step' : 'age-policy-step'}
             screenOptions={{
               headerShown: false,
               gestureEnabled: true,
               animation: 'slide_from_right',
             }}
           >
-            <Stack.Screen name="AgePolicy">
-              {(props) => (
-                <AgePolicyGateScreen
-                  {...props}
-                  onComplete={handleAgePolicyComplete}
-                  onLogout={handleLogout}
-                />
-              )}
-            </Stack.Screen>
+            {parentalConsentStep ? (
+              <Stack.Screen name="ParentConsent">
+                {(props) => (
+                  <ParentConsentScreen
+                    {...props}
+                    onDone={() => {
+                      setParentalConsentStep(false);
+                      setAgePolicyComplete(true);
+                    }}
+                  />
+                )}
+              </Stack.Screen>
+            ) : (
+              <Stack.Screen name="AgePolicy">
+                {(props) => (
+                  <AgePolicyGateScreen
+                    {...props}
+                    onComplete={handleAgePolicyComplete}
+                    onLogout={handleLogout}
+                  />
+                )}
+              </Stack.Screen>
+            )}
             <Stack.Screen name="Policy" component={PolicyScreen as never} />
           </Stack.Navigator>
         </NavigationContainer>
@@ -682,6 +711,7 @@ function AppContent(): React.JSX.Element {
         onOpenLanguage={() => props.navigation.navigate('LanguageSettings')}
         onSignOut={onLogout} />}
     </Stack.Screen>,
+    <Stack.Screen key="ParentConsent" name="ParentConsent" component={ParentConsentScreen as never} />,
   ];
 
   return (
@@ -708,6 +738,9 @@ function AppContent(): React.JSX.Element {
               <Stack.Screen name="Marketplace">
                 {(props) => <MarketplaceScreen {...props} onBuyerSelected={() => setBuyerMode(true)} />}
               </Stack.Screen>
+              {/* The signed-out browser shows real public listings; tapping one opens
+                  its detail (buying/chatting there is what prompts sign-in). */}
+              <Stack.Screen name="ListingDetail" component={ListingDetailScreen as never} />
               <Stack.Screen name="LanguageSettings" component={LanguageSettingsScreen as never} />
               <Stack.Screen name="RoleSelection">
                 {(props) => (
@@ -918,6 +951,7 @@ function AppContent(): React.JSX.Element {
           ) : null}
         </Stack.Navigator>
       </NavigationContainer>
+      <TrackingConsentGate />
     </SafeAreaProvider>
   );
 }

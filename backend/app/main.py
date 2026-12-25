@@ -10,16 +10,20 @@ import time
 
 from app.core.config import LOCAL_ENVIRONMENTS, get_settings, secret_is_dev_default
 from app.core.keys import KeySetError, get_keyset, refresh_remote_jwks
+from app.core.request_signing import RequestSigningMiddleware
 from app.core.security_middleware import SecurityMiddleware, rate_limit_middleware
 from app.core.time import lagos_now
 from app.db.base import Base
-from app.db.session import engine
+from app.core.log_retention import purge_expired_admin_logs
+from app.db.session import AsyncSessionLocal, engine
 from app.modules.auth.router import router as auth_router
 from app.modules.admin.router import router as admin_router
 from app.modules.billing.router import router as billing_router
 from app.modules.communication.router import router as chat_router
 from app.modules.markets.router import router as markets_router
 from app.modules.recommendations.router import router as recommendations_router
+from app.modules.seller_ads.router import business_router as seller_ads_business_router
+from app.modules.seller_ads.router import public_router as seller_ads_public_router
 from app.modules.partners.router import router as partners_router
 from app.modules.payments.router import router as payments_router
 from app.modules.perks.router import router as perks_router
@@ -72,6 +76,24 @@ async def _jwks_refresh_loop() -> None:
         await asyncio.sleep(interval)
 
 
+async def _admin_log_retention_loop(app: FastAPI) -> None:
+    """Sweep admin-facing logs (platform audit + signing-checker flags) older
+    than ``ADMIN_LOG_RETENTION_HOURS`` (24 h by default). Runs once at boot —
+    so a restart also clears anything that aged out while down — then hourly.
+    Server-side only; the swept rows are never sent to any device."""
+    factory = getattr(app.state, "session_factory", None) or AsyncSessionLocal
+    while True:
+        try:
+            swept = await purge_expired_admin_logs(factory)
+            if swept:
+                log.info("admin log retention swept %d expired rows", swept)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - housekeeping must not kill the app
+            log.warning("admin log retention sweep failed: %s", exc)
+        await asyncio.sleep(3600)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
@@ -87,9 +109,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         except Exception as exc:  # noqa: BLE001
             log.warning("initial JWKS fetch failed (%s); verification falls back to the local keyset", exc)
         task = asyncio.create_task(_jwks_refresh_loop())
+    retention_task: asyncio.Task | None = None
+    if settings.ADMIN_LOG_RETENTION_HOURS > 0:
+        retention_task = asyncio.create_task(_admin_log_retention_loop(_app))
     yield
     if task is not None:
         task.cancel()
+    if retention_task is not None:
+        retention_task.cancel()
 
 
 def create_app() -> FastAPI:
@@ -100,6 +127,13 @@ def create_app() -> FastAPI:
         if secret_is_dev_default(settings.SECRET_KEY):
             raise RuntimeError(
                 "SECRET_KEY must be set to a strong random value in production."
+            )
+        # The request-signing master falls back to SECRET_KEY, so it inherits
+        # the guard above; a *separate* signing secret must meet the same bar
+        # before the checker is allowed to become the only lock on the API.
+        if settings.REQUEST_SIGNING_REQUIRED and settings.REQUEST_SIGNING_SECRET and secret_is_dev_default(settings.REQUEST_SIGNING_SECRET):
+            raise RuntimeError(
+                "REQUEST_SIGNING_SECRET must be a strong random value in production."
             )
         if settings.JWT_ALLOW_HS256_LEGACY:
             raise RuntimeError(
@@ -132,6 +166,11 @@ def create_app() -> FastAPI:
         openapi_url=None if settings.APP_ENV == "production" else "/openapi.json",
     )
 
+    # Session factory handle for middleware that must record server-side
+    # security events (request signing flags). Tests point this at their own
+    # engine; production uses the real factory.
+    app.state.session_factory = AsyncSessionLocal
+
     # Add security middleware (must be first to catch all requests)
     app.add_middleware(
         SecurityMiddleware,
@@ -159,13 +198,25 @@ def create_app() -> FastAPI:
             window_seconds=settings.RATE_LIMIT_WINDOW_SECONDS,
         )
 
-    # Request timing middleware
+    # Request timing middleware + one structured access-log line per request.
+    # Method/path/status/latency only — never headers or bodies, so the log
+    # doubles as a safe analytics feed (slow endpoints, error rates by route)
+    # without becoming a place secrets can leak into.
+    access_log = logging.getLogger("tradefair.access")
+
     @app.middleware("http")
     async def add_timing_header(request: Request, call_next):
         start_time = time.time()
         response = await call_next(request)
         process_time = time.time() - start_time
         response.headers["X-Process-Time"] = str(process_time)
+        access_log.info(
+            "%s %s %s %.1fms",
+            request.method,
+            request.url.path,
+            response.status_code,
+            process_time * 1000,
+        )
         return response
 
     app.add_middleware(
@@ -178,6 +229,13 @@ def create_app() -> FastAPI:
 
     # GZip compression
     app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+    # Request-signature checker (the lock): added last so it is the outermost
+    # layer — unsigned or badly-signed app traffic is refused before routing,
+    # auth dependencies or handlers spend anything on it. Inert for unsigned
+    # traffic until REQUEST_SIGNING_REQUIRED is flipped (see
+    # app/core/request_signing.py for the rollout contract).
+    app.add_middleware(RequestSigningMiddleware)
 
     @app.get("/health", tags=["System"])
     async def health_check() -> dict[str, str]:
@@ -202,6 +260,8 @@ def create_app() -> FastAPI:
     app.include_router(payments_router, prefix=settings.API_V1_PREFIX)
     app.include_router(perks_router, prefix=settings.API_V1_PREFIX)
     app.include_router(ai_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(seller_ads_business_router, prefix=settings.API_V1_PREFIX)
+    app.include_router(seller_ads_public_router, prefix=settings.API_V1_PREFIX)
     # Invitations live in their own module but wear three prefixes: the owner surface hangs off
     # /businesses/{id}, the invitee surface is /me/invitations, and the invite link resolves
     # without any authentication. Mounted after the businesses router so the existing

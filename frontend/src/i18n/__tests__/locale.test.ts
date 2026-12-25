@@ -37,22 +37,22 @@ describe('supported app locales', () => {
     expect(getLocaleCatalogGaps()).toEqual([]);
   });
 
-  it('states that there is no daily/monthly quota while short-term throttling may apply in every locale', () => {
+  it('states the 25-questions-a-day assistant limit while short-term throttling may apply in every locale', () => {
     const notices = supportedLocales.map(({ code }) => getLocaleMessage(code, 'unlimitedAccess'));
     expect(notices).toEqual([
-      'No daily or monthly quota; short-term request throttling may apply.',
-      'No daily or monthly quota; short-time request throttling fit apply.',
-      'Babu iyakar amfani ta yau da kullum ko ta wata; ana iya rage yawan buƙatu na ɗan lokaci.',
-      'Kò sí ààlà lílò ojoojúmọ́ tàbí oṣooṣù; ìdínà ìbéèrè fún àkókò kúkúrú lè wà.',
-      'Enweghị oke ojiji kwa ụbọchị ma ọ bụ kwa ọnwa; enwere ike itinye mmachi arịrịọ nwa oge.',
-      'Aucun quota quotidien ou mensuel ; une limitation temporaire des demandes peut s’appliquer.',
-      '没有每日或每月配额；短时请求限流可能适用。',
-      '沒有每日或每月配額；短時間請求限流可能適用。',
-      'لا توجد حصة يومية أو شهرية؛ قد تُطبّق قيود مؤقتة على الطلبات.',
-      'Hakuna kiwango cha kila siku au kila mwezi; kikomo cha muda mfupi cha maombi kinaweza kutumika.',
-      'No hay cuota diaria ni mensual; puede aplicarse una limitación temporal de solicitudes.',
-      'Não há cota diária nem mensal; pode haver limitação temporária de solicitações.',
-      'कोई दैनिक या मासिक कोटा नहीं है; कुछ समय के लिए अनुरोधों पर सीमा लागू हो सकती है।',
+      'Free includes 20 AI questions a day. Paid plans raise your daily AI limit — up to unlimited.',
+      'Free na 20 AI questions per day. Paid plans fit raise your daily AI limit — reach unlimited.',
+      'Kyauta tana da tambayoyi 20 na AI a rana. Tsare-tsaren biyan kuɗi suna ɗaga iyakar AI ta yau da kullum — har babu iyaka.',
+      'Ɔfẹ́ ní ìbéèrè AI 20 lójoojúmọ́. Àwọn ètò tí a sanwó ń gbé ìdínà AI ojoojúmọ́ sókè — títí láìní ààlà.',
+      'Ajụjụ AI 20 kwa ụbọchị gụnyere na efu. Atụmatụ-akwụ ụgwọ na-ebuli oke AI gị kwa ụbọchị — ruo na enweghị oke.',
+      'Le gratuit inclut 20 questions IA par jour. Les plans payants augmentent votre limite IA quotidienne — jusqu’à l’illimité.',
+      '免费版每天包含 20 个 AI 问题。付费套餐可提高每日 AI 上限——直至无限制。',
+      '免費版每天包含 20 個 AI 問題。付費方案可提高每日 AI 上限——直至無限制。',
+      'المجاني يشمل 20 سؤالًا عن الذكاء الاصطناعي يوميًا. ترفع الخطط المدفوعة حدّك اليومي — حتى بلا حدود.',
+      'Bure inajumuisha maswali 20 ya AI kwa siku. Mipango ya kulipia huongeza kikomo chako cha AI kila siku — hadi bila kikomo.',
+      'El plan gratuito incluye 20 preguntas de IA al día. Los planes pagos aumentan tu límite diario de IA, hasta ilimitado.',
+      'O gratuito inclui 20 perguntas de IA por dia. Os planos pagos aumentam seu limite diário de IA — até ilimitado.',
+      'मुफ़्त में प्रतिदिन 20 AI प्रश्न शामिल हैं। सशुल्क योजनाएँ आपकी दैनिक AI सीमा बढ़ाती हैं — असीमित तक।',
     ]);
   });
 
