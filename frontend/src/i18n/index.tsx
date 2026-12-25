@@ -122,7 +122,9 @@ export function LocaleProvider({ children }: { children: React.ReactNode }): Rea
     }).catch(() => undefined);
 
     const missingCatalog = Object.fromEntries(
-      Object.entries(en).filter(([key]) => !(translated[locale] as Partial<Record<MessageKey, string>>)[key]),
+      Object.entries(en).filter(
+        ([key]) => !(translated[locale] as Partial<Record<MessageKey, string>>)[key as MessageKey],
+      ),
     );
     fetchMissingTranslations(locale, missingCatalog).then((fetched) => {
       if (active && Object.keys(fetched).length > 0) {
@@ -146,7 +148,9 @@ export function LocaleProvider({ children }: { children: React.ReactNode }): Rea
     isRTL: locale === 'ar',
     setLocale,
     t: (key, params) => {
-      const curated = (translated[locale] as Partial<Record<MessageKey, string>>)[key];
+      const curated = locale === 'en'
+        ? undefined
+        : (translated[locale] as Partial<Record<MessageKey, string>>)[key];
       if (curated) return interpolate(curated, params);
       const override = dynamicOverrides[locale]?.[key];
       if (override) return interpolate(override, params);
