@@ -693,6 +693,50 @@ export interface ReceivablesAging {
   invoices: { invoice_number: string; customer: string; age_days: number; outstanding_minor: number }[];
 }
 
+/** One row of `GET /businesses/{id}/reports/sales` (trade/reports.py `sales_report`).
+ *  The grouping key is returned under the `group_by` name (`day`/`branch`/`product`/…), so
+ *  screens read it back off the chosen key rather than expecting one fixed field. */
+export interface SalesReportRow {
+  sales: number;
+  units?: number;
+  revenue_minor: number;
+  discount_minor?: number;
+  cogs_minor: number;
+  gross_profit_minor: number;
+  [key: string]: string | number | undefined;
+}
+
+/** Mirrors `GET /businesses/{id}/reports/payables-aging` (trade/reports.py). */
+export interface PayablesAging {
+  as_of: string;
+  buckets_minor: { current: number; '31_60': number; '61_90': number; over_90: number };
+  total_minor: number;
+  bills: { bill_number: string; supplier: string | null; days_overdue: number; outstanding_minor: number }[];
+}
+
+/** Mirrors `SupplierOut` (trade/schemas.py) — the supplier directory (Stitch #28). */
+export interface Supplier {
+  id: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  contact_name: string | null;
+  category: string | null;
+  note: string | null;
+  is_active: boolean;
+  created_at: string;
+}
+
+/** Mirrors `GET /businesses/{id}/suppliers/{supplier_id}/payable`. */
+export interface SupplierPayable {
+  supplier_id: string;
+  bills: number;
+  billed_minor: number;
+  paid_minor: number;
+  outstanding_minor: number;
+  currency: string | null;
+}
+
 /**
  * One completion from `GET /locations/suggest`. Location words only: the endpoint never returns the
  * business that typed it, its shop number, or any contact field — see the docstring in
@@ -1671,6 +1715,36 @@ class APIService {
         params: { days, lead_time_days: leadTimeDays, cover_days: coverDays },
       }),
     );
+  }
+
+  // ---- Reports & suppliers (Branch Analytics #29, Suppliers #28) --------------
+  // These plugs follow the house pattern: this.call<T> over the shared axios client,
+  // so auth, base URL and error shape stay in one place. See docs/FRONTEND_BACKEND_PLUGS.md.
+
+  /** Sales grouped by day/branch/product/customer/payment_method. `date_from`/`date_to` are
+   *  inclusive Lagos dates (YYYY-MM-DD); omitting `date_to` means today (backend window_bounds). */
+  salesReport(
+    businessId: string,
+    params: {
+      group_by?: 'day' | 'product' | 'customer' | 'payment_method' | 'branch';
+      date_from?: string;
+      date_to?: string;
+    } = {},
+  ) {
+    return this.call<SalesReportRow[]>(() =>
+      this.client.get(`/businesses/${businessId}/reports/sales`, { params }));
+  }
+  payablesAging(businessId: string) {
+    return this.call<PayablesAging>(() =>
+      this.client.get(`/businesses/${businessId}/reports/payables-aging`));
+  }
+  listSuppliers(businessId: string) {
+    return this.call<Supplier[]>(() =>
+      this.client.get(`/businesses/${businessId}/suppliers`));
+  }
+  supplierPayable(businessId: string, supplierId: string) {
+    return this.call<SupplierPayable>(() =>
+      this.client.get(`/businesses/${businessId}/suppliers/${supplierId}/payable`));
   }
 
   // ---- Chat -------------------------------------------------------------------

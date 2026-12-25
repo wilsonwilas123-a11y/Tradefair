@@ -37,6 +37,9 @@ const actions: { title: string; icon: IconName; route: string }[] = [
   { title: 'Calculator', icon: 'calculate', route: 'Calculator' },
   { title: 'AI Assistant', icon: 'support-agent', route: 'Assistant' },
   { title: 'App language', icon: 'language', route: 'LanguageSettings' },
+  { title: 'Notifications', icon: 'notifications-none', route: 'Notifications' },
+  { title: 'Branch analytics', icon: 'insights', route: 'Analytics' },
+  { title: 'Suppliers', icon: 'inventory', route: 'Suppliers' },
 ];
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' });
 

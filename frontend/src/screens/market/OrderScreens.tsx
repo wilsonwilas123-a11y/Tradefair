@@ -225,6 +225,14 @@ export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) 
           </Text>
         ))}
 
+        {['requested', 'approved', 'shipped', 'completed'].includes(s) ? (
+          <Button
+            label="Track order"
+            tone="plain"
+            onPress={() => navigation.navigate('OrderTracking', { orderId, side, businessId })}
+          />
+        ) : null}
+
         {(side === 'seller' && ['requested', 'approved', 'shipped'].includes(s)) ||
         (side === 'buyer' && s === 'requested') ? (
           <TextInput

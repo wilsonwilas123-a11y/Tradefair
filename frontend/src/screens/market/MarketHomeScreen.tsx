@@ -89,6 +89,13 @@ export const MarketHomeScreen: React.FC<{
             <TouchableOpacity onPress={() => navigation.navigate('MyOrders')}>
               <Text style={styles.link}>Orders</Text>
             </TouchableOpacity>
+            <TouchableOpacity onPress={() => navigation.navigate('SavedItems')}>
+              <Text style={styles.link}>Saved</Text>
+            </TouchableOpacity>
+            <TouchableOpacity accessibilityRole="button" accessibilityLabel="Notifications"
+              onPress={() => navigation.navigate('Notifications')} style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}>
+              <MaterialIcons name="notifications-none" size={22} color={c.primary} />
+            </TouchableOpacity>
             <TouchableOpacity onPress={() => navigation.navigate('Messages')}>
               <Text style={styles.link}>Chat</Text>
             </TouchableOpacity>

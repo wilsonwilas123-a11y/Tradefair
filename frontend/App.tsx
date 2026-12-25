@@ -57,6 +57,11 @@ import { AgePolicyGateScreen } from './src/screens/AgePolicyGateScreen';
 import { PolicyScreen } from './src/screens/PolicyScreen';
 import { DeliveryScreen } from './src/screens/market/DeliveryScreen';
 import { InsightsScreen } from './src/screens/market/InsightsScreen';
+import { SavedItemsScreen } from './src/screens/market/SavedItemsScreen';
+import { NotificationsScreen } from './src/screens/market/NotificationsScreen';
+import { OrderTrackingScreen } from './src/screens/market/OrderTrackingScreen';
+import { AnalyticsScreen } from './src/screens/market/AnalyticsScreen';
+import { SuppliersScreen } from './src/screens/market/SuppliersScreen';
 import { MarketIntelScreen } from './src/screens/market/MarketIntelScreen';
 import { CalculatorScreen } from './src/screens/CalculatorScreen';
 import { AssistantScreen } from './src/screens/AssistantScreen';
@@ -672,6 +677,11 @@ function AppContent(): React.JSX.Element {
       {(props) => <OrderListScreen {...props} />}
     </Stack.Screen>,
     <Stack.Screen key="OrderDetail" name="OrderDetail" component={OrderDetailScreen as never} />,
+    <Stack.Screen key="OrderTracking" name="OrderTracking" component={OrderTrackingScreen as never} />,
+    <Stack.Screen key="SavedItems" name="SavedItems" component={SavedItemsScreen as never} />,
+    <Stack.Screen key="Notifications" name="Notifications">
+      {(props) => <NotificationsScreen {...props} businessId={currentBusiness?.id} />}
+    </Stack.Screen>,
     <Stack.Screen key="Messages" name="Messages" component={ChatInboxScreen} />,
     <Stack.Screen key="ChatThread" name="ChatThread" component={ChatThreadScreen as never} />,
     <Stack.Screen key="LanguageSettings" name="LanguageSettings" component={LanguageSettingsScreen as never} />,
@@ -801,6 +811,17 @@ function AppContent(): React.JSX.Element {
                   onOpenLanguage={() => props.navigation.navigate('LanguageSettings')}
                   onSignOut={handleLogout} />}
               </Stack.Screen>
+              <Stack.Screen name="ListingDetail" component={ListingDetailScreen as never} />
+              <Stack.Screen name="OrderDetail" component={OrderDetailScreen as never} />
+              <Stack.Screen name="OrderTracking" component={OrderTrackingScreen as never} />
+              <Stack.Screen name="SavedItems" component={SavedItemsScreen as never} />
+              <Stack.Screen name="Notifications" component={NotificationsScreen as never} />
+              <Stack.Screen name="SellerPage" component={SellerPageScreen as never} />
+              <Stack.Screen name="Messages" component={ChatInboxScreen} />
+              <Stack.Screen name="ChatThread" component={ChatThreadScreen as never} />
+              <Stack.Screen name="MyOrders">
+                {(props) => <OrderListScreen {...props} />}
+              </Stack.Screen>
             </>
           ) : stage === 'joining' ? (
             <Stack.Screen name="InvitationCode">
@@ -851,6 +872,12 @@ function AppContent(): React.JSX.Element {
               <Stack.Screen name="Consent" component={ConsentScreen as never} />
               <Stack.Screen name="Insights">
                 {(props) => <InsightsScreen {...props} businessId={currentBusiness.id} />}
+              </Stack.Screen>
+              <Stack.Screen name="Analytics">
+                {(props) => <AnalyticsScreen {...props} businessId={currentBusiness.id} />}
+              </Stack.Screen>
+              <Stack.Screen name="Suppliers">
+                {(props) => <SuppliersScreen {...props} businessId={currentBusiness.id} />}
               </Stack.Screen>
               <Stack.Screen name="MarketIntel">
                 {(props) => <MarketIntelScreen {...props} businessId={currentBusiness.id} />}
