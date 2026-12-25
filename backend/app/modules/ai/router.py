@@ -3,7 +3,7 @@
 import logging
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -154,6 +154,20 @@ async def _require_ai_consent(user: User, db: AsyncSession) -> None:
         raise HTTPException(status_code=403, detail={"code": "ai_consent_required"})
 
 
+async def _require_assistant_ready(user: User, db: AsyncSession) -> UserConsent:
+    """The gate both answer routes share: current consent, then completed setup.
+
+    Voice asks the same questions of the same account, so it takes the same gate — a recording is a
+    question with a louder voice, not a way around either check.
+    """
+    consent = await _latest_ai_consent(user.id, db)
+    if consent is None or not consent.granted:
+        raise HTTPException(status_code=403, detail={"code": "ai_consent_required"})
+    if not user.assistant_name or not user.assistant_language:
+        raise HTTPException(status_code=409, detail={"code": "ai_setup_required"})
+    return consent
+
+
 def _service_unavailable(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail)
 
@@ -262,11 +276,7 @@ async def ask_assistant(
     db: AsyncSession = Depends(get_db),
 ) -> Response:
     """Validate the caller's session and relay only through the private service URL."""
-    consent = await _latest_ai_consent(user.id, db)
-    if consent is None or not consent.granted:
-        raise HTTPException(status_code=403, detail={"code": "ai_consent_required"})
-    if not user.assistant_name or not user.assistant_language:
-        raise HTTPException(status_code=409, detail={"code": "ai_setup_required"})
+    await _require_assistant_ready(user, db)
 
     settings = get_settings()
     if not settings.AI_SERVICE_URL or not settings.AI_SERVICE_SHARED_SECRET:
@@ -309,6 +319,97 @@ async def ask_assistant(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="AI assistant is temporarily unavailable.",
         ) from exc
+
+    response_headers = {}
+    if "retry-after" in upstream.headers:
+        response_headers["Retry-After"] = upstream.headers["Retry-After"]
+    return Response(
+        content=upstream.content,
+        status_code=upstream.status_code,
+        media_type=upstream.headers.get("content-type", "application/json").split(";")[0],
+        headers=response_headers,
+    )
+
+#: Mirrors the AI service's default upload ceiling (``AI_MAX_AUDIO_BYTES`` there). The app records at most
+#: 25 seconds — a few hundred kB — so this only ever refuses a client that ignores the app's own limit, and
+#: it refuses *before* the bytes are held in memory here.
+MAX_VOICE_ASK_BYTES = 4_000_000
+
+
+@router.post("/ai/voice-ask")
+async def voice_ask_assistant(
+    request: Request,
+    audio: UploadFile = File(...),
+    business_id: str | None = Form(default=None, max_length=64),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response:
+    """Recorded question → transcript → the same answer pipeline as ``/ai/ask``.
+
+    The audio is only ever inside this call: it is read under a running cap, forwarded to the private AI
+    service (which transcribes it locally and deletes its copy), and never written to this app's storage,
+    logs or errors. Consent and setup gate it exactly as they gate typed questions, and the caller's own
+    bearer token is forwarded — the AI service resolves the account from it, so a recording can only ever
+    be answered with data that account may see.
+    """
+    await _require_assistant_ready(user, db)
+
+    settings = get_settings()
+    if not settings.AI_SERVICE_URL or not settings.AI_SERVICE_SHARED_SECRET:
+        raise _service_unavailable("AI assistant is temporarily unavailable.")
+
+    authorization = request.headers.get("authorization")
+    if not authorization:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        chunk = await audio.read(65_536)
+        if not chunk:
+            break
+        size += len(chunk)
+        if size > MAX_VOICE_ASK_BYTES:
+            return JSONResponse(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                content={
+                    "answer": "That recording is bigger than 4000 kB I can take. "
+                              "Try a shorter one, or type the question.",
+                    "code": "audio_too_large",
+                },
+            )
+        chunks.append(chunk)
+
+    headers = {
+        "Authorization": authorization,
+        "X-TradeFair-Service-Key": settings.AI_SERVICE_SHARED_SECRET,
+        "Accept-Language": user.assistant_language,
+    }
+    files = {
+        "audio": (
+            audio.filename or "voice-question.m4a",
+            b"".join(chunks),
+            audio.content_type or "audio/mp4",
+        )
+    }
+    data = {"language": user.assistant_language}
+    if business_id:
+        data["business_id"] = business_id
+
+    try:
+        async with httpx.AsyncClient(
+            base_url=settings.AI_SERVICE_URL.rstrip("/"),
+            # Transcription is the slow step (a queued decode can take tens of seconds on the shop box),
+            # so this leg waits longer than the text one. The phone gives up at 120s.
+            timeout=httpx.Timeout(90.0, connect=3.0),
+        ) as client:
+            upstream = await client.post("/voice-ask", files=files, data=data, headers=headers)
+    except httpx.TimeoutException as exc:
+        log.warning("AI voice service timed out")
+        raise _service_unavailable("The assistant took too long to answer. Please try again.") from exc
+    except httpx.HTTPError as exc:
+        log.warning("AI voice service connection failed: %s", type(exc).__name__)
+        raise _service_unavailable("AI assistant is temporarily unavailable.") from exc
 
     response_headers = {}
     if "retry-after" in upstream.headers:

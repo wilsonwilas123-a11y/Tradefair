@@ -55,7 +55,7 @@ a small typed module screens call without knowing the storage:
   `detail` preserves structured backend errors (e.g. a `409` carrying an id).
 - **Money:** all amounts travel as integer minor units (`*_minor`, kobo).
   Convert only for display (`formatNaira(minor / 100)` in `utils/format.ts`).
-- **AI:** the app only ever calls the backend's `/ai/chat` and `/ai/ask`.
+- **AI:** the app only ever calls the backend's `/ai/chat`, `/ai/ask` and `/ai/voice-ask` (recording → local transcription in the AI service → same answer pipeline; the audio is never stored by either service).
   Provider keys live in the AI service's env, never in the app. `/ai/chat` is
   consent-gated and returns which `provider`/`model` answered.
 
@@ -88,7 +88,7 @@ Find the route in the backend module and read its response shape:
   `backend/app/modules/trade/router.py` + `reports.py` / `dashboard.py` / `insights.py`
 - Auth & profile: `backend/app/modules/auth/`
 - Chat: `backend/app/modules/communication/` (REST + WebSocket `/chat/ws`)
-- AI: `backend/app/modules/ai/` (`/ai/chat`, `/ai/ask`, `/ai/settings`)
+- AI: `backend/app/modules/ai/` (`/ai/chat`, `/ai/ask`, `/ai/voice-ask`, `/ai/settings`)
 - Markets & prices: `backend/app/modules/markets/`
 - Delivery partners/jobs: `backend/app/modules/partners/`
 - Payments/perks/billing/invitations: matching modules under `backend/app/modules/`
@@ -212,7 +212,7 @@ npx eslint .            # 0 errors (warnings tolerated, matching repo baseline)
 | Dashboard #5 | `cachedDashboard` | `GET /businesses/{id}/dashboard` |
 | Inventory & Stock #12 | `listProducts`, `createProduct`, `updateProduct`, `adjustStock`, `receiveStock` | `GET/POST/PATCH /businesses/{id}/products[/{id}]`, `POST …/stock/adjust`, `POST …/stock/receive` |
 | POS / Sales #13 | `createSale`/`recordSale` (outbox), `quickSell`, Recent sales panel (above) | `POST /businesses/{id}/sales`, `GET …/sales` |
-| Ask AI #14 | `chatAI`, `askAI` (consent-gated, backend-only keys) | `POST /ai/chat`, `POST /ai/ask` |
+| Ask AI #14 | `chatAI`, `askAI`, `voiceAsk` (consent-gated, backend-only keys); dormant hero + hold-to-talk voice mode with animated orb (`components/VoiceOrb.tsx`), replies spoken via `expo-speech` | `POST /ai/chat`, `POST /ai/ask`, `POST /ai/voice-ask` (multipart `audio`, ≤25s in-app; backend caps reads at 4 MB and relays to the AI service's `/voice-ask`) |
 | Employee Join #15 | `previewInvitationCode`, `acceptInvitationCode`, `declineInvitationCode` | `/me/invitations/code/…` |
 | Storefront #18 | `getStorefront`, `updateStorefront` | `/businesses/{id}/storefront` |
 | Team Access #19 | `createInvitation`, `listInvitations`, `listRoles`, … | `/businesses/{id}/invitations`, `/roles` |

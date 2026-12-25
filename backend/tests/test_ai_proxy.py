@@ -230,3 +230,70 @@ async def test_ui_translation_proxy_requires_a_session(client, monkeypatch):
     )
     assert ok.status_code == 200, ok.text
     assert calls == ["/translate-ui"]
+
+
+@pytest.mark.asyncio
+async def test_ai_voice_ask_relays_recording_behind_same_gates(client, monkeypatch):
+    """Voice is a question with a louder voice: same consent/setup gate, same private-key relay.
+
+    The recording itself is never stored by this app — the fake upstream just proves the bytes, the
+    saved language and both keys crossed the proxy, and that nothing reached it before consent+setup.
+    """
+    settings = get_settings()
+    settings.AI_SERVICE_URL = "http://127.0.0.1:8100"
+    settings.AI_SERVICE_SHARED_SECRET = "backend-only-test-secret"
+    observed = {}
+
+    class FakeAsyncClient:
+        def __init__(self, *, base_url, timeout):
+            observed["base_url"] = str(base_url)
+            observed["timeout"] = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, path, *, files, data, headers):
+            observed.update(path=path, files=files, data=data, headers=headers)
+            return httpx.Response(
+                200,
+                json={"answer": "Ẹ káàbọ̀", "transcript": "who dey owe me?", "language": "yo"},
+                request=httpx.Request("POST", "http://127.0.0.1:8100/voice-ask"),
+            )
+
+    monkeypatch.setattr("app.modules.ai.router.httpx.AsyncClient", FakeAsyncClient)
+    auth = await register_verified(
+        client, phone="08038009912", email="ai-voice@example.com", full_name="Voice Trader"
+    )
+    auth_headers = headers(auth["access_token"])
+    upload = {"audio": ("question.m4a", b"fake-m4a-bytes", "audio/mp4")}
+
+    blocked = await client.post("/api/v1/ai/voice-ask", headers=auth_headers, files=upload)
+    assert blocked.status_code == 403, blocked.text
+    assert observed == {}, "audio reached the AI service before consent was granted"
+
+    assert (await _grant_ai_consent(client, auth)).status_code == 200
+    needs_setup = await client.post("/api/v1/ai/voice-ask", headers=auth_headers, files=upload)
+    assert needs_setup.status_code == 409, needs_setup.text
+    assert observed == {}, "audio reached the AI service before setup was completed"
+
+    assert (await _set_ai_preferences(client, auth, name="Ayo", language="yo")).status_code == 200
+    response = await client.post(
+        "/api/v1/ai/voice-ask",
+        headers=auth_headers,
+        files=upload,
+        data={"business_id": "biz-123"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["transcript"] == "who dey owe me?"
+    assert observed["path"] == "/voice-ask"
+    assert observed["data"] == {"language": "yo", "business_id": "biz-123"}
+    filename, body, content_type = observed["files"]["audio"]
+    assert filename == "question.m4a"
+    assert body == b"fake-m4a-bytes"
+    assert content_type == "audio/mp4"
+    assert observed["headers"]["Authorization"] == f"Bearer {auth['access_token']}"
+    assert observed["headers"]["X-TradeFair-Service-Key"] == "backend-only-test-secret"
+    assert "backend-only-test-secret" not in response.text

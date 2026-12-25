@@ -41,6 +41,16 @@ export interface AIAskResponse {
     name: string;
     role: string;
   };
+  /** Voice answers only: what the recording was heard as, and how it was decoded. */
+  transcript?: string;
+  voice?: {
+    seconds: number;
+    duration: number;
+    detected_language: string;
+    model: string;
+  };
+  /** Error bodies carry a trader-readable `answer` plus this machine code. */
+  code?: string;
 }
 
 /**

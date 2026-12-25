@@ -1605,6 +1605,38 @@ class APIService {
   }
 
   /**
+   * Ask with a recording instead of typed words. The audio goes only to our backend, which relays it to
+   * the private AI service for local transcription; it is never stored by either. The reply carries the
+   * transcript alongside the answer, and refuses with the service's own trader-readable sentence (in
+   * `answer`) rather than a generic failure — "I could not hear that" must reach the trader as-is.
+   */
+  async voiceAsk(
+    uri: string,
+    options?: { businessId?: string; language?: AppLocale },
+  ): Promise<APIResponse<AIAskResponse>> {
+    try {
+      const form = new FormData();
+      // React Native's FormData takes a file descriptor object rather than a Blob.
+      form.append('audio', { uri, name: 'assistant-question.m4a', type: 'audio/mp4' } as unknown as Blob);
+      if (options?.businessId) form.append('business_id', options.businessId);
+      if (options?.language) form.append('language', options.language);
+      const response = await this.client.post<AIAskResponse>('/ai/voice-ask', form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        transformRequest: (data) => data, // keep axios from turning FormData into JSON
+        // Transcription on the shop box can queue for tens of seconds before the answer is even written.
+        timeout: 120_000,
+      });
+      return { success: true, data: response.data };
+    } catch (error) {
+      const handled = this.handleError(error);
+      const serverAnswer = (error as { response?: { data?: { answer?: unknown } } })?.response?.data?.answer;
+      return typeof serverAnswer === 'string' && serverAnswer.trim().length > 0
+        ? { ...handled, error: serverAnswer }
+        : handled;
+    }
+  }
+
+  /**
    * Ask the marketplace assistant. The app sends a question and the selected language only: the backend
    * assembles the live data around it, so nothing the trader has not typed can leave the app, and the AI
    * service's address and provider keys never appear in this bundle.
