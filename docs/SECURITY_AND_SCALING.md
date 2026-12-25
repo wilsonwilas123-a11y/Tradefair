@@ -95,16 +95,14 @@ X-TF-Signature  HMAC-SHA256(key, METHOD\nPATH\nTIMESTAMP\nNONCE\nSHA256(body))
   Interswitch/Shipbubble carry their own signatures), CORS preflights, and
   bootstrap auth (`register`, `login`, `oauth/login`, `refresh`,
   `password/reset*`) which run before any key exists.
-- **Rollout switch:** `REQUEST_SIGNING_REQUIRED` (default `false`).
-  Off = verify-if-present (old app versions keep working). On = every
-  authenticated request and every mutating request must be signed; guest
-  GET browsing stays open. **Flip it only after the signing app version has
-  shipped** — that is the whole sequence:
-  1. Deploy backend with `REQUEST_SIGNING_REQUIRED=false`.
-  2. Ship the app build that signs (it starts signing as soon as a login
-     returns `signing_key`).
-  3. Confirm `tradefair.security` logs show signatures arriving, then set
-     `REQUEST_SIGNING_REQUIRED=true` and redeploy/restart the app tier.
+- **Rollout switch:** `REQUEST_SIGNING_REQUIRED` (default **`true`**).
+  On = every authenticated request and every mutating request must be
+  signed; guest GET browsing stays open. Off = verify-if-present, for local
+  debugging with unsigned clients only — never in production. The app has
+  signed every request (uploads included, via the multipart marker) since
+  the signing build, so the lock is on by default; any client that cannot
+  sign (curl/Postman/scripts) must either sign or explicitly opt out with
+  `REQUEST_SIGNING_REQUIRED=false` on a non-production deployment.
 - **Rotate:** changing `REQUEST_SIGNING_SECRET` invalidates all derived keys
   at once; devices receive fresh keys at next login/refresh. Treat a master
   leak exactly like a `SECRET_KEY` leak.

@@ -71,6 +71,9 @@ class ListingPhoto(UUIDPrimaryKeyMixin, Base):
     content_type: Mapped[str] = mapped_column(String(20), nullable=False)
     size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     storage_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    # Perceptual hash of the stored pixels: a near-identical hash on another
+    # seller's listing means the copied photo, however it was re-saved.
+    phash: Mapped[str | None] = mapped_column(String(16), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 

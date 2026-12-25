@@ -243,3 +243,12 @@ async def test_retention_disabled_when_hours_are_zero(client, session_factory, m
     async with session_factory() as db:
         rows = list(await db.scalars(select(SecurityEvent)))
     assert [r.path for r in rows] == ["/keep-me"]
+
+
+def test_signing_is_required_by_default(monkeypatch) -> None:
+    """The lock ships on: with no env override, unsigned authenticated traffic
+    is refused. (The suite pins REQUEST_SIGNING_REQUIRED=false for its plain
+    bearer-token calls; production and local runs get the code default.)"""
+    monkeypatch.delenv("REQUEST_SIGNING_REQUIRED", raising=False)
+    get_settings.cache_clear()
+    assert get_settings().REQUEST_SIGNING_REQUIRED is True

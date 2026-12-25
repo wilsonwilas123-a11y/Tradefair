@@ -26,11 +26,11 @@ import { MaterialIcons } from '@expo/vector-icons';
 import { useFocusEffect, type NavigationProp } from '@react-navigation/native';
 import {
   RecordingPresets,
-  requestRecordingPermissionsAsync,
   setAudioModeAsync,
   useAudioRecorder,
   useAudioRecorderState,
 } from 'expo-audio';
+import { ensureMicrophonePermission } from '../utils/permissions';
 import * as Speech from 'expo-speech';
 import { useTradeFairColors, typography } from '../theme';
 import { apiService } from '../services/api';
@@ -164,11 +164,11 @@ export function AssistantScreen({ navigation, businessId }: Props): React.JSX.El
     voiceSession.current += 1;
     stopSpeaking();
     setAwake(true);
-    const permission = await requestRecordingPermissionsAsync();
-    if (!permission.granted) {
-      Alert.alert(t('aiMicNeeded'), t('aiMicNeededBody'));
-      return;
-    }
+    const granted = await ensureMicrophonePermission({
+      title: t('aiMicNeeded'),
+      message: t('aiMicNeededBody'),
+    });
+    if (!granted) return;
     try {
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
       await recorder.prepareToRecordAsync();

@@ -7,7 +7,7 @@
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.age_policy import require_service_access
@@ -155,10 +155,15 @@ async def remove_listing(product_id: str,
 
 @seller_router.post("/listings/{product_id}/photos", status_code=status.HTTP_201_CREATED)
 async def add_listing_photo(product_id: str, file: UploadFile = File(...),
+                            captured_at: str | None = Form(default=None),
                             ctx: BusinessContext = Depends(require_business_access("listings:manage")),
                             db: AsyncSession = Depends(get_db)) -> dict[str, str]:
+    # `captured_at` is the capture time the phone's camera picker reported; it
+    # is only a fallback for pickers that re-encode the file and drop its EXIF
+    # (see uploads.require_fresh_camera_capture).
     data = await file.read(service.uploads.MAX_UPLOAD + 1)
-    return await service.add_photo(db, ctx.business, product_id, content_type=file.content_type or "", data=data)
+    return await service.add_photo(db, ctx.business, product_id, content_type=file.content_type or "",
+                                   data=data, captured_at=captured_at)
 
 
 @seller_router.delete("/listings/{product_id}/photos/{photo_id}", status_code=status.HTTP_204_NO_CONTENT)

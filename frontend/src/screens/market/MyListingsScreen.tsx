@@ -1,12 +1,14 @@
 /** The seller's side: choose which products buyers can see, and set wholesale prices. */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, FlatList, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, FlatList, Image, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { MaterialIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
 import { useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { parseDecimalText, sanitizeDecimalText } from '@utils/input';
 import { apiService } from '../../services/api';
+import { takeFreshProductPhoto } from '../../utils/photos';
 import type { MarketListing, PriceTier, Product } from '../../services/api';
 import { Button, Header, styles } from './common';
 import { BusinessCalculator } from '../../components/common/BusinessCalculator';
@@ -82,6 +84,13 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
     (listing?.wholesale_tiers ?? []).map((t) => ({ qty: String(t.min_quantity), price: String(t.unit_price_minor / 100) })),
   );
   const [busy, setBusy] = useState(false);
+  // Photos attach to a saved listing, so the editor stays open after the
+  // first save: save once, then take fresh camera photos (no gallery path —
+  // docs/IMAGE_UPLOAD_POLICY.md).
+  const [hasListing, setHasListing] = useState(!!listing);
+  const [photos, setPhotos] = useState(listing?.photos ?? []);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [savedNote, setSavedNote] = useState(false);
 
   const save = async () => {
     const price_tiers: PriceTier[] = tiers
@@ -92,6 +101,7 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
       return;
     }
     setBusy(true);
+    setSavedNote(false);
     const res = await apiService.publishListing(businessId, product.id, {
       description: description.trim() || null,
       min_order_quantity: (parseDecimalText(minQty) ?? NaN) > 0 ? (parseDecimalText(minQty) ?? NaN) : 1,
@@ -99,8 +109,36 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
       price_tiers,
     });
     setBusy(false);
-    if (res.success) navigation.goBack();
-    else Alert.alert('Not saved', res.error ?? 'Try again.');
+    if (res.success) {
+      setHasListing(true);
+      setPhotos(res.data?.photos ?? photos);
+      setSavedNote(true);
+    } else Alert.alert('Not saved', res.error ?? 'Try again.');
+  };
+
+  const takePhoto = async () => {
+    if (!hasListing) {
+      Alert.alert('Save the listing first', 'Photos attach to a saved listing. Tap Save below, then take your photo.');
+      return;
+    }
+    const shot = await takeFreshProductPhoto();
+    if (!shot) return; // cancelled or permission denied — nothing to undo
+    setPhotoBusy(true);
+    const res = await apiService.uploadListingPhoto(businessId, product.id, shot);
+    setPhotoBusy(false);
+    if (res.success && res.data) {
+      const added = res.data;
+      setPhotos((prev) => [...prev, added]);
+    }
+    else Alert.alert('Photo not added', res.error ?? 'Take a fresh photo with the camera and try again.');
+  };
+
+  const deletePhoto = async (photoId: string) => {
+    setPhotoBusy(true);
+    const res = await apiService.deleteListingPhoto(businessId, product.id, photoId);
+    setPhotoBusy(false);
+    if (res.success) setPhotos((prev) => prev.filter((p) => p.id !== photoId));
+    else Alert.alert('Could not remove photo', res.error ?? 'Try again.');
   };
 
   const remove = async () => {
@@ -162,13 +200,45 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
         ))}
         <BusinessCalculator onApply={value => navigation.navigate('RecordSale', { calculatorPrice: value })} />
         <Button label="Add wholesale tier" tone="plain" onPress={() => setTiers([...tiers, { qty: '', price: '' }])} />
+        <Text style={styles.h2}>Photos</Text>
+        <Text style={styles.muted}>
+          Fresh photos taken with the camera in the app (up to 6). Gallery uploads and picture
+          links are not allowed, so a listing can never show someone else's product. Location
+          data is removed from every photo.
+        </Text>
+        <View style={styles.photoRow}>
+          {photos.map((p) => (
+            <View key={p.id} style={styles.photoThumb}>
+              <Image
+                source={{ uri: apiService.mediaUrl(p.url) }}
+                style={styles.photoThumbImage}
+                accessibilityLabel="Listing photo"
+              />
+              <TouchableOpacity
+                onPress={() => deletePhoto(p.id)}
+                disabled={photoBusy}
+                accessibilityRole="button"
+                accessibilityLabel="Remove photo"
+                style={styles.photoThumbRemove}
+              >
+                <MaterialIcons name="close" size={14} color="#fff" />
+              </TouchableOpacity>
+            </View>
+          ))}
+        </View>
+        <Button
+          label={photoBusy ? 'Working…' : 'Take a fresh photo'}
+          tone="plain"
+          onPress={takePhoto}
+          disabled={photoBusy || busy}
+        />
         <View style={styles.row}>
           <Text style={[styles.text, styles.flex]}>Visible to buyers</Text>
           <Switch value={published} onValueChange={setPublished} />
         </View>
         <Button label={busy ? 'Saving…' : 'Save'} onPress={save} disabled={busy} />
-        {listing ? <Button label="Remove from marketplace" tone="danger" onPress={remove} disabled={busy} /> : null}
-        <Text style={styles.muted}>Photo upload is not in the app yet.</Text>
+        {savedNote && <Text style={styles.muted}>Saved. You can add photos above, then go back.</Text>}
+        {hasListing ? <Button label="Remove from marketplace" tone="danger" onPress={remove} disabled={busy} /> : null}
       </ScrollView>
     </SafeAreaView>
   );

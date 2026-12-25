@@ -35,6 +35,10 @@ function makeStyles(colors: TradeFairColors) {
     buttonDangerText: { color: colors.error },
     dim: { opacity: 0.5 },
     photo: { width: '100%', height: 220, borderRadius: 14, backgroundColor: colors.surfaceContainerHigh },
+    photoRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 8 },
+    photoThumb: { width: 84, height: 84 },
+    photoThumbImage: { width: 84, height: 84, borderRadius: 10, backgroundColor: colors.surfaceContainerHigh },
+    photoThumbRemove: { position: 'absolute', top: -8, right: -8, width: 24, height: 24, borderRadius: 12, backgroundColor: colors.error, alignItems: 'center', justifyContent: 'center' },
   });
 }
 

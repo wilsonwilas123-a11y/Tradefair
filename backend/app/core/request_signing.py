@@ -37,15 +37,15 @@ The model
 
 Rollout
 -------
-``REQUEST_SIGNING_REQUIRED=False`` (default): signatures are verified when
-present, unsigned traffic passes — this is how the signing app version rolls
-out. ``True``: authenticated requests and all mutating requests must be
-signed. Always exempt: health/infra probes, provider webhooks (they carry
-their own provider signatures), CORS preflights, and the bootstrap auth
-endpoints that run before any key exists (register/login/oauth/refresh/
-password reset — already protected by rate limiting and account lockout).
-Guest reads (no Authorization, GET) stay open so marketplace browsing keeps
-working for signed-out visitors.
+``REQUEST_SIGNING_REQUIRED=True`` (default): authenticated requests and all
+mutating requests must be signed; unsigned or badly signed ones are refused.
+``False`` (local debugging only): signatures are verified when present and
+unsigned traffic passes. Always exempt: health/infra probes, provider
+webhooks (they carry their own provider signatures), CORS preflights, and
+the bootstrap auth endpoints that run before any key exists
+(register/login/oauth/refresh/password reset — already protected by rate
+limiting and account lockout). Guest reads (no Authorization, GET) stay open
+so marketplace browsing keeps working for signed-out visitors.
 
 Honest limit: a per-user key extracted from one device only compromises
 that user's signing — it cannot be used for anyone else, because the key is

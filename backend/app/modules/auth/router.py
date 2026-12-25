@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+import re
+from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core import throttle
+from app.core import throttle, uploads
 from app.core.config import get_settings
 from app.core.deps import get_current_session_id, get_current_user, require_full_access
 from app.core.rate_limit import login_attempt_limiter
@@ -71,6 +72,7 @@ from app.modules.auth.service import (
     request_phone_link_otp,
     revoke_all_sessions,
     revoke_session,
+    set_avatar_photo,
     set_user_pin,
     start_parental_verification,
     start_self_verification,
@@ -349,6 +351,38 @@ async def patch_me(
     """Change the caller's own profile. Never the business storefront it appears in."""
     updated = await update_profile(db, current_user, payload)
     return to_user_out(updated, await evaluate_entitlements(db, updated))
+
+
+@router.post("/me/avatar", response_model=UserOut)
+async def post_avatar(
+    file: UploadFile = File(...),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> UserOut:
+    """Set the caller's profile picture — the one gallery upload allowed.
+
+    The image is re-encoded to a small JPEG with all EXIF stripped before
+    storage (docs/IMAGE_UPLOAD_POLICY.md); any previous uploaded photo of the
+    caller's is deleted.
+    """
+    data = await file.read(uploads.MAX_UPLOAD + 1)
+    updated = await set_avatar_photo(db, current_user, content_type=file.content_type or "", data=data)
+    return to_user_out(updated, await evaluate_entitlements(db, updated))
+
+
+_AVATAR_KEY = re.compile(r"[a-f0-9]{48}")
+
+
+@router.get("/avatars/{key}")
+async def get_avatar(key: str) -> Response:
+    """Serve an uploaded profile picture. Public, like a provider picture."""
+    if not _AVATAR_KEY.fullmatch(key):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Photo not found.")
+    data = uploads.load(key)
+    if data is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Photo not found.")
+    return Response(data, media_type="image/jpeg", headers={
+        "X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=86400"})
 
 
 @router.get("/me/age-policy/status")

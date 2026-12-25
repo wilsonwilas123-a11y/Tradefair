@@ -161,7 +161,8 @@ function makeStyles(c: Colors) {
     },
     boxError: { borderColor: c.error },
     boxFocused: { borderColor: c.primary },
-    input: { flex: 1, fontSize: 15, paddingVertical: 10, color: c.onSurface },
+    // Transparent: Android draws a thick default box inside `box` otherwise.
+    input: { flex: 1, fontSize: 15, paddingVertical: 10, color: c.onSurface, backgroundColor: 'transparent' },
     helper: { ...typography.labelSm, color: c.onSurfaceVariant },
     error: { ...typography.labelSm, color: c.error },
     list: {

@@ -90,6 +90,15 @@ describe('buildShopMapHtml', () => {
   });
 });
 
+describe('device location in the picker page', () => {
+  it('exposes tfLocate via the page geolocation + geocoder', () => {
+    const html = buildLocationPickerHtml({ apiKey: 'k' });
+    expect(html).toContain('window.tfLocate');
+    expect(html).toContain('navigator.geolocation.getCurrentPosition');
+    expect(html).toContain('tf-locate-error');
+  });
+});
+
 describe('parsePickerMessage', () => {
   it('parses a resolved location', () => {
     const raw = JSON.stringify({ type: 'tf-location', lat: 6.465, lng: 3.394, formattedAddress: '9 Wuse Way' });
@@ -102,6 +111,19 @@ describe('parsePickerMessage', () => {
   it('recognises ready and error messages', () => {
     expect(parsePickerMessage('{"type":"tf-ready"}')).toEqual({ kind: 'ready' });
     expect(parsePickerMessage('{"type":"tf-error","message":"nope"}')).toEqual({ kind: 'error', message: 'nope' });
+  });
+
+  it('parses locate errors without treating them as map failures', () => {
+    expect(parsePickerMessage('{"type":"tf-locate-error","message":"no fix"}')).toEqual({
+      kind: 'locate_error',
+      message: 'no fix',
+    });
+    // A locate error must never be confused with a fatal map error: the
+    // picker stays alive and only the locate attempt failed.
+    expect(parsePickerMessage('{"type":"tf-locate-error"}')).toEqual({
+      kind: 'locate_error',
+      message: 'Could not find your location.',
+    });
   });
 
   it('rejects garbage and impossible coordinates', () => {

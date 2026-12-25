@@ -38,10 +38,15 @@ def shared_test_keyset(tmp_path_factory) -> Generator[str, None, None]:
     """
     directory = tmp_path_factory.mktemp("jwt-keys")
     os.environ["JWT_KEYSET_DIR"] = str(directory)
+    # The suite drives most endpoints with plain bearer tokens, so it pins
+    # the pre-lock verify-if-present mode; the signing tests flip
+    # REQUEST_SIGNING_REQUIRED on themselves.
+    os.environ["REQUEST_SIGNING_REQUIRED"] = "false"
     get_settings.cache_clear()
     reset_keyset_cache()
     yield str(directory)
     os.environ.pop("JWT_KEYSET_DIR", None)
+    os.environ.pop("REQUEST_SIGNING_REQUIRED", None)
     reset_keyset_cache()
     get_settings.cache_clear()
 

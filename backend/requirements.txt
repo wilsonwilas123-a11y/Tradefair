@@ -23,3 +23,7 @@ google-auth-oauthlib==1.2.1
 redis>=5.0,<6
 fakeredis>=2.20,<3
 python-multipart==0.0.20
+# Image re-encoding for uploads: strips EXIF/GPS metadata from every stored
+# photo and reads camera capture times for the fresh-photo rule
+# (docs/IMAGE_UPLOAD_POLICY.md).
+Pillow>=11,<12

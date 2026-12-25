@@ -2098,6 +2098,59 @@ class APIService {
     return this.call<unknown>(() => this.client.delete(`/businesses/${businessId}/listings/${productId}`));
   }
 
+  /**
+   * Upload one fresh camera photo for a listing (docs/IMAGE_UPLOAD_POLICY.md).
+   * The server requires a capture time at most 7 days old and stores a
+   * re-encoded copy with EXIF stripped — gallery picks and screenshots are
+   * refused there as well as here, where the app offers no gallery path.
+   */
+  async uploadListingPhoto(
+    businessId: string,
+    productId: string,
+    photo: { uri: string; fileName: string; mimeType: string; capturedAt: string | null },
+  ): Promise<APIResponse<{ id: string; url: string }>> {
+    try {
+      const form = new FormData();
+      // React Native's FormData takes a file descriptor object rather than a Blob.
+      form.append('file', { uri: photo.uri, name: photo.fileName, type: photo.mimeType } as unknown as Blob);
+      if (photo.capturedAt) form.append('captured_at', photo.capturedAt);
+      const response = await this.client.post(
+        `/businesses/${businessId}/listings/${productId}/photos`,
+        form,
+        {
+          headers: { 'Content-Type': 'multipart/form-data' },
+          transformRequest: (data) => data, // keep axios from turning FormData into JSON
+        },
+      );
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  deleteListingPhoto(businessId: string, productId: string, photoId: string) {
+    return this.call<unknown>(() =>
+      this.client.delete(`/businesses/${businessId}/listings/${productId}/photos/${photoId}`),
+    );
+  }
+
+  /** Set the caller's profile picture — the one gallery upload allowed. The
+   * server re-encodes it EXIF-free and returns the updated user. */
+  async uploadAvatar(photo: { uri: string; fileName: string; mimeType: string }): Promise<APIResponse<User>> {
+    try {
+      const form = new FormData();
+      // React Native's FormData takes a file descriptor object rather than a Blob.
+      form.append('file', { uri: photo.uri, name: photo.fileName, type: photo.mimeType } as unknown as Blob);
+      const response = await this.client.post('/auth/me/avatar', form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+        transformRequest: (data) => data, // keep axios from turning FormData into JSON
+      });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
   // ---- Payments, perks ---------------------------------------------------------
 
   listPaymentChannels(orderId: string) {
@@ -2534,9 +2587,24 @@ class APIService {
   /** Playback source for an attachment: downloads need the sign-in header. */
   async attachmentSource(attachmentId: string): Promise<{ uri: string; headers: Record<string, string> }> {
     const token = this.accessToken ?? (await SecureStore.getItemAsync('tradefair_access_token'));
+    const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+    // Image sources bypass the axios interceptor, so sign here explicitly:
+    // every authenticated request carries the lock, downloads included. The
+    // signature is fresh at render time and valid for the server's skew
+    // window, which covers the load it was minted for.
+    const signingKey = this.signingKey ?? (await SecureStore.getItemAsync('tradefair_signing_key'));
+    if (token && signingKey) {
+      const path = requestSigningPath({ url: `/chat/attachments/${attachmentId}` });
+      if (path) {
+        const signed = signRequest(signingKey, 'GET', path, '');
+        headers['X-TF-Timestamp'] = signed.timestamp;
+        headers['X-TF-Nonce'] = signed.nonce;
+        headers['X-TF-Signature'] = signed.signature;
+      }
+    }
     return {
       uri: `${API_BASE_URL}/chat/attachments/${attachmentId}`,
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers,
     };
   }
 
