@@ -10,6 +10,7 @@ import { SyncStrip } from '../../components/SyncStrip';
 import { apiService } from '../../services/api';
 import type { MarketOrder, OnlinePayment, PaymentChannel } from '../../services/api';
 import { Button, Chip, Header, STATUS_LABEL, styles } from './common';
+import { OrderTrackingPanel } from './OrderTrackingPanel';
 
 const FILTERS = [undefined, 'requested', 'approved', 'shipped', 'completed', 'rejected', 'cancelled'] as const;
 
@@ -224,14 +225,8 @@ export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) 
             {h.note ? ` — ${h.note}` : ''}
           </Text>
         ))}
-
-        {['requested', 'approved', 'shipped', 'completed'].includes(s) ? (
-          <Button
-            label="Track order"
-            tone="plain"
-            onPress={() => navigation.navigate('OrderTracking', { orderId, side, businessId })}
-          />
-        ) : null}
+        <Text style={styles.h2}>Tracking</Text>
+        <OrderTrackingPanel order={order} side={side} businessId={businessId} />
 
         {(side === 'seller' && ['requested', 'approved', 'shipped'].includes(s)) ||
         (side === 'buyer' && s === 'requested') ? (

@@ -175,7 +175,7 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
       {tab === 'Profile' && buyer ? <View style={[s.header, { borderColor: c.divider, backgroundColor: c.surface }]}>
         <Text style={[typography.titleLg, s.flex, text()]}>Profile</Text>
         <View style={[s.badge, { backgroundColor: c.primaryContainer }]}><Text style={[typography.labelMd, text(c.onPrimaryContainer)]}>Buyer</Text></View>
-        <TouchableOpacity style={s.headerIcon} onPress={() => (buyer || workspace ? navigation.navigate('Notifications') : setSheet('notifications'))} accessibilityLabel="Notifications"><MaterialIcons name="notifications-none" size={23} color={c.onSurface} /></TouchableOpacity>
+        <TouchableOpacity style={s.headerIcon} onPress={() => (buyer ? navigation.navigate('BuyerProfile') : workspace ? navigation.navigate('Home') : setSheet('notifications'))} accessibilityLabel="Notifications"><MaterialIcons name="notifications-none" size={23} color={c.onSurface} /></TouchableOpacity>
         <TouchableOpacity style={s.headerIcon} onPress={onEditProfile} accessibilityLabel="Edit profile"><MaterialIcons name="edit" size={22} color={c.onSurface} /></TouchableOpacity>
       </View> : <View style={[s.header, { borderColor: c.divider, backgroundColor: c.surface }]}>
         <View style={s.brand}>
@@ -188,7 +188,7 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
             </TouchableOpacity>
           </View>
         </View>
-        <TouchableOpacity style={s.headerIcon} onPress={() => (buyer || workspace ? navigation.navigate('Notifications') : setSheet('notifications'))} accessibilityLabel="Notifications">
+        <TouchableOpacity style={s.headerIcon} onPress={() => (buyer ? navigation.navigate('BuyerProfile') : workspace ? navigation.navigate('Home') : setSheet('notifications'))} accessibilityLabel="Notifications">
           <MaterialIcons name="notifications-none" size={23} color={c.onSurface} />
         </TouchableOpacity>
         <TouchableOpacity style={s.headerIcon} onPress={() => chooseTab('Chat')} accessibilityLabel="Chat">
@@ -302,13 +302,13 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
             <MaterialIcons name="person-outline" size={22} color={c.primary} /><Text style={[typography.labelLg, text()]}>My Profile</Text></TouchableOpacity>
           <View style={s.profileRow}>
             {([['Saved', 'bookmark-border'], ['Following', 'person-outline'], ['Orders', 'shopping-bag']] as const).map(([label, icon]) =>
-              <TouchableOpacity key={label} onPress={() => label === 'Saved' ? (buyer ? navigation.navigate('SavedItems') : setSavedPage(true)) : label === 'Orders' && buyer ? navigation.navigate('MyOrders') : setSheet(label === 'Following' ? 'following' : 'orders')}
+              <TouchableOpacity key={label} onPress={() => label === 'Saved' ? (buyer ? navigation.navigate('BuyerProfile') : setSavedPage(true)) : label === 'Orders' && buyer ? navigation.navigate('MyOrders') : setSheet(label === 'Following' ? 'following' : 'orders')}
                 style={[s.profileTile, { backgroundColor: c.field, borderColor: c.divider }]}>
                 <MaterialIcons name={icon} size={23} color={c.primary} />
                 <Text style={[typography.labelMd, text()]}>{label}</Text>
               </TouchableOpacity>)}
           </View>
-          <TouchableOpacity style={[s.outline, { borderColor: c.divider }]} onPress={() => navigation.navigate('BuyerSettings')}>
+          <TouchableOpacity style={[s.outline, { borderColor: c.divider }]} onPress={() => navigation.navigate('BuyerProfile')}>
             <MaterialIcons name="settings" size={22} color={c.primary} /><Text style={[typography.labelLg, text()]}>Account & Settings</Text></TouchableOpacity>
           <TouchableOpacity style={[s.outline, { borderColor: c.divider }]} onPress={() => navigation.navigate('AISettings')}>
             <MaterialIcons name="support-agent" size={22} color={c.primary} />

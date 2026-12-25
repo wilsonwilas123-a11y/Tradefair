@@ -7,6 +7,7 @@ import { typography, useTradeFairColors } from '@theme';
 import { formatNaira, parseNaira } from '@utils/format';
 import { apiService, type Product } from '../services/api';
 import { BusinessCalculator } from '../components/common/BusinessCalculator';
+import { SuppliersPanel } from './market/SuppliersPanel';
 
 /**
  * Inventory & Stock (Stitch #12) and Customer & Debt Ledger (Stitch #27), in
@@ -155,6 +156,7 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
             </TouchableOpacity>
           ) : null}
         </View>)}
+      {!inventory && <View style={{ marginTop: 12 }}><SuppliersPanel businessId={businessId} /></View>}
     </ScrollView>
 
     {/* Add SKU (Stitch #24 entry point kept from the original screen) */}

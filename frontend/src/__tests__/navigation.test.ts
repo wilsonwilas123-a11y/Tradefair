@@ -57,12 +57,26 @@ describe('dashboard navigation', () => {
     expect(registered.has('RecordSale')).toBe(true);
   });
 
-  it('points every quick-action tile at a registered route', () => {
+  it('keeps only core shortcuts as tiles, with the rest as panels or list rows', () => {
+    // Design rule (user direction): few important screens like a normal app.
+    // Home carries only core shortcut tiles; secondary doors are Business-tools
+    // rows, and Analytics/Notifications are panels embedded in Home itself —
+    // never routes of their own.
     const home = screenSource('src/screens/HomeWorkspaceScreen.tsx');
     const tiles = tileRoutes(home);
-    expect(tiles.length).toBeGreaterThan(10);
+    expect(tiles.length).toBeGreaterThan(7);
     const missing = tiles.filter((t) => !registered.has(t.route)).map((t) => `${t.title} -> ${t.route}`);
     expect(missing).toEqual([]);
+    expect(home).toContain('SalesAnalyticsPanel');
+    expect(home).toContain('NotificationsPanel');
+    expect(home).not.toContain("route: 'Analytics'");
+    expect(home).not.toContain("route: 'Suppliers'");
+    expect(home).not.toContain("route: 'Notifications'");
+    expect(registered.has('Analytics')).toBe(false);
+    expect(registered.has('Suppliers')).toBe(false);
+    expect(registered.has('Notifications')).toBe(false);
+    expect(registered.has('SavedItems')).toBe(false);
+    expect(registered.has('OrderTracking')).toBe(false);
   });
 
   it('reaches the market-intelligence screen from the dashboard', () => {

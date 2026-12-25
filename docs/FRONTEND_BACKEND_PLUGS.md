@@ -130,7 +130,7 @@ Notes:
 - New screens live in `frontend/src/screens/market/` (marketplace/business)
   or `frontend/src/screens/` (workspace-wide).
 - Use `useTradeFairColors()` + a local `makeStyles(c)` (see
-  `SavedItemsScreen.tsx`); never import the static `colors` alias — a
+  `SavedItemsPanel.tsx`); never import the static `colors` alias — a
   ratchet test (`src/theme/__tests__/static-colors.test.ts`) fails if you do.
 - White/light is the default theme; screens must work in it first.
 - Money/SKU text uses `typography.monoSm` (Fira Code) with tabular numbers.
@@ -148,8 +148,10 @@ Notes:
   the buyer stage block for buyer-only routes).
 - Add a door: a HomeWorkspace quick-action tile (must match the
   `{ title: '…', icon: '…', route: '…' }` one-line format — a navigation
-  test asserts every tile route is registered), a header link, or a button
-  on the parent screen (e.g. OrderDetail → Track order).
+  test asserts every tile route is registered), a header link, or a panel
+  embedded in the parent screen (e.g. OrderDetail embeds OrderTrackingPanel;
+  the Debt Ledger embeds SuppliersPanel). Keep the number of screens small,
+  like a normal app: important screens only, the rest as shortcuts/panels.
 - Verify every `navigation.navigate('…')` you added targets a route
   registered in **that** stage's stack.
 
@@ -194,12 +196,12 @@ npx eslint .            # 0 errors (warnings tolerated, matching repo baseline)
 | Marketplace Home #2, Discover #3 | `searchListings`, `searchSellers`, `listCategories` | `GET /marketplace/listings|sellers|categories` |
 | Product Details #4 | `getListing`, `startChat`, `submitOrder` (outbox), `toggleSaved` (local) | `GET /marketplace/listings/{id}`, `POST /chat/conversations`, `POST /marketplace/orders` |
 | Buyer Profile #16 | `restoreSession`, `updateProfile` | `GET/PATCH /auth/me` |
-| Buyer Settings #17 | theme plug (local), `getAISettings`, language (local) | `GET/PUT /ai/settings` |
+| Buyer Profile settings sections #17 (merged into Profile — no separate screen) | theme plug (local), `getAISettings`, language (local) | `GET/PUT /ai/settings` |
 | Checkout/Payment #20 | `placeOrder`, `listPaymentChannels`, `payOrder`, `orderPayments`, `verifyPayment` | `POST /marketplace/orders`, `GET …/payment-channels`, `POST …/pay`, `POST /marketplace/payments/{ref}/verify` |
-| Order Tracking #21 | `myOrder` / `sellerOrder`, `listDeliveries` (seller) | `GET /marketplace/orders/{id}`, `GET /businesses/{id}/orders/{id}`, `GET /businesses/{id}/deliveries` |
+| Order Tracking panel #21 (component inside Order Detail) | `myOrder` / `sellerOrder`, `listDeliveries` (seller) | `GET /marketplace/orders/{id}`, `GET /businesses/{id}/orders/{id}`, `GET /businesses/{id}/deliveries` |
 | Seller Orders #22 | `sellerOrders`, `sellerOrderAction` | `GET /businesses/{id}/orders`, `POST …/orders/{id}/{approve|reject|ship|complete|cancel}` |
-| Notifications #25 | derived: `myOrders`/`sellerOrders` + `listProducts` + watchlist drops | no endpoint yet — see §4 |
-| Saved & Watchlist #26 | `getListing` (live re-read) + local watchlist plug | no endpoint yet — see §4 |
+| Notifications panel #25 (component in Home + Profile) | derived: `myOrders`/`sellerOrders` + `listProducts` + watchlist drops | no endpoint yet — see §4 |
+| Saved & Watchlist panel #26 (component inside Buyer Profile) | `getListing` (live re-read) + local watchlist plug | no endpoint yet — see §4 |
 | Chat #6 | `listConversations`, `listMessages`, `sendMessage`, `uploadVoiceNote`, `openChatSocket` | `/chat/…` REST + WS `/chat/ws` (token auth frame) |
 | My Orders | `myOrders`, `buyerOrderAction` | `GET /marketplace/orders`, `POST …/{cancel|received}` |
 
@@ -216,8 +218,8 @@ npx eslint .            # 0 errors (warnings tolerated, matching repo baseline)
 | Team Access #19 | `createInvitation`, `listInvitations`, `listRoles`, … | `/businesses/{id}/invitations`, `/roles` |
 | Add Product & Tiers #24 | `myListings`, `publishListing`, `unpublishListing` | `/businesses/{id}/listings` |
 | Debt Ledger #27 | `getDebts`, `getReceivablesAging` | `GET /businesses/{id}/debts`, `GET …/reports/receivables-aging` |
-| Suppliers #28 | `listSuppliers`, `supplierPayable`, `payablesAging`, `getDebts` (payables) | `GET /businesses/{id}/suppliers`, `GET …/suppliers/{id}/payable`, `GET …/reports/payables-aging` |
-| Branch Analytics #29 | `salesReport` (× day/branch/product) | `GET /businesses/{id}/reports/sales?group_by=&date_from=` |
+| Suppliers panel #28 (component inside Debt Ledger) | `listSuppliers`, `supplierPayable`, `payablesAging`, `getDebts` (payables) | `GET /businesses/{id}/suppliers`, `GET …/suppliers/{id}/payable`, `GET …/reports/payables-aging` |
+| Sales Analytics panel #29 (component inside Home) | `salesReport` (× day/branch/product) | `GET /businesses/{id}/reports/sales?group_by=&date_from=` |
 | Business Insights | `demandTrends`, `stockForecast`, `profitInsights`, `purchaseRecommendations` | `GET /businesses/{id}/insights/…` (consent-gated) |
 | Market Intel | `cachedMarketIntel`, `marketPrices`, `reportMarketPrice`, `suggestLocations` | `/businesses/{id}/market-intel/…`, `/markets/…`, `/locations/suggest` |
 | Delivery #32 (booking half) | `listDeliveryPartners`, `setDeliveryPartner`, `requestDelivery`, `listDeliveries` | `/businesses/{id}/partners`, `/businesses/{id}/deliveries` |
@@ -241,12 +243,12 @@ Do not fake them in the UI; build the endpoint, then follow §2.
 
 | Screen | Missing backend | Suggested first endpoint |
 |---|---|---|
-| Notifications & Price Alerts #25 (full) | Push + notification inbox | `GET /me/notifications`, `POST /me/notifications/read`; write plugs in `api.ts` (`listNotifications`, `markNotificationsRead`) replacing the derivation in `NotificationsScreen.load()` |
+| Notifications & Price Alerts #25 (full) | Push + notification inbox | `GET /me/notifications`, `POST /me/notifications/read`; write plugs in `api.ts` (`listNotifications`, `markNotificationsRead`) replacing the derivation in `NotificationsPanel` |
 | Saved & Watchlist #26 (sync) | Per-account watchlist | `GET/POST/DELETE /me/watchlist`; replace bodies in `services/watchlist.ts` only |
 | Escrow Wallet & Payouts #23 (full) | Wallet, escrow hold/release, payout history | wallet endpoints under payments module; payout-account plugs already exist for the bank-account half |
 | Supplier Quotes / RFQ #28 (quotes half) | RFQ + quote lifecycle | `POST /businesses/{id}/rfqs`, `POST …/rfqs/{id}/quotes`, accept → purchase |
 | Branch Analytics #29 (views half) | Storefront view events | `POST /storefront/{code}/views` beacons + a views aggregate in reports |
-| Order Tracking #21 (rider half) | Rider GPS/ETA/PIN | delivery events with rider location + handover PIN on the partners module; tracking screen already renders partner/tracking-code/history when present |
+| Order Tracking #21 (rider half) | Rider GPS/ETA/PIN | delivery events with rider location + handover PIN on the partners module; tracking panel already renders partner/tracking-code/history when present |
 | Logistics Rider Tracking #32 | Same as above | Same as above |
 | Flash Deals #31 | Time-boxed promotions | `promotions` table/endpoint with starts/ends; until then promos must not be labelled “flash” |
 | Returns & Disputes #33 | Returns workflow | `POST /marketplace/orders/{id}/returns` + seller resolution endpoints |

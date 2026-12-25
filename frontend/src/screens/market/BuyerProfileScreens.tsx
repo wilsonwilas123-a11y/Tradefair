@@ -6,9 +6,12 @@ import type { NavigationProp } from '@react-navigation/native';
 import { typography, useThemePreference, useTradeFairColors, type ThemePreference } from '@theme';
 import { useAppLocale } from '../../i18n';
 import { apiService, type User } from '../../services/api';
+import { SavedItemsPanel } from './SavedItemsPanel';
+import { NotificationsPanel } from './NotificationsPanel';
 
 /**
- * Buyer Profile (Stitch #16) and Buyer Settings (Stitch #17) in the white
+ * Buyer Profile (Stitch #16) with Settings (Stitch #17) merged in as sections —
+ * one Profile screen, like a normal app. In the white
  * variants. Only real account data is shown: name/avatar come from the signed-in
  * `User`, saving goes through PATCH /auth/me, and the theme row writes the
  * persisted theme preference (white default). Stitch's fake extras — order
@@ -44,9 +47,12 @@ interface BuyerProfileProps {
   navigation: NavigationProp<any>;
   user?: User | null;
   onUserChange?: (user: User) => void;
+  onOpenAISettings?: () => void;
+  onOpenLanguage?: () => void;
+  onSignOut?: () => void;
 }
 
-export function BuyerProfileScreen({ navigation, user, onUserChange }: BuyerProfileProps) {
+export function BuyerProfileScreen({ navigation, user, onUserChange, onOpenAISettings, onOpenLanguage, onSignOut }: BuyerProfileProps) {
   const c = useTradeFairColors();
   const styles = useMemo(() => makeStyles(c), [c]);
   const { t } = useAppLocale();
@@ -68,6 +74,21 @@ export function BuyerProfileScreen({ navigation, user, onUserChange }: BuyerProf
 
   const contact = user?.phone ?? user?.email ?? null;
   const verified = !!user?.is_phone_verified || !!user?.is_email_verified;
+  const { preference, setPreference } = useThemePreference();
+  const themeOptions: { value: ThemePreference; label: string }[] = [
+    { value: 'light', label: t('themeLight') },
+    { value: 'dark', label: t('themeDark') },
+    { value: 'system', label: t('themeSystem') },
+  ];
+  const navRow = (icon: React.ComponentProps<typeof MaterialIcons>['name'], label: string, onPress?: () => void, danger = false) => (
+    <TouchableOpacity onPress={onPress} style={styles.row} accessibilityRole="button" accessibilityLabel={label}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <MaterialIcons name={icon} size={22} color={danger ? c.error : c.primary} />
+        <Text style={[typography.bodyLg, danger ? { color: c.error } : { color: c.onSurface }]}>{label}</Text>
+      </View>
+      {!danger && <MaterialIcons name="chevron-right" size={22} color={c.onSurfaceVariant} />}
+    </TouchableOpacity>
+  );
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -109,50 +130,13 @@ export function BuyerProfileScreen({ navigation, user, onUserChange }: BuyerProf
             </Text>
           </TouchableOpacity>
         </View>
-      </ScrollView>
-    </SafeAreaView>
-  );
-}
 
-interface BuyerSettingsProps {
-  navigation: NavigationProp<any>;
-  onOpenAISettings?: () => void;
-  onOpenLanguage?: () => void;
-  onSignOut?: () => void;
-}
+        <Text style={styles.sectionLabel}>Saved items</Text>
+        <SavedItemsPanel navigation={navigation} />
 
-export function BuyerSettingsScreen({ navigation, onOpenAISettings, onOpenLanguage, onSignOut }: BuyerSettingsProps) {
-  const c = useTradeFairColors();
-  const styles = useMemo(() => makeStyles(c), [c]);
-  const { t, locale } = useAppLocale();
-  const { preference, setPreference } = useThemePreference();
+        <Text style={styles.sectionLabel}>Latest updates</Text>
+        <NotificationsPanel navigation={navigation} limit={6} />
 
-  const themeOptions: { value: ThemePreference; label: string }[] = [
-    { value: 'light', label: t('themeLight') },
-    { value: 'dark', label: t('themeDark') },
-    { value: 'system', label: t('themeSystem') },
-  ];
-
-  const navRow = (icon: React.ComponentProps<typeof MaterialIcons>['name'], label: string, onPress?: () => void, danger = false) => (
-    <TouchableOpacity onPress={onPress} style={styles.row} accessibilityRole="button" accessibilityLabel={label}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-        <MaterialIcons name={icon} size={22} color={danger ? c.error : c.primary} />
-        <Text style={[typography.bodyLg, danger ? { color: c.error } : { color: c.onSurface }]}>{label}</Text>
-      </View>
-      {!danger && <MaterialIcons name="chevron-right" size={22} color={c.onSurfaceVariant} />}
-    </TouchableOpacity>
-  );
-
-  return (
-    <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back">
-          <MaterialIcons name="arrow-back" size={24} color={c.onSurface} />
-        </TouchableOpacity>
-        <Text style={[typography.titleLg, { color: c.onSurface }]}>{t('appSettingsTitle')}</Text>
-        <View style={{ width: 24 }} />
-      </View>
-      <ScrollView contentContainerStyle={styles.body}>
         <Text style={styles.sectionLabel}>{t('preferences')}</Text>
         <View style={styles.card}>
           <Text style={[typography.titleMd, { color: c.onSurface }]}>{t('appearance')}</Text>
@@ -178,11 +162,13 @@ export function BuyerSettingsScreen({ navigation, onOpenAISettings, onOpenLangua
           {navRow('smart-toy', t('aiSettingsTitle'), onOpenAISettings)}
           {navRow('language', t('languageSettings'), onOpenLanguage)}
         </View>
-        <View style={styles.card}>
-          {navRow('logout', 'Sign out', onSignOut, true)}
-        </View>
-        <Text style={[typography.bodySm, styles.muted]}>TradeFair · {locale}</Text>
+        {onSignOut ? (
+          <View style={styles.card}>
+            {navRow('logout', 'Sign out', onSignOut, true)}
+          </View>
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
 }
+
