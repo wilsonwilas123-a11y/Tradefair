@@ -150,12 +150,48 @@ class ParentalConsent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
 
-class AgeVerificationSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """One provider age-check attempt for a user.
+class GuardianVerification(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One guardian identity check, kept apart from user age checks.
 
-    ``purpose`` is ``self`` (user proves 18+) or ``parental`` (parent
-    proves adulthood for a consent row). The provider session id is the
-    only join key back to the outcome; ambiguous outcomes grant nothing.
+    A guardian consenting for a teen is **not** a TradeFair user: they
+    may have no account at all, or their own unrelated adult account.
+    Their verification must therefore never merge with — or be mistaken
+    for — an adult's self age verification, so guardian checks live in
+    this table only, keyed by the consent row, never by a user id. The
+    only join back to the teen is through ``parental_consents``.
+    ``provider_session_id`` is NULL for manual reviews.
+    """
+
+    __tablename__ = "guardian_verifications"
+
+    consent_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("parental_consents.id", ondelete="CASCADE"),
+        index=True,
+        nullable=False,
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    provider_session_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending", nullable=False)
+    # yoti_id | yoti_face | manual_review
+    method: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class AgeVerificationSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """One provider age-check attempt by a signed-in user proves 18+.
+
+    Self-verification only. Guardian checks for a teen's consent live in
+    ``guardian_verifications`` (above) — a different table on purpose, so
+    a parent's ID check can never collide with an adult account's own
+    signup verification. The ``purpose`` column is retained for rows
+    written before the split. The provider session id is the only join
+    key back to the outcome; ambiguous outcomes grant nothing.
     """
 
     __tablename__ = "age_verification_sessions"

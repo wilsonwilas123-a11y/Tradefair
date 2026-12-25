@@ -147,6 +147,57 @@ the over/under-threshold result returns). Photo ID is the fallback:
 These lists ride in `GET /auth/age-assurance/status` (`methods[].documents`)
 so the app's neutral age screen can name them without hardcoding law.
 
+### Guardian verification lives in its own table
+
+A guardian consenting for a teen is not a TradeFair user — they may have
+no account, or their own unrelated adult account. Guardian ID checks are
+therefore recorded in **`guardian_verifications`**, keyed by the consent
+row (`parental_consents`), never by a user id. An adult's own signup age
+check (`age_verification_sessions`, which writes `users.age_verified_at`)
+is a different table, written only by the signed-in user's self flow.
+The callback resolves a provider session id in exactly one ledger and
+applies the outcome there only: a guardian check can verify a consent
+but can never mark any user age-verified, and a self check can never
+verify a consent. Manual admin reviews write a `manual_review` guardian
+row. Tests pin this separation
+(`test_guardian_verification_own_table_no_collisions` incl. the
+same-email adult decoy, `test_self_verification_writes_only_self_table`).
+
+### Same services worldwide; strict-country rules ride on the UI
+
+TradeFair is one product with the same services everywhere. Strict
+countries are not forked features — restrictions surface through the UI
+(neutral age screen, parental-consent screens, teen-safe ad treatment)
+plus backend gates only where the law compels them (consent verification
+before restricted services, store payment rails). Everything else —
+marketplace, chat, AI, delivery — behaves identically in every country.
+
+### Ads shown to teen accounts (AdMob)
+
+Google Play Families policy and AdMob rules forbid personalised ads for
+under-18s **and for unknown-age users**; getting this wrong risks the
+app being removed/banned, so the client fails closed
+(`frontend/src/ads/adConfig.ts`, `adPrivacyMode`/`resolveServerIsUnder18`;
+pinned by `adPolicy.test.ts`):
+
+- Teen (13–17), guest, or any unknown-age viewer ⇒
+  `requestNonPersonalizedAdsOnly: true`, UMP consent with
+  `tagForUnderAgeOfConsent: true`, `AgeRestrictedTreatment.TEEN`,
+  max content rating PG.
+- Only a server-confirmed adult (`is_under_18 === false` from the
+  backend DOB check) gets standard (personalised-capable) treatment.
+- Logout resets to teen-safe immediately; the mode re-derives at every
+  login/signup from the server flag — never from client-held values.
+- House seller ads (`SellerAdCard`) are first-party placements, not
+  AdMob, and are unaffected — they carry no personalisation or tracking
+  either, for any viewer.
+
+Operator remainder (consoles, not code): declare the correct target
+audience + content rating in Play Console/App Store Connect and set
+production AdMob unit IDs (`docs/LAUNCH_AND_KEYS.md`). The code treats
+every unknown-age viewer as under-age for ads regardless of console
+settings, which is the safe side of both policies.
+
 ### Known gaps (tracked, not hidden)
 
 1. **Tracking consent** (`POST /auth/me/tracking-consent`) is still accepted

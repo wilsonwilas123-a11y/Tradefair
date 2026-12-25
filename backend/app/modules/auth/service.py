@@ -37,6 +37,7 @@ from app.modules.billing.models import EligibilityAuditLog
 from app.modules.auth.identifiers import resolve_identifier_type
 from app.modules.auth.models import (
     AgeVerificationSession,
+    GuardianVerification,
     ParentalConsent,
     User,
     UserSession,
@@ -1242,16 +1243,29 @@ async def _start_provider_session(
         ) from exc
     except age_verification_provider.AgeVerificationError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
-    record = AgeVerificationSession(
-        user_id=user.id,
-        purpose=purpose,
-        consent_id=consent.id if consent else None,
-        provider_session_id=session["provider_session_id"],
-        status="pending",
-    )
     if consent is not None:
+        # Guardian checks live in their own table, keyed by the consent —
+        # never by a user id (the guardian may have no account, or their
+        # own unrelated adult account whose verification must not merge).
+        db.add(
+            GuardianVerification(
+                consent_id=consent.id,
+                provider="yoti",
+                provider_session_id=session["provider_session_id"],
+                status="pending",
+            )
+        )
         consent.provider_reference = session["provider_session_id"]
-    db.add(record)
+    else:
+        db.add(
+            AgeVerificationSession(
+                user_id=user.id,
+                purpose=purpose,
+                consent_id=None,
+                provider_session_id=session["provider_session_id"],
+                status="pending",
+            )
+        )
     await db.commit()
     return {
         "provider": session["provider"],
@@ -1283,16 +1297,34 @@ async def complete_verification_callback(
     db: AsyncSession, provider_session_id: str
 ) -> dict[str, Any]:
     """Re-fetch the outcome from the provider and apply it. The caller's
-    body contributes only the session id — results are never trusted."""
-    record = await db.scalar(
+    body contributes only the session id — results are never trusted.
+
+    The session id resolves in exactly one of the two ledgers: a user's
+    self age check (`age_verification_sessions`) or a guardian's consent
+    check (`guardian_verifications`). The outcome is applied to that
+    ledger only — a guardian check never marks any user age-verified,
+    and a self check never verifies a consent.
+    """
+    self_record = await db.scalar(
         select(AgeVerificationSession).where(
             AgeVerificationSession.provider_session_id == provider_session_id
         )
     )
+    guardian_record = (
+        None
+        if self_record is not None
+        else await db.scalar(
+            select(GuardianVerification).where(
+                GuardianVerification.provider_session_id == provider_session_id
+            )
+        )
+    )
+    record = self_record or guardian_record
     if record is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Verification session not found.")
+    purpose = "self" if self_record is not None else "parental"
     if record.status == "completed":
-        return {"status": "completed", "purpose": record.purpose}
+        return {"status": "completed", "purpose": purpose}
     try:
         outcome = await age_verification_provider.fetch_outcome(provider_session_id)
     except age_verification_provider.AgeVerificationNotConfigured as exc:
@@ -1303,26 +1335,30 @@ async def complete_verification_callback(
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
 
     record.completed_at = utc_now()
-    record.outcome_method = outcome["method"]
+    if guardian_record is not None:
+        guardian_record.method = outcome["method"]
+    else:
+        self_record.outcome_method = outcome["method"]
     if outcome["over_threshold"] is not True:
         record.status = "failed"
         await db.commit()
-        return {"status": "failed", "purpose": record.purpose}
+        return {"status": "failed", "purpose": purpose}
 
     record.status = "completed"
-    if record.purpose == "parental" and record.consent_id:
-        consent = await db.get(ParentalConsent, record.consent_id)
+    if guardian_record is not None:
+        guardian_record.verified_at = utc_now()
+        consent = await db.get(ParentalConsent, guardian_record.consent_id)
         if consent is not None and consent.status == "pending":
             consent.status = "verified"
             consent.verification_method = outcome["method"]
             consent.verified_at = utc_now()
-    elif record.purpose == "self":
-        user = await db.get(User, record.user_id)
+    else:
+        user = await db.get(User, self_record.user_id)
         if user is not None:
             user.age_verified_at = utc_now()
             user.age_verified_method = outcome["method"]
     await db.commit()
-    return {"status": "completed", "purpose": record.purpose}
+    return {"status": "completed", "purpose": purpose}
 
 
 async def admin_verify_parental_consent(
@@ -1339,6 +1375,20 @@ async def admin_verify_parental_consent(
     row.status = "verified"
     row.verification_method = "manual_review"
     row.verified_at = utc_now()
+    # The guardian ledger records the manual check too, in the guardian
+    # table — like every guardian verification, never on a user row.
+    now = utc_now()
+    db.add(
+        GuardianVerification(
+            consent_id=row.id,
+            provider="manual",
+            provider_session_id=None,
+            status="completed",
+            method="manual_review",
+            verified_at=now,
+            completed_at=now,
+        )
+    )
     await db.commit()
     await db.refresh(row)
     return parental_consent_out(row)

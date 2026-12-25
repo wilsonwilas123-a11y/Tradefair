@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
 import type { NativeAd } from 'react-native-google-mobile-ads';
-import { PRODUCTION_NATIVE_UNIT_ID } from './adConfig';
+import { adPrivacyMode, PRODUCTION_NATIVE_UNIT_ID } from './adConfig';
 
 type AdsModule = typeof import('react-native-google-mobile-ads');
 
@@ -57,6 +57,9 @@ function prepareAds(ads: AdsModule, serverIsUnder18: boolean): Promise<boolean> 
 export function useFeedAd(enabled: boolean, serverIsUnder18: boolean = true): NativeAd | null {
   const [ad, setAd] = useState<NativeAd | null>(null);
   const [wanted, setWanted] = useState(false);
+  // Single fail-closed rule (adConfig): teens and unknown-age viewers get
+  // non-personalised ads only — never personalised, whatever the feed says.
+  const teenSafe = adPrivacyMode(serverIsUnder18) === 'teen_safe';
 
   // Latches on, so filtering or refreshing the feed does not request another ad.
   useEffect(() => {
@@ -74,9 +77,9 @@ export function useFeedAd(enabled: boolean, serverIsUnder18: boolean = true): Na
     let gone = false;
     let loaded: NativeAd | null = null;
     (async () => {
-      if (!(await prepareAds(ads, serverIsUnder18)) || gone) return;
+      if (!(await prepareAds(ads, teenSafe)) || gone) return;
       const next = await ads.NativeAd.createForAdRequest(unitId, {
-        requestNonPersonalizedAdsOnly: serverIsUnder18,
+        requestNonPersonalizedAdsOnly: teenSafe,
       });
       if (gone) {
         next.destroy();
@@ -90,7 +93,7 @@ export function useFeedAd(enabled: boolean, serverIsUnder18: boolean = true): Na
       gone = true;
       loaded?.destroy();
     };
-  }, [wanted, serverIsUnder18]);
+  }, [wanted, teenSafe]);
 
   return ad;
 }

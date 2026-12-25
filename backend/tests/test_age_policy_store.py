@@ -19,12 +19,17 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.x509 import CertificateBuilder, Name, NameAttribute
 from cryptography.x509.oid import NameOID
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from app.core import age_verification, store_billing
 from app.core.age_policy import age_band, assess, policy_for
 from app.core.config import get_settings
-from app.modules.auth.models import ParentalConsent, User
+from app.modules.auth.models import (
+    AgeVerificationSession,
+    GuardianVerification,
+    ParentalConsent,
+    User,
+)
 from app.modules.billing.service import seed_catalog
 from tests.trade_support import headers, new_business, seed_product
 
@@ -564,3 +569,195 @@ async def test_play_verification_over_mock_transport(tmp_path, monkeypatch) -> N
         await store_billing.verify_store_purchase(
             "google_play", "purchase-token-xyz", "ai-max", transport=transport
         )
+
+
+# ---------------------------------------------------------------------------
+# Guardian verifications live in their own table — never colliding with an
+# adult's self age verification or with any user account row.
+# ---------------------------------------------------------------------------
+
+
+def _mock_provider(monkeypatch, *, session_id: str, over: bool) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "AGE_ASSURANCE_PROVIDER", "yoti")
+    monkeypatch.setattr(settings, "YOTI_CLIENT_SDK_ID", "test-sdk")
+    monkeypatch.setattr(settings, "YOTI_CLIENT_SECRET", "test-secret")
+
+    async def fake_create(*, purpose, threshold_age=18, transport=None):
+        return {
+            "provider": "Yoti",
+            "provider_session_id": session_id,
+            "client_session_token": "tok-x",
+            "flow_url": "https://www.yoti.com/flow/tok-x",
+        }
+
+    async def fake_outcome(provider_session_id, *, transport=None):
+        return {
+            "over_threshold": over,
+            "date_of_birth": None,
+            "method": "yoti_face",
+            "check_types": ["AGE_OVER"] if over else ["AGE_UNDER"],
+        }
+
+    monkeypatch.setattr(age_verification, "create_session", fake_create)
+    monkeypatch.setattr(age_verification, "fetch_outcome", fake_outcome)
+
+
+async def _count(session_factory, model) -> int:
+    async with session_factory() as db:
+        return int(await db.scalar(select(func.count()).select_from(model)) or 0)
+
+
+async def test_guardian_verification_own_table_no_collisions(
+    client, session_factory, monkeypatch
+) -> None:
+    await _seed_plans(session_factory)
+    _mock_provider(monkeypatch, session_id="sess-guard1", over=True)
+
+    # A pre-existing adult account that happens to share the guardian's email:
+    # the guardian flow must never touch this row.
+    decoy = await client.post(
+        "/api/v1/auth/register",
+        json={
+            "phone": "015123456790",
+            "email": "pat@example.com",
+            "full_name": "Pat Adult",
+            "password": "StrongPassword123",
+            "country_code": "DE",
+            "date_of_birth": "1990-01-01",
+            "terms_accepted": True,
+            "privacy_accepted": True,
+        },
+    )
+    assert decoy.status_code == 201, decoy.text
+    decoy_id = decoy.json()["user"]["id"]
+
+    teen = await _register(client, country="GB", dob="2010-01-01", phone_local="07911123460")
+    users_before = await _count(session_factory, User)
+
+    req = await client.post(
+        "/api/v1/auth/me/parental-consent/request",
+        headers=headers(teen["access_token"]),
+        json={"parent_name": "Pat Parent", "parent_email": "pat@example.com"},
+    )
+    assert req.status_code == 201, req.text
+    start = await client.post(
+        "/api/v1/auth/parental-consent/manage/verify", json={"token": req.json()["manage_token"]}
+    )
+    assert start.status_code == 200, start.text
+
+    done = await client.post(
+        "/api/v1/auth/age-assurance/callback", json={"provider_session_id": "sess-guard1"}
+    )
+    assert done.status_code == 200, done.text
+    assert done.json() == {"status": "completed", "purpose": "parental"}
+
+    async with session_factory() as db:
+        guardian_rows = list(
+            (await db.scalars(select(GuardianVerification))).all()
+        )
+        assert len(guardian_rows) == 1
+        row = guardian_rows[0]
+        assert row.status == "completed"
+        assert row.method == "yoti_face"
+        assert row.verified_at is not None
+        assert row.provider_session_id == "sess-guard1"
+
+        # The self-verification table stayed empty: no collision possible.
+        assert await _count(session_factory, AgeVerificationSession) == 0
+
+        teen_row = await db.get(User, teen["user"]["id"])
+        assert teen_row is not None and teen_row.age_verified_at is None
+        decoy_row = await db.get(User, decoy_id)
+        assert decoy_row is not None and decoy_row.age_verified_at is None
+
+    # No guardian account was created along the way.
+    assert await _count(session_factory, User) == users_before
+
+    # Callback replay is a no-op in the guardian ledger too.
+    replay = await client.post(
+        "/api/v1/auth/age-assurance/callback", json={"provider_session_id": "sess-guard1"}
+    )
+    assert replay.json() == {"status": "completed", "purpose": "parental"}
+
+
+async def test_self_verification_writes_only_self_table(
+    client, session_factory, monkeypatch
+) -> None:
+    _mock_provider(monkeypatch, session_id="sess-self-1", over=True)
+    adult = await _register(client, country="DE", dob="1990-01-01", phone_local="015123456791")
+
+    start = await client.post(
+        "/api/v1/auth/age-assurance/session",
+        headers=headers(adult["access_token"]),
+        json={"purpose": "self"},
+    )
+    assert start.status_code == 200, start.text
+
+    done = await client.post(
+        "/api/v1/auth/age-assurance/callback", json={"provider_session_id": "sess-self-1"}
+    )
+    assert done.json() == {"status": "completed", "purpose": "self"}
+
+    async with session_factory() as db:
+        rows = list((await db.scalars(select(AgeVerificationSession))).all())
+        assert len(rows) == 1
+        assert rows[0].purpose == "self"
+        user = await db.get(User, adult["user"]["id"])
+        assert user is not None and user.age_verified_at is not None
+    assert await _count(session_factory, GuardianVerification) == 0
+
+
+async def test_manual_review_writes_guardian_ledger_row(client, session_factory) -> None:
+    teen = await _register(client, country="GB", dob="2010-01-01", phone_local="07911123461")
+    req = await client.post(
+        "/api/v1/auth/me/parental-consent/request",
+        headers=headers(teen["access_token"]),
+        json={"parent_name": "Pat Parent", "parent_email": "pat@example.com"},
+    )
+    assert req.status_code == 201, req.text
+    consent_id = req.json()["id"]
+
+    admin = await _admin_token(client, session_factory)
+    verified = await client.post(
+        f"/api/v1/admin/parental-consents/{consent_id}/verify", headers=headers(admin)
+    )
+    assert verified.status_code == 200, verified.text
+
+    async with session_factory() as db:
+        rows = list((await db.scalars(select(GuardianVerification))).all())
+        assert len(rows) == 1
+        assert rows[0].provider == "manual"
+        assert rows[0].method == "manual_review"
+        assert rows[0].status == "completed"
+        assert rows[0].provider_session_id is None
+        assert rows[0].consent_id == consent_id
+    assert await _count(session_factory, AgeVerificationSession) == 0
+
+
+async def test_guardian_failed_outcome_grants_nothing(
+    client, session_factory, monkeypatch
+) -> None:
+    _mock_provider(monkeypatch, session_id="sess-g-fail", over=False)
+    teen = await _register(client, country="GB", dob="2010-01-01", phone_local="07911123462")
+    req = await client.post(
+        "/api/v1/auth/me/parental-consent/request",
+        headers=headers(teen["access_token"]),
+        json={"parent_name": "Pat Parent", "parent_email": "pat@example.com"},
+    )
+    assert req.status_code == 201, req.text
+    start = await client.post(
+        "/api/v1/auth/parental-consent/manage/verify", json={"token": req.json()["manage_token"]}
+    )
+    assert start.status_code == 200, start.text
+
+    done = await client.post(
+        "/api/v1/auth/age-assurance/callback", json={"provider_session_id": "sess-g-fail"}
+    )
+    assert done.json()["status"] == "failed"
+
+    async with session_factory() as db:
+        rows = list((await db.scalars(select(GuardianVerification))).all())
+        assert len(rows) == 1 and rows[0].status == "failed"
+        consent = await db.get(ParentalConsent, req.json()["id"])
+        assert consent is not None and consent.status == "pending"

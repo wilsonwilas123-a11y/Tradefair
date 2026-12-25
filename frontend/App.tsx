@@ -56,6 +56,7 @@ import { rootStage } from './src/navigation/rootStage';
 import { ConsentScreen } from './src/screens/ConsentScreen';
 import { AgePolicyGateScreen } from './src/screens/AgePolicyGateScreen';
 import { ParentConsentScreen } from './src/screens/ParentConsentScreen';
+import { resolveServerIsUnder18 } from './src/ads/adConfig';
 import { PolicyScreen } from './src/screens/PolicyScreen';
 import { DeliveryScreen } from './src/screens/market/DeliveryScreen';
 import { InsightsScreen } from './src/screens/market/InsightsScreen';
@@ -409,7 +410,8 @@ function AppContent(): React.JSX.Element {
     if (response.success && response.data) {
       // Registration cannot succeed without all policy fields; this is the server's derived age.
       setAgePolicyComplete(true);
-      setServerIsUnder18(response.data.user.is_under_18 ?? true);
+      // Fail-closed ad treatment: unknown age ⇒ teen-safe (non-personalised) ads.
+      setServerIsUnder18(resolveServerIsUnder18(response.data.user));
       setBuyerUser(response.data.user);
       if (buyerMode) setShowBuyerSetup(true);
       setIsAuthenticated(true);

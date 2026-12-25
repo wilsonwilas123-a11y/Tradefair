@@ -79,6 +79,12 @@ in `docs/LOGISTICS_PARTNERS.md`.
 - `frontend/src/ads/adConfig.ts`: set production native unit IDs.
 - Until then release builds simply show no production ads (seller ads fill
   the house slot — see `docs/MONETIZATION.md`).
+- Teen-safe ad treatment is already coded (non-personalised ads +
+  under-age consent tagging for teens and unknown-age viewers — see
+  `docs/STORE_POLICIES_AGE_PAYMENTS.md` §2). Console side still applies:
+  declare target audience/content ratings honestly in Play Console and
+  App Store Connect; the app never serves personalised ads to under-18
+  or unknown-age viewers either way.
 
 ### Age assurance + store billing (`backend/.env`) — see `docs/STORE_POLICIES_AGE_PAYMENTS.md`
 
