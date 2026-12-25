@@ -120,7 +120,8 @@ async def create_plan(
     return plan
 
 
-async def start_checkout(db: AsyncSession, user: User, plan_key: str) -> dict[str, Any]:
+async def start_checkout(db: AsyncSession, user: User, plan_key: str,
+                         provider_name: str | None = None) -> dict[str, Any]:
     """Ask the configured provider for a checkout handle.
 
     Nothing about the subscription changes here. An abandoned checkout, a
@@ -132,7 +133,7 @@ async def start_checkout(db: AsyncSession, user: User, plan_key: str) -> dict[st
     plan = await db.scalar(select(Plan).where(Plan.key == plan_key))
     if plan is None or plan.status != PlanStatus.ACTIVE.value:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Plan not found.")
-    provider = get_provider()
+    provider = get_provider(provider_name)
     session = await provider.create_checkout(
         user_id=user.id,
         plan_key=plan.key,

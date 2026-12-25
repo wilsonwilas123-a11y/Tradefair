@@ -264,7 +264,12 @@ class ShipbubbleProvider(ShippingProvider):
             rates = await self.get_rates(params)
             if not rates:
                 raise ShippingProviderError("shipbubble returned no courier rates for this route.")
-            chosen = min(rates, key=lambda r: r.amount_minor)
+            want = (params.courier_service or "").strip().lower()
+            picked = next(
+                (r for r in rates if want and want in (r.service.lower(), r.courier.lower())),
+                None,
+            )
+            chosen = picked or min(rates, key=lambda r: r.amount_minor)
             raw = chosen.raw or {}
         else:
             chosen = None

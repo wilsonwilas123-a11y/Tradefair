@@ -43,6 +43,9 @@ class DeliveryIn(_S):
     dropoff_address: str = Field(..., min_length=5, max_length=255)
     contact_phone: str | None = Field(default=None, max_length=20)
     weight_kg: float | None = Field(default=None, gt=0, le=1000)
+    # Chosen courier service from the rates picker (service_code or courier
+    # name as returned by GET .../rates). Omitted = cheapest available.
+    courier_service: str | None = Field(default=None, max_length=120)
     pickup_point_code: str | None = Field(default=None, max_length=60)  # Bob Go Pargo/Bob Box point
 
 

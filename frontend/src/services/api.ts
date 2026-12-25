@@ -496,6 +496,34 @@ export interface DeliveryRequestOut {
   history: DeliveryEventOut[];
 }
 
+export interface DeliveryRateOption {
+  courier: string;
+  service: string;
+  amount_minor: number;
+  currency: string;
+  eta_days: number | null;
+}
+
+export interface DeliveryRatesOut {
+  provider: string;
+  configured: boolean;
+  currency: string;
+  service_fee_minor: number;
+  options: DeliveryRateOption[];
+}
+
+export interface AuditEventOut {
+  id: string;
+  entity_type: string;
+  entity_id: string;
+  action: string;
+  reason: string | null;
+  actor_id: string | null;
+  actor_label: string | null;
+  detail: Record<string, unknown> | null;
+  created_at: string;
+}
+
 export interface ConsentRecord {
   granted: boolean;
   version: string;
@@ -1318,11 +1346,23 @@ class APIService {
     }
   }
 
-  async startCheckout(planKey: string): Promise<
+  async getPaymentProviders(): Promise<APIResponse<{ providers: string[] }>> {
+    try {
+      const response = await this.client.get('/billing/providers');
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  async startCheckout(planKey: string, provider?: string): Promise<
     APIResponse<{ provider: string; merchant_reference: string; plan: string; checkout: any }>
   > {
     try {
-      const response = await this.client.post('/billing/checkout', { plan_key: planKey });
+      const response = await this.client.post('/billing/checkout', {
+        plan_key: planKey,
+        ...(provider ? { provider } : {}),
+      });
       return { success: true, data: response.data };
     } catch (error) {
       return this.handleError(error);
@@ -1922,9 +1962,20 @@ class APIService {
       pickup_address: string;
       dropoff_address: string;
       contact_phone?: string;
+      courier_service?: string;
     },
   ) {
     return this.call<DeliveryRequestOut>(() => this.client.post(`/businesses/${businessId}/deliveries`, body));
+  }
+  getDeliveryRates(businessId: string, partnerId: string, params?: { weight_kg?: number; pickup_address?: string; dropoff_address?: string }) {
+    return this.call<DeliveryRatesOut>(() =>
+      this.client.get(`/businesses/${businessId}/partners/${partnerId}/rates`, { params }),
+    );
+  }
+  listAuditEvents(businessId: string, limit = 30) {
+    return this.call<AuditEventOut[]>(() =>
+      this.client.get(`/businesses/${businessId}/audit-events`, { params: { limit } }),
+    );
   }
   listDeliveries(businessId: string) {
     return this.call<DeliveryRequestOut[]>(() => this.client.get(`/businesses/${businessId}/deliveries`));

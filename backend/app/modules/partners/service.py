@@ -134,6 +134,7 @@ async def request_delivery(db: AsyncSession, business: Business, actor: User, pa
             external_reference=tracking_code,
             pickup_lat=pickup_lat, pickup_lng=pickup_lng,
             dropoff_lat=dropoff_lat, dropoff_lng=dropoff_lng,
+            courier_service=payload.get("courier_service"),
         )
         try:
             shipment = await provider.create_shipment(params)

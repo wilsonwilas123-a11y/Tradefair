@@ -17,6 +17,7 @@ import { typography, useTradeFairColors } from '@theme';
 import { useAppLocale } from '../i18n';
 import { MarketNavigation, type MarketTab } from './MarketNavigation';
 import { MarketplaceProductPreview } from './MarketplaceProductPreview';
+import { SavedItemsPanel } from './market/SavedItemsPanel';
 
 const examples = [
   { name: 'Commercial Burr Grinder', seller: 'Lekki Roasters', price: '₦485,000', category: 'Electronics', image: require('../assets/marketplace-preview/product_2.jpg') },
@@ -232,12 +233,11 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
             <TouchableOpacity onPress={signIn} style={[s.cta, { backgroundColor: c.primaryContainer }]} accessibilityRole="button">
               <Text style={[typography.labelLg, text(c.onPrimaryContainer)]}>Sign in</Text>
             </TouchableOpacity>
-          </> : buyer ? <>
-            <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>Your saved listings live in your buyer profile.</Text>
-            <TouchableOpacity onPress={() => navigation.navigate('BuyerProfile')} style={[s.cta, { backgroundColor: c.primaryContainer }]} accessibilityRole="button">
-              <Text style={[typography.labelLg, text(c.onPrimaryContainer)]}>Open buyer profile</Text>
-            </TouchableOpacity>
-          </> : <>
+          </> : buyer ? (
+            <View style={{ alignSelf: 'stretch' }}>
+              <SavedItemsPanel navigation={navigation} />
+            </View>
+          ) : <>
             <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>Saved listings are a buyer feature{onBuyerMode ? ' — switch to Buyer Mode to use them' : ''}.</Text>
             {!!onBuyerMode && <TouchableOpacity onPress={onBuyerMode} style={[s.cta, { backgroundColor: c.primaryContainer }]} accessibilityRole="button">
               <Text style={[typography.labelLg, text(c.onPrimaryContainer)]}>Switch to Buyer Mode</Text>

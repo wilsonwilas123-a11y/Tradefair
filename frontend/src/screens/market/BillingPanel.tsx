@@ -10,7 +10,8 @@
  * is why "Active" is judged per plan against the feature union.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, AppState, Linking, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, AppState, Linking, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { WebView } from 'react-native-webview';
 import { useFocusEffect } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
@@ -32,6 +33,23 @@ function featureLabel(feature: string): string {
   return feature;
 }
 
+const PROVIDER_LABELS: Record<string, string> = {
+  paystack: 'Paystack',
+  stripe: 'Stripe',
+  interswitch: 'Interswitch (Verve)',
+  local_dev: 'Test checkout',
+};
+
+/** Auto-submitting form page for form-post gateways (Interswitch WebPay). */
+function formPostHtml(action: string, fields: Record<string, string>): string {
+  const esc = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  const inputs = Object.entries(fields)
+    .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(String(v))}">`)
+    .join('');
+  return `<!DOCTYPE html><html><body><form method="post" action="${esc(action)}">${inputs}</form>
+<script>document.forms[0].submit();</script><p>Opening secure payment…</p></body></html>`;
+}
+
 function priceLabel(plan: PlanView): string {
   if (plan.price_minor_units == null) return 'Free';
   const amount = formatNaira(plan.price_minor_units / 100);
@@ -50,6 +68,9 @@ function makeStyles(c: ReturnType<typeof useTradeFairColors>) {
     features: { gap: 2 },
     subscribeBtn: { backgroundColor: c.primaryContainer, borderRadius: 9, padding: 12, alignItems: 'center', marginTop: 6 },
     activeChip: { borderWidth: 1, borderColor: c.primary, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 4 },
+    providerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
+    providerChip: { borderWidth: 1, borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6 },
+    modalHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16 },
   });
 }
 
@@ -61,10 +82,19 @@ export const BillingPanel: React.FC = () => {
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [buyingKey, setBuyingKey] = useState<string | null>(null);
+  const [providers, setProviders] = useState<string[]>([]);
+  const [provider, setProvider] = useState<string | null>(null);
+  const [formCheckout, setFormCheckout] = useState<{ url: string; fields: Record<string, string> } | null>(null);
 
   const load = useCallback(async (force: boolean) => {
     if (force) invalidateEntitlements();
-    const [plansRes, entitlements] = await Promise.all([apiService.getPlans(), loadEntitlements(force)]);
+    const [plansRes, entitlements, providersRes] = await Promise.all([
+      apiService.getPlans(), loadEntitlements(force), apiService.getPaymentProviders(),
+    ]);
+    if (providersRes.success && providersRes.data) {
+      setProviders(providersRes.data.providers);
+      setProvider((current) => current ?? providersRes.data!.providers[0] ?? null);
+    }
     setView(entitlements);
     if (plansRes.success && plansRes.data) {
       setPlans(plansRes.data);
@@ -92,7 +122,7 @@ export const BillingPanel: React.FC = () => {
     setBuyingKey(plan.key);
     setError('');
     setNote('');
-    const res = await apiService.startCheckout(plan.key);
+    const res = await apiService.startCheckout(plan.key, provider ?? undefined);
     setBuyingKey(null);
     if (!res.success || !res.data) {
       setError(res.error ?? 'Could not start checkout.');
@@ -101,6 +131,12 @@ export const BillingPanel: React.FC = () => {
     const url: string | undefined = res.data.checkout?.authorization_url ?? res.data.checkout?.checkout_url;
     if (res.data.provider === 'local_dev' || !url) {
       setNote('Online payments are not configured on this server yet — no charge was made.');
+      return;
+    }
+    // Form-post rails (Interswitch) have no URL to open: post the fields in a WebView.
+    const formFields = res.data.checkout?.form_fields as Record<string, string> | undefined;
+    if (formFields) {
+      setFormCheckout({ url, fields: formFields });
       return;
     }
     try {
@@ -130,6 +166,27 @@ export const BillingPanel: React.FC = () => {
         <Text style={[typography.bodyMd, s.muted]}>
           No plans are available yet. Core features stay free while they are being set up.
         </Text>
+      ) : null}
+      {providers.length > 1 ? (
+        <View style={s.providerRow}>
+          <Text style={[typography.labelMd, s.muted]}>Pay with</Text>
+          {providers.map((name) => (
+            <TouchableOpacity
+              key={name}
+              onPress={() => setProvider(name)}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: provider === name }}
+              style={[s.providerChip, {
+                borderColor: provider === name ? c.primary : c.divider,
+                backgroundColor: provider === name ? c.primaryContainer : c.subtle,
+              }]}
+            >
+              <Text style={[typography.labelMd, { color: provider === name ? c.onPrimaryContainer : c.onSurface }]}>
+                {PROVIDER_LABELS[name] ?? name}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
       ) : null}
       {plans.map((plan) => {
         const active = isActive(plan);
@@ -171,6 +228,17 @@ export const BillingPanel: React.FC = () => {
         Payments are processed securely by the provider. Premium access starts only after payment
         is verified — if a purchase does not activate, reopen this section after a few seconds.
       </Text>
+      <Modal visible={formCheckout !== null} animationType="slide" onRequestClose={() => setFormCheckout(null)}>
+        <View style={s.modalHead}>
+          <Text style={[typography.titleMd, { color: c.onSurface }]}>Secure payment</Text>
+          <TouchableOpacity onPress={() => { setFormCheckout(null); void load(true); }} accessibilityRole="button">
+            <Text style={[typography.labelLg, { color: c.primary }]}>Close</Text>
+          </TouchableOpacity>
+        </View>
+        {formCheckout ? (
+          <WebView source={{ html: formPostHtml(formCheckout.url, formCheckout.fields) }} javaScriptEnabled originWhitelist={['*']} />
+        ) : null}
+      </Modal>
     </View>
   );
 };

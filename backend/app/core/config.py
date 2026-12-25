@@ -153,6 +153,20 @@ class Settings(BaseSettings):
     # Paystack (online payments). Unset means the pay routes answer 503, never a half-working flow.
     PAYSTACK_SECRET_KEY: str | None = None
     PAYSTACK_BASE_URL: str = "https://api.paystack.co"
+    # Stripe (international cards). Checkout Sessions API; webhook signed
+    # with STRIPE_WEBHOOK_SECRET (whsec_... from the Stripe dashboard).
+    STRIPE_SECRET_KEY: str | None = None
+    STRIPE_WEBHOOK_SECRET: str | None = None
+    STRIPE_BASE_URL: str = "https://api.stripe.com"
+    STRIPE_SUCCESS_URL: str = "tradefair://billing/success"
+    STRIPE_CANCEL_URL: str = "tradefair://billing/cancel"
+    # Interswitch WebPay (Verve / local cards). Form-post gateway; the hash
+    # is SHA512 over merchantCode+txnRef+payItemId+amount+redirectUrl+secret.
+    INTERSWITCH_MERCHANT_CODE: str | None = None
+    INTERSWITCH_PAY_ITEM_ID: str | None = None
+    INTERSWITCH_SECRET_KEY: str | None = None
+    INTERSWITCH_GATEWAY_URL: str = "https://webpay.interswitchng.com/paydirect/webpay/pay"
+    INTERSWITCH_CALLBACK_URL: str = ""
     # OPay hosted checkout. All three are issued from the OPay merchant dashboard; unset means the
     # OPay option is absent from the picker rather than half-working. Keys are `Bearer` material and
     # `PAYMENT`-scoped secrets: never send them to a device.

@@ -123,6 +123,34 @@ async def test_shipbubble_rates_then_book_with_token(monkeypatch) -> None:
     assert booked["request_token"] == "tok-1" and booked["courier_id"] == "kwik"
 
 
+async def test_shipbubble_honours_picker_courier_choice(monkeypatch) -> None:
+    """The delivery-screen picker sends courier_service; booking must pick
+    that courier's quote, not silently fall back to cheapest."""
+    seen: dict[str, httpx.Request] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen[request.url.path] = request
+        if request.url.path.endswith("/rates"):
+            return httpx.Response(200, json={"status": True, "data": {
+                "request_token": "tok-9",
+                "couriers": [
+                    {"courier_id": "kwik", "courier_name": "Kwik", "service_code": "bike",
+                     "total": 1800, "currency": "NGN"},
+                    {"courier_id": "gig", "courier_name": "GIG", "service_code": "express",
+                     "total": 3500, "currency": "NGN"},
+                ]}})
+        return httpx.Response(200, json={"status": True, "data": {"shipment": {"id": "sb-77"}}})
+
+    settings = _settings(monkeypatch, SHIPBUBBLE_API_KEY="test-key")
+    provider = ShipbubbleProvider(settings=settings, transport=_mock(handler))
+    params = _shipbubble_params()
+    params.courier_service = "express"
+    shipment = await provider.create_shipment(params)
+    assert shipment.amount_minor == 350000  # GIG express, not the cheaper Kwik bike
+    booked = json.loads(seen["/v1/shipments"].content)
+    assert booked["courier_id"] == "gig" and booked["service_code"] == "express"
+
+
 async def test_shipbubble_webhook_signature(monkeypatch) -> None:
     settings = _settings(monkeypatch, SHIPBUBBLE_API_KEY="k", SHIPBUBBLE_WEBHOOK_SECRET="whsec")
     provider = ShipbubbleProvider(settings=settings)

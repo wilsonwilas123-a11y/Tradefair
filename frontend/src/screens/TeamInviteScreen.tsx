@@ -31,6 +31,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useTradeFairColors } from '@theme';
 import { apiService } from '../services/api';
 import type { BusinessRole, CreatedInvitation, Invitation } from '../services/api';
+import { AuditEventsPanel } from './market/AuditEventsPanel';
 
 interface TeamInviteScreenProps {
   businessId: string;
@@ -258,6 +259,7 @@ export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScree
             </TouchableOpacity>
           </View>)}
       </View>
+      <AuditEventsPanel businessId={businessId} />
       </ScrollView>
     </SafeAreaView>
   );

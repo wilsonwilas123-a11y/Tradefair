@@ -16,6 +16,7 @@ from app.core.payments import (
     PaymentProviderError,
     PaymentProviderNotConfigured,
     PaymentVerificationError,
+    configured_provider_names,
     get_provider,
 )
 from app.db.session import get_db
@@ -48,6 +49,16 @@ async def public_plans(db: AsyncSession = Depends(get_db)) -> list[dict[str, Any
     return await list_public_plans(db)
 
 
+@router.get("/providers")
+async def payment_providers() -> dict[str, Any]:
+    """Checkout rails with keys configured, in precedence order (names only).
+
+    The app renders exactly these choices; an empty/absent rail can never be
+    started, only reported unavailable by /checkout's honest 503.
+    """
+    return {"providers": configured_provider_names()}
+
+
 @router.get("/entitlements", response_model=EntitlementView)
 async def my_entitlements(
     current_user: User = Depends(get_current_user),
@@ -66,12 +77,47 @@ async def checkout(
 ) -> dict[str, Any]:
     """Start a payment. Changes nothing about access by itself."""
     try:
-        return await start_checkout(db, current_user, payload.plan_key)
+        return await start_checkout(db, current_user, payload.plan_key, payload.provider)
     except PaymentProviderError as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
     except PaymentProviderNotConfigured as exc:
         # Honest 503 rather than a fake success the app could display.
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+
+async def _apply_webhook(db: AsyncSession, provider_name: str | None,
+                         body: bytes, signature: str | None) -> dict[str, Any]:
+    try:
+        provider = get_provider(provider_name)
+    except PaymentProviderNotConfigured as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    try:
+        event = provider.verify_webhook(body, signature)
+    except PaymentVerificationError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return await apply_verified_event(db, event)
+
+
+@router.post("/webhooks/{provider_name}")
+async def payment_webhook_named(provider_name: str, request: Request,
+                                db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Per-rail callback (Stripe dashboard / Interswitch portal point here)."""
+    if provider_name.strip().lower() not in ("paystack", "stripe", "interswitch", "local_dev"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unknown payment provider.")
+    body = await request.body()
+    name = provider_name.strip().lower()
+    if name == "stripe":
+        signature = request.headers.get("stripe-signature")
+    elif name == "interswitch":
+        # The hash travels in the form body (and optionally a header mirror).
+        signature = request.headers.get("x-interswitch-hash") or request.headers.get("hash")
+    else:
+        signature = (
+            request.headers.get("x-paystack-signature")
+            or request.headers.get("x-tradefair-signature")
+            or request.headers.get("signature")
+        )
+    return await _apply_webhook(db, name, body, signature)
 
 
 @router.post("/webhook")
@@ -85,18 +131,11 @@ async def payment_webhook(request: Request, db: AsyncSession = Depends(get_db)) 
     body = await request.body()
     signature = (
         request.headers.get("x-paystack-signature")
+        or request.headers.get("stripe-signature")
         or request.headers.get("x-tradefair-signature")
         or request.headers.get("signature")
     )
-    try:
-        provider = get_provider()
-    except PaymentProviderNotConfigured as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
-    try:
-        event = provider.verify_webhook(body, signature)
-    except PaymentVerificationError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    return await apply_verified_event(db, event)
+    return await _apply_webhook(db, None, body, signature)
 
 
 # ------------------------------------------------------------- admin ------

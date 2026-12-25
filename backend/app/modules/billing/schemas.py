@@ -35,6 +35,9 @@ class PlanCreate(BaseModel):
 
 class CheckoutRequest(BaseModel):
     plan_key: str = Field(..., min_length=2, max_length=64)
+    # Optional rail choice (paystack | stripe | interswitch | local_dev).
+    # Omitted = server precedence. An unconfigured named rail answers 503.
+    provider: Literal["paystack", "stripe", "interswitch", "local_dev"] | None = None
 
 
 class OverrideCreate(BaseModel):
