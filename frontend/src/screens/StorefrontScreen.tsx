@@ -28,6 +28,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { useTradeFairColors } from '@theme';
 import { StorefrontPreview } from './StorefrontPreview';
+import { BranchesPanel } from './market/BranchesPanel';
 import { apiService } from '../services/api';
 import type { Storefront, StorefrontUpdate } from '../services/api';
 
@@ -202,6 +203,10 @@ export default function StorefrontScreen({ businessId, onBack }: StorefrontScree
               Last changed {new Date(savedAt).toLocaleString()} by you
             </Text>
           ) : null}
+
+          <View style={styles.branches}>
+            <BranchesPanel businessId={businessId} />
+          </View>
         </ScrollView>
       )}
 
@@ -279,6 +284,7 @@ const useStyles = () => {
           marginTop: 6,
         },
         savedAt: { fontSize: 12, color: colors.onSurfaceVariant, marginTop: 12 },
+        branches: { marginTop: 28 },
         footer: {
           position: 'absolute',
           left: 0,

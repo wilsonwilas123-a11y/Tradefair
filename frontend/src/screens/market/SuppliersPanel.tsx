@@ -3,8 +3,9 @@
  * not a separate screen. Money owed *to* suppliers belongs next to money
  * owed *by customers* in the same ledger.
  *
- * Real data only: supplier directory, per-supplier payable, and payables
- * aging. Quote/RFQ actions from the mockup have no backend and are omitted.
+ * Real data only: supplier directory (add/edit via `POST/PATCH /suppliers`),
+ * per-supplier payable, and payables aging. Quote/RFQ actions from the mockup
+ * have no backend and are omitted.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
@@ -23,6 +24,7 @@ function makeStyles(c: ReturnType<typeof useTradeFairColors>) {
     muted: { color: c.onSurfaceVariant },
     error: { color: c.error },
     center: { alignItems: 'center', paddingVertical: 16 },
+    smallBtn: { borderWidth: 1, borderColor: c.primary, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7 },
   });
 }
 
@@ -39,6 +41,13 @@ export const SuppliersPanel: React.FC<{ businessId: string }> = ({ businessId })
   const [newCategory, setNewCategory] = useState('');
   const [addingSupplier, setAddingSupplier] = useState(false);
   const [details, setDetails] = useState<Record<string, SupplierPayable>>({});
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editContact, setEditContact] = useState('');
+  const [editCategory, setEditCategory] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const load = useCallback(async () => {
     setError('');
@@ -69,6 +78,39 @@ export const SuppliersPanel: React.FC<{ businessId: string }> = ({ businessId })
       const res = await apiService.supplierPayable(businessId, supplier.id);
       if (res.success && res.data) setDetails((prev) => ({ ...prev, [supplier.id]: res.data as SupplierPayable }));
     }
+  };
+
+  const openEdit = (supplier: Supplier) => {
+    setEditingId(supplier.id);
+    setEditName(supplier.name);
+    setEditPhone(supplier.phone ?? '');
+    setEditEmail(supplier.email ?? '');
+    setEditContact(supplier.contact_name ?? '');
+    setEditCategory(supplier.category ?? '');
+    setError('');
+  };
+
+  const saveEdit = async (supplier: Supplier) => {
+    if (editName.trim().length < 1) {
+      setError('Enter the supplier name.');
+      return;
+    }
+    setSavingEdit(true);
+    setError('');
+    const res = await apiService.updateSupplier(businessId, supplier.id, {
+      name: editName.trim(),
+      phone: editPhone.trim() || null,
+      email: editEmail.trim() || null,
+      contact_name: editContact.trim() || null,
+      category: editCategory.trim() || null,
+    });
+    setSavingEdit(false);
+    if (!res.success || !res.data) {
+      setError(res.error ?? 'Could not save the supplier.');
+      return;
+    }
+    setEditingId(null);
+    await load();
   };
 
   const addSupplier = async () => {
@@ -133,7 +175,8 @@ export const SuppliersPanel: React.FC<{ businessId: string }> = ({ businessId })
           const detail = details[supplier.id];
           const open = openId === supplier.id;
           return (
-            <TouchableOpacity key={supplier.id} style={s.card} accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => toggle(supplier)}>
+            <View key={supplier.id} style={s.card}>
+              <TouchableOpacity accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => toggle(supplier)}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
                 <View style={{ flex: 1, gap: 2 }}>
                   <Text style={[typography.titleMd, { color: c.onSurface }]}>{supplier.name}</Text>
@@ -146,11 +189,37 @@ export const SuppliersPanel: React.FC<{ businessId: string }> = ({ businessId })
                 </Text>
                 <MaterialIcons name={open ? 'expand-less' : 'expand-more'} size={22} color={c.onSurfaceVariant} />
               </View>
+              </TouchableOpacity>
               {open ? (
                 detail ? (
                   <View style={s.detail}>
                     <Text style={s.muted}>{detail.bills} bill{detail.bills === 1 ? '' : 's'} · billed {formatNaira(detail.billed_minor / 100)}</Text>
                     <Text style={s.muted}>Paid {formatNaira(detail.paid_minor / 100)} · outstanding {formatNaira(detail.outstanding_minor / 100)}</Text>
+                    {editingId === supplier.id ? (
+                      <View style={{ gap: 8, marginTop: 8 }}>
+                        <Text style={[typography.labelMd, { color: c.onSurface }]}>Edit supplier</Text>
+                        <TextInput value={editName} onChangeText={setEditName} placeholder="Supplier name" placeholderTextColor={c.outline}
+                          style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Edit supplier name" />
+                        <TextInput value={editPhone} onChangeText={setEditPhone} placeholder="Phone" placeholderTextColor={c.outline} keyboardType="phone-pad"
+                          style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Edit supplier phone" />
+                        <TextInput value={editEmail} onChangeText={setEditEmail} placeholder="Email (optional)" placeholderTextColor={c.outline} keyboardType="email-address"
+                          style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Edit supplier email" />
+                        <TextInput value={editContact} onChangeText={setEditContact} placeholder="Contact name (optional)" placeholderTextColor={c.outline}
+                          style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Edit supplier contact name" />
+                        <TextInput value={editCategory} onChangeText={setEditCategory} placeholder="Category (optional)" placeholderTextColor={c.outline}
+                          style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel="Edit supplier category" />
+                        <TouchableOpacity disabled={savingEdit} onPress={() => saveEdit(supplier)} style={[s.addBtn, { backgroundColor: c.primaryContainer }]} accessibilityRole="button">
+                          <Text style={[typography.labelMd, { color: c.onPrimaryContainer }]}>{savingEdit ? 'Saving…' : 'Save changes'}</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={() => setEditingId(null)} style={[s.smallBtn, { alignSelf: 'flex-start' }]} accessibilityRole="button">
+                          <Text style={[typography.labelMd, { color: c.primary }]}>Cancel</Text>
+                        </TouchableOpacity>
+                      </View>
+                    ) : (
+                      <TouchableOpacity onPress={() => openEdit(supplier)} style={[s.smallBtn, { alignSelf: 'flex-start', marginTop: 6 }]} accessibilityRole="button">
+                        <Text style={[typography.labelMd, { color: c.primary }]}>Edit supplier</Text>
+                      </TouchableOpacity>
+                    )}
                   </View>
                 ) : (
                   <View style={[s.detail, { alignItems: 'flex-start' }]}>
@@ -158,7 +227,7 @@ export const SuppliersPanel: React.FC<{ businessId: string }> = ({ businessId })
                   </View>
                 )
               ) : null}
-            </TouchableOpacity>
+            </View>
           );
         })
       )}

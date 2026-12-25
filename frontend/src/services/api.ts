@@ -663,6 +663,7 @@ export interface Product {
   track_stock: boolean;
   sale_price_minor: number | null;
   cost_price_minor?: number | null;
+  barcode?: string | null;
   on_hand: number | null;
   reorder_level: number | null;
 }
@@ -716,6 +717,37 @@ export interface PayablesAging {
 }
 
 /** Mirrors `SupplierOut` (trade/schemas.py) — the supplier directory (Stitch #28). */
+/** Mirrors `GET/POST /businesses/{id}/branches`. Create requires `business:manage`; a
+ * branch-pinned staff account only ever sees its own branch in the list. */
+export interface Branch {
+  id: string;
+  business_id: string;
+  name: string;
+  is_headquarters: boolean;
+  country_code: string;
+  state: string | null;
+  city: string | null;
+  address: string | null;
+  phone: string | null;
+  operating_hours: Record<string, unknown> | null;
+}
+
+/** Mirrors `GET /businesses/{id}/stock/movements`. `quantity` sign is fixed by `kind`
+ * (inbound kinds positive, sale/transfer out negative, adjustments signed as counted). */
+export interface StockMovement {
+  id: string;
+  product_id: string;
+  branch_id: string;
+  kind: 'purchase_in' | 'sale_out' | 'return_in' | 'transfer_in' | 'transfer_out' | 'adjustment' | 'void_reversal' | string;
+  quantity: number;
+  unit_cost_minor: number | null;
+  reference_type: string | null;
+  reference_id: string | null;
+  note: string | null;
+  actor_id: string | null;
+  occurred_at: string;
+}
+
 export interface Supplier {
   id: string;
   name: string;
@@ -894,6 +926,7 @@ export interface Product {
   track_stock: boolean;
   sale_price_minor: number | null;
   cost_price_minor?: number | null;
+  barcode?: string | null;
   on_hand: number | null;
   reorder_level: number | null;
 }
@@ -1896,6 +1929,13 @@ class APIService {
     return this.call<Supplier>(() =>
       this.client.post(`/businesses/${businessId}/suppliers`, body));
   }
+  updateSupplier(businessId: string, supplierId: string, patch: {
+    name?: string; phone?: string | null; email?: string | null;
+    contact_name?: string | null; category?: string | null; note?: string | null;
+  }) {
+    return this.call<Supplier>(() =>
+      this.client.patch(`/businesses/${businessId}/suppliers/${supplierId}`, patch));
+  }
   supplierPayable(businessId: string, supplierId: string) {
     return this.call<SupplierPayable>(() =>
       this.client.get(`/businesses/${businessId}/suppliers/${supplierId}/payable`));
@@ -1913,6 +1953,13 @@ class APIService {
     return this.call<Customer>(() =>
       this.client.post(`/businesses/${businessId}/customers`, body));
   }
+  updateCustomer(businessId: string, customerId: string, patch: {
+    name?: string; phone?: string | null; email?: string | null;
+    address?: string | null; note?: string | null;
+  }) {
+    return this.call<Customer>(() =>
+      this.client.patch(`/businesses/${businessId}/customers/${customerId}`, patch));
+  }
   customerBalance(businessId: string, customerId: string) {
     return this.call<CustomerBalance>(() =>
       this.client.get(`/businesses/${businessId}/customers/${customerId}/balance`));
@@ -1921,9 +1968,28 @@ class APIService {
     return this.call<CustomerStatement>(() =>
       this.client.get(`/businesses/${businessId}/customers/${customerId}/statement`));
   }
-  listSales(businessId: string, params: { date_from?: string; date_to?: string; limit?: number } = {}) {
+  listSales(businessId: string, params: {
+    date_from?: string; date_to?: string; customer_id?: string; branch_id?: string;
+    status?: string; limit?: number; offset?: number;
+  } = {}) {
     return this.call<TradeSale[]>(() =>
       this.client.get(`/businesses/${businessId}/sales`, { params }));
+  }
+  listBranches(businessId: string) {
+    return this.call<Branch[]>(() =>
+      this.client.get(`/businesses/${businessId}/branches`));
+  }
+  createBranch(businessId: string, body: {
+    name: string; country_code?: string; state?: string; city?: string; address?: string; phone?: string;
+  }) {
+    return this.call<Branch>(() =>
+      this.client.post(`/businesses/${businessId}/branches`, body));
+  }
+  listStockMovements(businessId: string, params: {
+    product_id?: string; branch_id?: string; kind?: string; limit?: number;
+  } = {}) {
+    return this.call<StockMovement[]>(() =>
+      this.client.get(`/businesses/${businessId}/stock/movements`, { params }));
   }
   getSale(businessId: string, saleId: string) {
     return this.call<TradeSale>(() =>
@@ -1973,7 +2039,7 @@ class APIService {
     businessId: string,
     productId: string,
     patch: {
-      name?: string; sku?: string | null; category?: string | null;
+      name?: string; sku?: string | null; barcode?: string | null; category?: string | null;
       sale_price_minor?: number; cost_price_minor?: number;
       reorder_level?: number | null; track_stock?: boolean; note?: string | null;
     },

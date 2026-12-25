@@ -210,16 +210,16 @@ npx eslint .            # 0 errors (warnings tolerated, matching repo baseline)
 | Screen (Stitch) | Plug(s) | Backend |
 |---|---|---|
 | Dashboard #5 | `cachedDashboard` | `GET /businesses/{id}/dashboard` |
-| Inventory & Stock #12 | `listProducts`, `createProduct`, `updateProduct`, `adjustStock`, `receiveStock` | `GET/POST/PATCH /businesses/{id}/products[/{id}]`, `POST …/stock/adjust`, `POST …/stock/receive` |
+| Inventory & Stock #12 | `listProducts`, `createProduct`, `updateProduct` (incl. category/barcode), `adjustStock`, `receiveStock`, `listStockMovements` (History modal per product) | `GET/POST/PATCH /businesses/{id}/products[/{id}]`, `POST …/stock/adjust`, `POST …/stock/receive`, `GET …/stock/movements` |
 | POS / Sales #13 | `createSale`/`recordSale` (outbox), `quickSell`, Recent sales panel (above) | `POST /businesses/{id}/sales`, `GET …/sales` |
 | Ask AI #14 | `chatAI`, `askAI`, `voiceAsk` (consent-gated, backend-only keys); voice-first screen (no chat thread): resting orb in the middle, hold-to-talk mic docked bottom-right, animated `VoiceOrb` states for listening/thinking/speaking, replies shown under the orb and spoken via `expo-speech` | `POST /ai/chat`, `POST /ai/ask`, `POST /ai/voice-ask` (multipart `audio`, ≤25s in-app; backend caps reads at 4 MB and relays to the AI service's `/voice-ask`) |
 | Employee Join #15 | `previewInvitationCode`, `acceptInvitationCode`, `declineInvitationCode` | `/me/invitations/code/…` |
-| Storefront #18 | `getStorefront`, `updateStorefront` | `/businesses/{id}/storefront` |
+| Storefront #18 | `getStorefront`, `updateStorefront`, Branches panel (foot of the edit screen): `listBranches`, `createBranch` | `/businesses/{id}/storefront`, `GET/POST /businesses/{id}/branches` |
 | Team Access #19 | `createInvitation`, `listInvitations`, `listRoles`, … | `/businesses/{id}/invitations`, `/roles` |
 | Add Product & Tiers #24 | `myListings`, `publishListing`, `unpublishListing` | `/businesses/{id}/listings` |
 | Debt Ledger #27 | `getDebts`, `getReceivablesAging` | `GET /businesses/{id}/debts`, `GET …/reports/receivables-aging` |
-| Suppliers panel #28 (component inside Debt Ledger, Suppliers segment) | `listSuppliers`, `createSupplier`, `supplierPayable`, `payablesAging`, `getDebts` (payables) | `GET/POST /businesses/{id}/suppliers`, `GET …/suppliers/{id}/payable`, `GET …/reports/payables-aging` |
-| Customers panel (component inside Debt Ledger, Owed-to-me segment) | `listCustomers`, `createCustomer`, `customerBalance`, `customerStatement` | `GET/POST /businesses/{id}/customers`, `GET …/customers/{id}/balance`, `GET …/customers/{id}/statement` |
+| Suppliers panel #28 (component inside Debt Ledger, Suppliers segment) | `listSuppliers`, `createSupplier`, `updateSupplier`, `supplierPayable`, `payablesAging`, `getDebts` (payables) | `GET/POST/PATCH /businesses/{id}/suppliers[/{id}]`, `GET …/suppliers/{id}/payable`, `GET …/reports/payables-aging` |
+| Customers panel (component inside Debt Ledger, Owed-to-me segment) | `listCustomers`, `createCustomer`, `updateCustomer`, `customerBalance`, `customerStatement`, `listSales` (customer's outstanding sales) + `recordSalePayment` (collect from the ledger) | `GET/POST/PATCH /businesses/{id}/customers[/{id}]`, `GET …/customers/{id}/balance`, `GET …/customers/{id}/statement`, `GET …/sales?customer_id=`, `POST …/sales/{id}/payments` |
 | Expenses & bills panel (component inside Debt Ledger, Expenses segment) | `listExpenses`, `recordExpense` (outbox), `payExpense`, `listBills`, `recordBill` (outbox), `payBill` | `GET/POST /businesses/{id}/expenses[/{id}/pay]`, `GET/POST /businesses/{id}/bills`, `POST …/bills/{id}/payments` |
 | Recent sales panel (component at foot of POS) | `listSales`, `getSale`, `recordSalePayment` | `GET /businesses/{id}/sales[/{id}]`, `POST …/sales/{id}/payments` |
 | Sales Analytics panel #29 (component inside Home) | `salesReport` (× day/branch/product) | `GET /businesses/{id}/reports/sales?group_by=&date_from=` |
@@ -267,30 +267,22 @@ built so each swap above is a plug-body change, not a screen rewrite.
 In priority order — each is a §2 recipe cycle, as a panel/shortcut inside an
 existing screen:
 
-1. **Branches management** — `GET/POST/PATCH /{business_id}/branches` exists;
-   no `listBranches` plug yet. Setup creates the first branch; a small panel
-   in Storefront/business settings would list/add branches.
-2. **Stock movements history** — `GET /businesses/{id}/stock/movements`;
-   an expandable history inside Inventory rows.
-3. **Record payment from Debt Ledger** — `POST /sales/{id}/payments` is wired
-   in the POS Recent Sales panel; collecting from a customer row in the
-   ledger is the same plug.
-4. **Edit supplier/customer** — `PATCH /suppliers/{id}`, `PATCH /customers/{id}`;
-   create flows exist, edit forms do not.
-5. **Product category/barcode in Edit** — fields exist on `ProductUpdate`;
-   the Edit modal covers name/prices/SKU/reorder today.
-6. **Void/refund flows** — sale/expense/bill void + payment refund endpoints
+Done: branches panel (Storefront settings foot), collect payment from the
+Debt Ledger, stock movements history (Inventory), edit customer/supplier
+forms, product category/barcode in Edit.
+
+1. **Void/refund flows** — sale/expense/bill void + payment refund endpoints
    exist and are deliberately not in the UI yet (destructive; needs confirm
    UX + permissions check).
-7. **Reports CSV export** — `?format=csv` on reports endpoints; needs a
+2. **Reports CSV export** — `?format=csv` on reports endpoints; needs a
    share/download decision on device.
-8. **Audit events** — `GET /businesses/{id}/audit-events`; a read-only panel
+3. **Audit events** — `GET /businesses/{id}/audit-events`; a read-only panel
    (who did what) fits Team Access.
-9. **Guest marketplace preview** — the signed-out/legacy preview feed still
+4. **Guest marketplace preview** — the signed-out/legacy preview feed still
    shows labelled design-preview samples; the public listings endpoints are
    already plugged (`searchListings`), so a guest-browse wiring is a legacy
    screen decision, not a backend one.
-10. **Admin endpoints** — backend admin router intentionally has no app UI.
+5. **Admin endpoints** — backend admin router intentionally has no app UI.
 
 ## 5. Standing guardrails
 

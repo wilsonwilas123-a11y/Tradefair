@@ -5,7 +5,7 @@ import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
 import { formatNaira, parseNaira } from '@utils/format';
-import { apiService, type Product } from '../services/api';
+import { apiService, type Product, type StockMovement } from '../services/api';
 import { BusinessCalculator } from '../components/common/BusinessCalculator';
 import { SuppliersPanel } from './market/SuppliersPanel';
 import { CustomersPanel } from './market/CustomersPanel';
@@ -22,6 +22,19 @@ import { ExpensesPanel } from './market/ExpensesPanel';
  */
 interface Row { id: string; title: string; detail: string; amount?: string; warn?: boolean; inStock?: boolean; sku?: string | null; product?: Product }
 interface Props { navigation: NavigationProp<any>; businessId: string; kind: 'inventory' | 'debts' }
+
+const MOVEMENT_LABELS: Record<string, string> = {
+  purchase_in: 'Received', sale_out: 'Sold', return_in: 'Returned',
+  transfer_in: 'Transfer in', transfer_out: 'Transfer out',
+  adjustment: 'Adjustment', void_reversal: 'Void reversal',
+};
+
+/** The stored quantity's sign is fixed by kind, so the display signs it the same way. */
+function signedMovementQuantity(m: StockMovement): number {
+  if (m.kind === 'adjustment') return m.quantity;
+  const magnitude = Math.abs(m.quantity);
+  return m.kind === 'sale_out' || m.kind === 'transfer_out' ? -magnitude : magnitude;
+}
 
 export function BusinessListScreen({ navigation, businessId, kind }: Props) {
   const c = useTradeFairColors();
@@ -53,6 +66,11 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
   const [editCost, setEditCost] = useState('');
   const [editSku, setEditSku] = useState('');
   const [editReorder, setEditReorder] = useState('');
+  const [editCategory, setEditCategory] = useState('');
+  const [editBarcode, setEditBarcode] = useState('');
+  const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
+  const [historyMovements, setHistoryMovements] = useState<StockMovement[] | null>(null);
+  const [historyError, setHistoryError] = useState('');
   const [editError, setEditError] = useState('');
 
   const load = useCallback(async () => {
@@ -137,14 +155,17 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
     setEditCost(product.cost_price_minor == null ? '' : String(product.cost_price_minor / 100));
     setEditSku(product.sku ?? '');
     setEditReorder(product.reorder_level == null ? '' : String(product.reorder_level));
+    setEditCategory(product.category ?? '');
+    setEditBarcode(product.barcode ?? '');
     setEditError('');
   };
 
   const submitEdit = async () => {
     if (!editing) return;
     if (editName.trim().length < 1) { setEditError('Enter a product name.'); return; }
-    const patch: { name: string; sku: string | null; sale_price_minor?: number; cost_price_minor?: number; reorder_level?: number } = {
+    const patch: { name: string; sku: string | null; category: string | null; barcode: string | null; sale_price_minor?: number; cost_price_minor?: number; reorder_level?: number } = {
       name: editName.trim(), sku: editSku.trim() || null,
+      category: editCategory.trim() || null, barcode: editBarcode.trim() || null,
     };
     if (editPrice.trim()) {
       const minor = Math.round(parseNaira(editPrice) * 100);
@@ -166,6 +187,15 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
     setBusy(false);
     if (!res.success) { setEditError(res.error ?? 'Could not save the product.'); return; }
     setEditing(null); await load();
+  };
+
+  const openHistory = async (product: Product) => {
+    setHistoryProduct(product);
+    setHistoryMovements(null);
+    setHistoryError('');
+    const res = await apiService.listStockMovements(businessId, { product_id: product.id, limit: 50 });
+    if (res.success && res.data) setHistoryMovements(res.data);
+    else setHistoryError(res.error ?? 'Could not load stock history.');
   };
 
   const low = rows?.filter(r => r.warn).length ?? 0;
@@ -240,6 +270,10 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
                   <TouchableOpacity onPress={() => openReceive(r.product!)} accessibilityRole="button"
                     style={[s.adjust, { borderColor: c.divider, backgroundColor: c.surface }]}>
                     <Text style={[typography.labelMd, { color: c.primary }]}>Receive</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => openHistory(r.product!)} accessibilityRole="button"
+                    style={[s.adjust, { borderColor: c.divider, backgroundColor: c.surface }]}>
+                    <Text style={[typography.labelMd, { color: c.primary }]}>History</Text>
                   </TouchableOpacity>
                 </> : null}
                 <TouchableOpacity onPress={() => openEdit(r.product!)} accessibilityRole="button"
@@ -346,7 +380,7 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
         </View>
         <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
           {!!editing && <>
-            {([['Product name', editName, setEditName, 'default'], ['Sale price (NGN)', editPrice, setEditPrice, 'decimal-pad'], ['Cost price (NGN)', editCost, setEditCost, 'decimal-pad'], ['SKU (optional)', editSku, setEditSku, 'default'], ['Reorder level (optional)', editReorder, setEditReorder, 'decimal-pad']] as const).map(([label, value, setter, kb]) =>
+            {([['Product name', editName, setEditName, 'default'], ['Sale price (NGN)', editPrice, setEditPrice, 'decimal-pad'], ['Cost price (NGN)', editCost, setEditCost, 'decimal-pad'], ['SKU (optional)', editSku, setEditSku, 'default'], ['Reorder level (optional)', editReorder, setEditReorder, 'decimal-pad'], ['Category (optional)', editCategory, setEditCategory, 'default'], ['Barcode (optional)', editBarcode, setEditBarcode, 'default']] as const).map(([label, value, setter, kb]) =>
               <View key={label} style={{ gap: 5 }}><Text style={[typography.labelMd, { color: c.onSurface }]}>{label}</Text>
                 <TextInput value={value} onChangeText={setter} keyboardType={kb}
                   placeholder={label} placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} accessibilityLabel={label} /></View>)}
@@ -357,6 +391,49 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
             <TouchableOpacity disabled={busy} onPress={submitEdit} style={[s.save, { backgroundColor: c.primaryContainer }]}>
               <Text style={[typography.labelLg, { color: c.onPrimaryContainer }]}>{busy ? 'Saving…' : 'Save changes'}</Text>
             </TouchableOpacity>
+          </>}
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+
+    {/* Stock history: GET /stock/movements for this product, newest first */}
+    <Modal visible={historyProduct !== null} animationType="slide" onRequestClose={() => setHistoryProduct(null)}>
+      <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
+        <View style={[s.header, { borderColor: c.divider }]}>
+          <TouchableOpacity onPress={() => setHistoryProduct(null)}><MaterialIcons name="close" size={24} color={c.onSurface} /></TouchableOpacity>
+          <Text style={[typography.titleLg, { color: c.onSurface }]}>Stock history</Text><View style={{ width: 24 }} />
+        </View>
+        <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
+          {!!historyProduct && <>
+            <Text style={[typography.titleMd, { color: c.onSurface }]}>{historyProduct.name}</Text>
+            <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
+              Every received, sold, returned or adjusted movement, newest first.
+            </Text>
+            {!!historyError && <Text style={{ color: c.error }}>{historyError}</Text>}
+            {historyMovements === null && !historyError ? (
+              <ActivityIndicator color={c.primary} />
+            ) : historyMovements && historyMovements.length === 0 ? (
+              <Text style={[typography.bodyMd, { color: c.onSurfaceVariant }]}>No stock movements recorded yet.</Text>
+            ) : (historyMovements ?? []).map((m) => {
+              const signed = signedMovementQuantity(m);
+              return (
+                <View key={m.id} style={[s.row, { backgroundColor: c.subtle, borderColor: c.divider }]}>
+                  <View style={s.flex}>
+                    <Text style={[typography.titleMd, { color: c.onSurface }]}>
+                      {MOVEMENT_LABELS[m.kind] ?? m.kind}
+                      {m.note ? ` · ${m.note}` : ''}
+                    </Text>
+                    <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>
+                      {new Date(m.occurred_at).toLocaleString()}
+                      {m.unit_cost_minor != null ? ` · cost ${formatNaira(m.unit_cost_minor / 100)}` : ''}
+                    </Text>
+                  </View>
+                  <Text style={[typography.labelLg, s.money, { color: signed < 0 ? c.error : c.primary }]}>
+                    {signed > 0 ? '+' : ''}{signed} {historyProduct.unit}
+                  </Text>
+                </View>
+              );
+            })}
           </>}
         </ScrollView>
       </SafeAreaView>
