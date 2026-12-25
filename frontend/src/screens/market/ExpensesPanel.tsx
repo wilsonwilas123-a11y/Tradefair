@@ -8,12 +8,16 @@
  * says plainly which state each save landed in (synced / queued / refused).
  * Paying an unpaid expense or a supplier bill is a live call — those
  * buttons only appear when the server says a balance is actually due.
+ * Voiding an expense or bill is also live and needs a reason (the backend
+ * requires one and enforces its own permissions); the expenses report can
+ * be shared as a CSV file from the top of the panel.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { typography, useTradeFairColors } from '@theme';
 import { formatNaira, parseNaira } from '@utils/format';
 import { newReference } from '../../utils/reference';
+import { shareCsvFile } from '../../utils/shareCsv';
 import { apiService } from '../../services/api';
 import type { PaymentMethod, Supplier, SupplierBill, TradeExpense } from '../../services/api';
 
@@ -37,6 +41,9 @@ function makeStyles(c: ReturnType<typeof useTradeFairColors>) {
     ok: { color: c.primary },
     center: { alignItems: 'center', paddingVertical: 16 },
     rowLine: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+    dangerBtn: { borderWidth: 1, borderColor: c.error, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 7 },
+    confirmDanger: { backgroundColor: c.error, borderRadius: 9, padding: 12, alignItems: 'center' },
+    actionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center' },
   });
 }
 
@@ -65,6 +72,11 @@ export const ExpensesPanel: React.FC<{ businessId: string }> = ({ businessId }) 
   const billRef = useRef(newReference('bill'));
   const [payingBillId, setPayingBillId] = useState<string | null>(null);
   const [payAmount, setPayAmount] = useState('');
+  const [voidingExpenseId, setVoidingExpenseId] = useState<string | null>(null);
+  const [voidExpenseReason, setVoidExpenseReason] = useState('');
+  const [voidingBillId, setVoidingBillId] = useState<string | null>(null);
+  const [voidBillReason, setVoidBillReason] = useState('');
+  const [sharingCsv, setSharingCsv] = useState(false);
 
   const load = useCallback(async () => {
     setError('');
@@ -133,6 +145,69 @@ export const ExpensesPanel: React.FC<{ businessId: string }> = ({ businessId }) 
       setNote(`${expense.category} marked paid.`);
       await load();
     } else setError(res.error ?? 'Could not mark it paid.');
+  };
+
+  const voidReasonOk = (reason: string, fail: string) => {
+    if (reason.trim().length < 3) {
+      setError(fail);
+      return false;
+    }
+    return true;
+  };
+
+  const submitVoidExpense = async (expense: TradeExpense) => {
+    if (!voidReasonOk(voidExpenseReason, 'Give a reason of at least 3 characters to void this expense.')) return;
+    setBusy(true);
+    setError('');
+    setNote('');
+    const res = await apiService.voidExpense(businessId, expense.id, { reason: voidExpenseReason.trim() });
+    setBusy(false);
+    if (!res.success) {
+      setError(res.error ?? 'Could not void this expense.');
+      return;
+    }
+    setVoidingExpenseId(null);
+    setVoidExpenseReason('');
+    setNote(`${expense.category} voided.`);
+    await load();
+  };
+
+  const submitVoidBill = async (bill: SupplierBill) => {
+    if (!voidReasonOk(voidBillReason, 'Give a reason of at least 3 characters to void this bill.')) return;
+    setBusy(true);
+    setError('');
+    setNote('');
+    const res = await apiService.voidBill(businessId, bill.id, {
+      reason: voidBillReason.trim(),
+      ...(bill.payments.length ? { payment_handling: 'issue_refund' as const } : {}),
+    });
+    setBusy(false);
+    if (!res.success) {
+      setError(res.error ?? 'Could not void this bill.');
+      return;
+    }
+    setVoidingBillId(null);
+    setVoidBillReason('');
+    setNote(`${bill.bill_number} voided.`);
+    await load();
+  };
+
+  const shareExpensesCsv = async () => {
+    setSharingCsv(true);
+    setError('');
+    const res = await apiService.expensesReportCsv(businessId, { group_by: 'category' });
+    if (!res.success || typeof res.data !== 'string') {
+      setSharingCsv(false);
+      setError(res.error ?? 'Could not prepare the CSV.');
+      return;
+    }
+    try {
+      const shared = await shareCsvFile('expenses-by-category.csv', res.data);
+      if (!shared) setError('Sharing is not available on this device.');
+    } catch {
+      setError('Could not share the CSV.');
+    }
+    setSharingCsv(false);
   };
 
   const submitBill = async () => {
@@ -204,6 +279,10 @@ export const ExpensesPanel: React.FC<{ businessId: string }> = ({ businessId }) 
       {!!error ? <Text style={s.error}>{error}</Text> : null}
       {!!note ? <Text style={[typography.bodySm, s.ok]}>{note}</Text> : null}
 
+      <TouchableOpacity disabled={sharingCsv} onPress={shareExpensesCsv} style={[s.payBtn, { alignSelf: 'flex-start' }]} accessibilityRole="button">
+        <Text style={[typography.labelMd, { color: c.primary }]}>{sharingCsv ? 'Preparing…' : 'Share expenses CSV'}</Text>
+      </TouchableOpacity>
+
       <View style={s.card}>
         <Text style={[typography.titleMd, { color: c.onSurface }]}>Record an expense</Text>
         <TextInput value={category} onChangeText={setCategory} placeholder="Category (e.g. Transport)" placeholderTextColor={c.outline} style={s.input} accessibilityLabel="Expense category" />
@@ -245,12 +324,38 @@ export const ExpensesPanel: React.FC<{ businessId: string }> = ({ businessId }) 
               </View>
               <Text style={[typography.labelLg, { color: c.onSurface, fontVariant: ['tabular-nums'] }]}>{formatNaira(expense.amount_minor / 100)}</Text>
             </View>
-            {!expense.is_paid && expense.status !== 'voided' ? (
-              <TouchableOpacity disabled={busy} onPress={() => markPaid(expense)} style={[s.payBtn, { alignSelf: 'flex-start' }]} accessibilityRole="button">
-                <Text style={[typography.labelMd, { color: c.primary }]}>Mark paid</Text>
-              </TouchableOpacity>
+            {expense.status === 'voided' ? (
+              <Text style={[typography.bodySm, s.muted]}>Voided{expense.void_reason ? ` · ${expense.void_reason}` : ''}</Text>
+            ) : voidingExpenseId === expense.id ? (
+              <>
+                <TextInput value={voidExpenseReason} onChangeText={setVoidExpenseReason} placeholder="Reason (required)" placeholderTextColor={c.outline}
+                  style={s.input} accessibilityLabel="Void expense reason" />
+                <View style={s.actionRow}>
+                  <TouchableOpacity disabled={busy} onPress={() => submitVoidExpense(expense)} style={s.confirmDanger} accessibilityRole="button">
+                    <Text style={[typography.labelMd, { color: '#FFFFFF' }]}>{busy ? 'Voiding…' : 'Confirm void'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => setVoidingExpenseId(null)} style={[s.payBtn, { borderColor: c.divider }]} accessibilityRole="button">
+                    <Text style={[typography.labelMd, { color: c.onSurface }]}>Cancel</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
             ) : (
-              <Text style={[typography.bodySm, s.muted]}>{expense.status === 'voided' ? 'Voided' : 'Paid'}</Text>
+              <View style={s.actionRow}>
+                {!expense.is_paid ? (
+                  <TouchableOpacity disabled={busy} onPress={() => markPaid(expense)} style={s.payBtn} accessibilityRole="button">
+                    <Text style={[typography.labelMd, { color: c.primary }]}>Mark paid</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <Text style={[typography.bodySm, s.muted]}>Paid</Text>
+                )}
+                <TouchableOpacity
+                  onPress={() => { setVoidingExpenseId(expense.id); setVoidExpenseReason(''); setError(''); }}
+                  style={s.dangerBtn}
+                  accessibilityRole="button"
+                >
+                  <Text style={[typography.labelMd, { color: c.error }]}>Void</Text>
+                </TouchableOpacity>
+              </View>
             )}
           </View>
         ))
@@ -329,6 +434,33 @@ export const ExpensesPanel: React.FC<{ businessId: string }> = ({ businessId }) 
                 </TouchableOpacity>
               )
             ) : null}
+            {bill.status === 'voided' ? (
+              <Text style={[typography.bodySm, s.muted]}>Voided</Text>
+            ) : voidingBillId === bill.id ? (
+              <>
+                <Text style={[typography.bodySm, s.muted]}>
+                  Voiding cancels this bill{bill.payments.length ? ' and reverses its payments' : ''}. This cannot be undone.
+                </Text>
+                <TextInput value={voidBillReason} onChangeText={setVoidBillReason} placeholder="Reason (required)" placeholderTextColor={c.outline}
+                  style={s.input} accessibilityLabel="Void bill reason" />
+                <View style={s.actionRow}>
+                  <TouchableOpacity disabled={busy} onPress={() => submitVoidBill(bill)} style={s.confirmDanger} accessibilityRole="button">
+                    <Text style={[typography.labelMd, { color: '#FFFFFF' }]}>{busy ? 'Voiding…' : 'Confirm void'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => setVoidingBillId(null)} style={[s.payBtn, { borderColor: c.divider }]} accessibilityRole="button">
+                    <Text style={[typography.labelMd, { color: c.onSurface }]}>Cancel</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            ) : (
+              <TouchableOpacity
+                onPress={() => { setVoidingBillId(bill.id); setVoidBillReason(''); setError(''); }}
+                style={[s.dangerBtn, { alignSelf: 'flex-start' }]}
+                accessibilityRole="button"
+              >
+                <Text style={[typography.labelMd, { color: c.error }]}>Void bill</Text>
+              </TouchableOpacity>
+            )}
           </View>
         ))
       )}

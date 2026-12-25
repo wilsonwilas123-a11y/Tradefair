@@ -4,13 +4,15 @@
  * Lives inside the workspace Home screen. Every figure comes from
  * `GET /businesses/{id}/reports/sales` grouped by day/branch/product over a
  * 7/30/90-day Lagos range. Storefront views are not shown: the backend does
- * not measure them.
+ * not measure them. The range chips also drive the "Share CSV" export (the
+ * day grouping of the same report, sent as a file via the share sheet).
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { typography, useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { apiService } from '../../services/api';
+import { shareCsvFile } from '../../utils/shareCsv';
 import type { SalesReportRow } from '../../services/api';
 
 const RANGES = [7, 30, 90] as const;
@@ -34,6 +36,7 @@ function makeStyles(c: ReturnType<typeof useTradeFairColors>) {
     shareTrack: { height: 8, borderRadius: 4 },
     error: { color: c.error },
     center: { alignItems: 'center', paddingVertical: 16 },
+    shareBtn: { borderWidth: 1, borderColor: c.primary, borderRadius: 18, paddingHorizontal: 12, paddingVertical: 7 },
   });
 }
 
@@ -45,6 +48,7 @@ export const SalesAnalyticsPanel: React.FC<{ businessId: string; refreshKey?: nu
   const [branches, setBranches] = useState<SalesReportRow[] | null>(null);
   const [products, setProducts] = useState<SalesReportRow[] | null>(null);
   const [error, setError] = useState('');
+  const [sharingCsv, setSharingCsv] = useState(false);
 
   const load = useCallback(async () => {
     setError('');
@@ -63,6 +67,24 @@ export const SalesAnalyticsPanel: React.FC<{ businessId: string; refreshKey?: nu
   useEffect(() => {
     load();
   }, [load, refreshKey]);
+
+  const shareSalesCsv = async () => {
+    setSharingCsv(true);
+    setError('');
+    const res = await apiService.salesReportCsv(businessId, { group_by: 'day', date_from: lagosDay(range - 1) });
+    if (!res.success || typeof res.data !== 'string') {
+      setSharingCsv(false);
+      setError(res.error ?? 'Could not prepare the CSV.');
+      return;
+    }
+    try {
+      const shared = await shareCsvFile(`sales-by-day-${range}d.csv`, res.data);
+      if (!shared) setError('Sharing is not available on this device.');
+    } catch {
+      setError('Could not share the CSV.');
+    }
+    setSharingCsv(false);
+  };
 
   const totalRevenue = (daily ?? []).reduce((n, r) => n + r.revenue_minor, 0);
   const totalSales = (daily ?? []).reduce((n, r) => n + r.sales, 0);
@@ -85,6 +107,9 @@ export const SalesAnalyticsPanel: React.FC<{ businessId: string; refreshKey?: nu
             <Text style={[typography.labelMd, { color: range === days ? c.onPrimaryContainer : c.onSurface }]}>{days} days</Text>
           </TouchableOpacity>
         ))}
+        <TouchableOpacity disabled={sharingCsv} onPress={shareSalesCsv} style={s.shareBtn} accessibilityRole="button">
+          <Text style={[typography.labelMd, { color: c.primary }]}>{sharingCsv ? 'Preparing…' : 'Share CSV'}</Text>
+        </TouchableOpacity>
       </View>
       {!!error ? <Text style={s.error}>{error}</Text> : null}
       {daily === null ? (

@@ -7,7 +7,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { apiService } from '../services/api';
-import type { RecFeedItem, RecList, User } from '../services/api';
+import type { MarketListing, RecFeedItem, RecList, User } from '../services/api';
+import { formatNaira } from '../utils/format';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
 import { useAppLocale } from '../i18n';
@@ -59,6 +60,9 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
   const [buyerFeed, setBuyerFeed] = useState<RecList<RecFeedItem> | null>(null);
   const [buyerFeedLoading, setBuyerFeedLoading] = useState(false);
   const [buyerFeedError, setBuyerFeedError] = useState<string | null>(null);
+  const [guestListings, setGuestListings] = useState<MarketListing[] | null>(null);
+  const [guestLoading, setGuestLoading] = useState(false);
+  const [guestError, setGuestError] = useState<string | null>(null);
   const selected = detail === null ? null : examples[detail];
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -107,6 +111,37 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
     });
     return () => { active = false; };
   }, [buyer, user?.id]);
+  // Everyone who is not a signed-in buyer (signed-out guests, workspace users
+  // browsing the legacy feed) sees the real public listings here. The search
+  // endpoint is public; buying or chatting from the detail screen is what
+  // prompts sign-in. This replaces the old labelled sample listings.
+  useEffect(() => {
+    if (buyer && user?.id) return undefined;
+    let active = true;
+    setGuestLoading(true);
+    const timer = setTimeout(() => {
+      apiService.searchListings({
+        q: query.trim() || undefined,
+        category: category === 'All' ? undefined : category,
+        limit: 24,
+      }).then((response) => {
+        if (!active) return;
+        setGuestLoading(false);
+        if (response.success && response.data) {
+          setGuestListings(response.data.items);
+          setGuestError(null);
+        } else {
+          setGuestError(response.error ?? 'Live listings are unavailable right now.');
+        }
+      }).catch(() => {
+        if (active) {
+          setGuestLoading(false);
+          setGuestError('Live listings are unavailable right now.');
+        }
+      });
+    }, 300);
+    return () => { active = false; clearTimeout(timer); };
+  }, [buyer, user?.id, category, query]);
   const saveLocation = async () => {
     const next = locationDraft.trim();
     if (!next) return;
@@ -136,14 +171,31 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
   };
   const signIn = () => { onBuyerSelected?.(); navigation.navigate('BuyerLogin'); };
   const openWorkspace = (screen: string) => navigation.navigate(screen);
-  const filtered = examples.map((p, i) => ({ ...p, i })).filter(p =>
-    (category === 'All' || p.category === category) &&
-    (!query.trim() || (p.name + ' ' + p.seller + ' ' + p.category).toLowerCase().includes(query.trim().toLowerCase())));
   const showLiveTrending = tab === 'Feed' && buyer && Boolean(user?.id);
   const text = (color = c.onSurface) => ({ color });
   const chip = (name: string) => <TouchableOpacity key={name} onPress={() => setCategory(name)}
     style={[s.chip, { backgroundColor: category === name ? c.primaryContainer : c.surface, borderColor: category === name ? c.primaryContainer : c.divider }]}>
     <Text style={[typography.labelMd, text(category === name ? c.onPrimaryContainer : c.onSurface)]}>{name}</Text>
+  </TouchableOpacity>;
+  const liveCard = (item: MarketListing) => <TouchableOpacity key={item.id}
+    accessibilityRole="button" onPress={() => navigation.navigate('ListingDetail', { listingId: item.id })}
+    style={[s.product, { width: width >= 700 ? '32%' : '48.5%', backgroundColor: c.surface, borderColor: c.divider }]}>
+    {item.photos[0] ? (
+      <Image source={{ uri: apiService.mediaUrl(item.photos[0].url) }} style={s.photo} resizeMode="cover" />
+    ) : (
+      <View style={[s.photo, { backgroundColor: c.surfaceContainer, alignItems: 'center', justifyContent: 'center' }]}>
+        <MaterialIcons name="storefront" size={34} color={c.onSurfaceVariant} />
+      </View>
+    )}
+    <View style={s.cardBody}>
+      <Text style={[typography.bodySm, text(c.onSurfaceVariant)]} numberOfLines={1}>
+        {item.seller.name}{item.seller.city ? ` · ${item.seller.city}` : ''}
+      </Text>
+      <Text style={[typography.titleMd, text()]} numberOfLines={2}>{item.name}</Text>
+      <Text style={[typography.titleMd, text(c.primary)]}>
+        {item.retail_price_minor != null ? formatNaira(item.retail_price_minor / 100) : 'Ask for price'}
+      </Text>
+    </View>
   </TouchableOpacity>;
   const card = (p: typeof examples[number] & { i: number }) => <TouchableOpacity key={p.i}
     accessibilityRole="button" onPress={() => { setDetail(p.i); }}
@@ -164,10 +216,26 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
         <Text style={[typography.titleLg, text()]}>Saved & Watchlist</Text><View style={{ width: 24 }} />
       </View>
       <ScrollView contentContainerStyle={s.section}>
-        <Text style={[typography.titleLg, text()]}>Saved items ({saved.length})</Text>
-        <Text style={[typography.bodySm, text(c.onSurfaceVariant)]}>Design preview · sample listings</Text>
-        {saved.length ? <View style={s.grid}>{saved.map(i => ({ ...examples[i], i })).map(card)}</View>
-          : <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>Save a sample product from its details to see it here.</Text>}
+        <View style={{ alignItems: 'center', gap: 10, paddingTop: 24 }}>
+          <MaterialIcons name="bookmark-border" size={34} color={c.primary} />
+          <Text style={[typography.titleLg, text()]}>Saved items</Text>
+          {!buyer && !workspace ? <>
+            <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>Sign in to save listings and find them here.</Text>
+            <TouchableOpacity onPress={signIn} style={[s.cta, { backgroundColor: c.primaryContainer }]} accessibilityRole="button">
+              <Text style={[typography.labelLg, text(c.onPrimaryContainer)]}>Sign in</Text>
+            </TouchableOpacity>
+          </> : buyer ? <>
+            <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>Your saved listings live in your buyer profile.</Text>
+            <TouchableOpacity onPress={() => navigation.navigate('BuyerProfile')} style={[s.cta, { backgroundColor: c.primaryContainer }]} accessibilityRole="button">
+              <Text style={[typography.labelLg, text(c.onPrimaryContainer)]}>Open buyer profile</Text>
+            </TouchableOpacity>
+          </> : <>
+            <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>Saved listings are a buyer feature{onBuyerMode ? ' — switch to Buyer Mode to use them' : ''}.</Text>
+            {!!onBuyerMode && <TouchableOpacity onPress={onBuyerMode} style={[s.cta, { backgroundColor: c.primaryContainer }]} accessibilityRole="button">
+              <Text style={[typography.labelLg, text(c.onPrimaryContainer)]}>Switch to Buyer Mode</Text>
+            </TouchableOpacity>}
+          </>}
+        </View>
       </ScrollView>
       <MarketNavigation selected="Profile" onSelect={chooseTab} showBusiness={workspace}
         onLanguagePress={() => navigation.navigate('LanguageSettings')} />
@@ -234,7 +302,7 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
         <View style={s.section}>
           <View style={s.sectionTitle}><Text accessibilityRole="header" style={[typography.titleLg, text()]}>{tab === 'Feed' ? 'Trending near Ikeja' : 'Explore products'}</Text>
             <Text style={[typography.labelSm, text(c.onSurfaceVariant)]}>
-              {showLiveTrending ? 'Live feed' : 'Preview'}
+              {showLiveTrending ? 'Live feed' : 'Live listings'}
             </Text></View>
           {showLiveTrending ? <>
             {buyerFeedLoading ? <Text style={[typography.bodySm, text(c.onSurfaceVariant)]}>Loading live recommendations…</Text> :
@@ -257,17 +325,24 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
                   </View>
                 ))}</View> :
                   <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>
-                    No live Trending items are available right now. Preview listings are separate and are not live Trending.
+                    No live Trending items are available right now.
                   </Text>}
               </> : <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>
-                {buyerFeedError || 'Live Trending is unavailable right now.'} Preview listings are not live Trending.
+                {buyerFeedError || 'Live Trending is unavailable right now.'}
               </Text>}
           </> : <>
             <Text style={[typography.bodySm, text(c.onSurfaceVariant)]}>
-              Design preview · sample listings, not live Trending.
+              Live listings near you{!buyer && !workspace ? ' · sign in to buy or chat' : ''}.
             </Text>
-            {filtered.length ? <View style={s.grid}>{filtered.map(card)}</View> :
-              <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>No matching listings in this preview.</Text>}
+            {guestLoading && guestListings === null ? (
+              <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>Loading live listings…</Text>
+            ) : guestError ? (
+              <Text style={[typography.bodyMd, text(c.error)]}>{guestError}</Text>
+            ) : guestListings && guestListings.length ? (
+              <View style={s.grid}>{guestListings.map(liveCard)}</View>
+            ) : (
+              <Text style={[typography.bodyMd, text(c.onSurfaceVariant)]}>No matching listings right now.</Text>
+            )}
           </>}
         </View>
         </ScrollView>

@@ -708,6 +708,9 @@ function AppContent(): React.JSX.Element {
               <Stack.Screen name="Marketplace">
                 {(props) => <MarketplaceScreen {...props} onBuyerSelected={() => setBuyerMode(true)} />}
               </Stack.Screen>
+              {/* The signed-out browser shows real public listings; tapping one opens
+                  its detail (buying/chatting there is what prompts sign-in). */}
+              <Stack.Screen name="ListingDetail" component={ListingDetailScreen as never} />
               <Stack.Screen name="LanguageSettings" component={LanguageSettingsScreen as never} />
               <Stack.Screen name="RoleSelection">
                 {(props) => (

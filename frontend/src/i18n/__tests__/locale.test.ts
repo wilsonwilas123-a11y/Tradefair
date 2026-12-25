@@ -37,22 +37,22 @@ describe('supported app locales', () => {
     expect(getLocaleCatalogGaps()).toEqual([]);
   });
 
-  it('states that there is no daily/monthly quota while short-term throttling may apply in every locale', () => {
+  it('states the 25-questions-a-day assistant limit while short-term throttling may apply in every locale', () => {
     const notices = supportedLocales.map(({ code }) => getLocaleMessage(code, 'unlimitedAccess'));
     expect(notices).toEqual([
-      'No daily or monthly quota; short-term request throttling may apply.',
-      'No daily or monthly quota; short-time request throttling fit apply.',
-      'Babu iyakar amfani ta yau da kullum ko ta wata; ana iya rage yawan buƙatu na ɗan lokaci.',
-      'Kò sí ààlà lílò ojoojúmọ́ tàbí oṣooṣù; ìdínà ìbéèrè fún àkókò kúkúrú lè wà.',
-      'Enweghị oke ojiji kwa ụbọchị ma ọ bụ kwa ọnwa; enwere ike itinye mmachi arịrịọ nwa oge.',
-      'Aucun quota quotidien ou mensuel ; une limitation temporaire des demandes peut s’appliquer.',
-      '没有每日或每月配额；短时请求限流可能适用。',
-      '沒有每日或每月配額；短時間請求限流可能適用。',
-      'لا توجد حصة يومية أو شهرية؛ قد تُطبّق قيود مؤقتة على الطلبات.',
-      'Hakuna kiwango cha kila siku au kila mwezi; kikomo cha muda mfupi cha maombi kinaweza kutumika.',
-      'No hay cuota diaria ni mensual; puede aplicarse una limitación temporal de solicitudes.',
-      'Não há cota diária nem mensal; pode haver limitação temporária de solicitações.',
-      'कोई दैनिक या मासिक कोटा नहीं है; कुछ समय के लिए अनुरोधों पर सीमा लागू हो सकती है।',
+      'Up to 25 questions a day; short-term request throttling may apply.',
+      'You fit ask up to 25 questions per day; short-time throttling fit apply.',
+      'Har zuwa tambayoyi 25 a rana; ana iya rage yawan buƙatu na ɗan lokaci.',
+      'Títí dé ìbéèrè 25 lójoojúmọ́; ìdínà ìbéèrè fún àkókò kúkúrú lè wà.',
+      'Ajụjụ 25 kwa ụbọchị kachasị; enwere ike itinye mmachi arịrịọ nwa oge.',
+      'Jusqu’à 25 questions par jour ; une limitation temporaire des demandes peut s’appliquer.',
+      '每天最多 25 个问题；短时请求限流可能适用。',
+      '每天最多 25 個問題；短時間請求限流可能適用。',
+      'حتى 25 سؤالًا في اليوم؛ قد تُطبّق قيود مؤقتة على الطلبات.',
+      'Maswali hadi 25 kwa siku; kikomo cha muda mfupi cha maombi kinaweza kutumika.',
+      'Hasta 25 preguntas al día; puede aplicarse una limitación temporal de solicitudes.',
+      'Até 25 perguntas por dia; pode haver limitação temporária de solicitações.',
+      'प्रतिदिन अधिकतम 25 प्रश्न; कुछ समय के लिए अनुरोधों पर सीमा लागू हो सकती है।',
     ]);
   });
 

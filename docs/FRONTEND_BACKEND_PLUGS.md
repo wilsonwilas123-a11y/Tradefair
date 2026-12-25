@@ -210,7 +210,7 @@ npx eslint .            # 0 errors (warnings tolerated, matching repo baseline)
 | Screen (Stitch) | Plug(s) | Backend |
 |---|---|---|
 | Dashboard #5 | `cachedDashboard` | `GET /businesses/{id}/dashboard` |
-| Inventory & Stock #12 | `listProducts`, `createProduct`, `updateProduct` (incl. category/barcode), `adjustStock`, `receiveStock`, `listStockMovements` (History modal per product) | `GET/POST/PATCH /businesses/{id}/products[/{id}]`, `POST …/stock/adjust`, `POST …/stock/receive`, `GET …/stock/movements` |
+| Inventory & Stock #12 | `listProducts`, `createProduct`, `updateProduct` (incl. category/barcode), `adjustStock`, `receiveStock`, `listStockMovements` (History modal per product), `stockReportCsv` | `GET/POST/PATCH /businesses/{id}/products[/{id}]`, `POST …/stock/adjust`, `POST …/stock/receive`, `GET …/stock/movements`, `GET …/reports/stock?format=csv` |
 | POS / Sales #13 | `createSale`/`recordSale` (outbox), `quickSell`, Recent sales panel (above) | `POST /businesses/{id}/sales`, `GET …/sales` |
 | Ask AI #14 | `chatAI`, `askAI`, `voiceAsk` (consent-gated, backend-only keys); voice-first screen (no chat thread): resting orb in the middle, hold-to-talk mic docked bottom-right, animated `VoiceOrb` states for listening/thinking/speaking, replies shown under the orb and spoken via `expo-speech` | `POST /ai/chat`, `POST /ai/ask`, `POST /ai/voice-ask` (multipart `audio`, ≤25s in-app; backend caps reads at 4 MB and relays to the AI service's `/voice-ask`) |
 | Employee Join #15 | `previewInvitationCode`, `acceptInvitationCode`, `declineInvitationCode` | `/me/invitations/code/…` |
@@ -220,9 +220,9 @@ npx eslint .            # 0 errors (warnings tolerated, matching repo baseline)
 | Debt Ledger #27 | `getDebts`, `getReceivablesAging` | `GET /businesses/{id}/debts`, `GET …/reports/receivables-aging` |
 | Suppliers panel #28 (component inside Debt Ledger, Suppliers segment) | `listSuppliers`, `createSupplier`, `updateSupplier`, `supplierPayable`, `payablesAging`, `getDebts` (payables) | `GET/POST/PATCH /businesses/{id}/suppliers[/{id}]`, `GET …/suppliers/{id}/payable`, `GET …/reports/payables-aging` |
 | Customers panel (component inside Debt Ledger, Owed-to-me segment) | `listCustomers`, `createCustomer`, `updateCustomer`, `customerBalance`, `customerStatement`, `listSales` (customer's outstanding sales) + `recordSalePayment` (collect from the ledger) | `GET/POST/PATCH /businesses/{id}/customers[/{id}]`, `GET …/customers/{id}/balance`, `GET …/customers/{id}/statement`, `GET …/sales?customer_id=`, `POST …/sales/{id}/payments` |
-| Expenses & bills panel (component inside Debt Ledger, Expenses segment) | `listExpenses`, `recordExpense` (outbox), `payExpense`, `listBills`, `recordBill` (outbox), `payBill` | `GET/POST /businesses/{id}/expenses[/{id}/pay]`, `GET/POST /businesses/{id}/bills`, `POST …/bills/{id}/payments` |
-| Recent sales panel (component at foot of POS) | `listSales`, `getSale`, `recordSalePayment` | `GET /businesses/{id}/sales[/{id}]`, `POST …/sales/{id}/payments` |
-| Sales Analytics panel #29 (component inside Home) | `salesReport` (× day/branch/product) | `GET /businesses/{id}/reports/sales?group_by=&date_from=` |
+| Expenses & bills panel (component inside Debt Ledger, Expenses segment) | `listExpenses`, `recordExpense` (outbox), `payExpense`, `voidExpense`, `listBills`, `recordBill` (outbox), `payBill`, `voidBill`, `expensesReportCsv` | `GET/POST /businesses/{id}/expenses[/{id}/pay|/{id}/void]`, `GET/POST …/bills`, `POST …/bills/{id}/payments`, `POST …/bills/{id}/void`, `GET …/reports/expenses?format=csv` |
+| Recent sales panel (component at foot of POS) | `listSales`, `getSale`, `recordSalePayment`, `refundSalePayment`, `voidSale` | `GET /businesses/{id}/sales[/{id}]`, `POST …/sales/{id}/payments`, `POST …/sales/{id}/payments/{payment_id}/refund`, `POST …/sales/{id}/void` |
+| Sales Analytics panel #29 (component inside Home) | `salesReport` (× day/branch/product), `salesReportCsv` | `GET /businesses/{id}/reports/sales?group_by=&date_from=`, `…?format=csv` (shared as a file) |
 | Business Insights | `demandTrends`, `stockForecast`, `profitInsights`, `purchaseRecommendations` | `GET /businesses/{id}/insights/…` (consent-gated) |
 | Market Intel | `cachedMarketIntel`, `marketPrices`, `reportMarketPrice`, `suggestLocations` | `/businesses/{id}/market-intel/…`, `/markets/…`, `/locations/suggest` |
 | Delivery #32 (booking half) | `listDeliveryPartners`, `setDeliveryPartner`, `requestDelivery`, `listDeliveries` | `/businesses/{id}/partners`, `/businesses/{id}/deliveries` |
@@ -269,20 +269,21 @@ existing screen:
 
 Done: branches panel (Storefront settings foot), collect payment from the
 Debt Ledger, stock movements history (Inventory), edit customer/supplier
-forms, product category/barcode in Edit.
+forms, product category/barcode in Edit; void/refund with reason forms
+(recent sales, expenses, bills — backend permissions decide who may);
+CSV exports shared as files from the system share sheet (sales-by-day,
+expenses-by-category, stock); the guest marketplace now browses the real
+public listings instead of labelled samples; the `unlimitedAccess` copy
+now states the real 25-questions-a-day limit in all 13 locales.
 
-1. **Void/refund flows** — sale/expense/bill void + payment refund endpoints
-   exist and are deliberately not in the UI yet (destructive; needs confirm
-   UX + permissions check).
-2. **Reports CSV export** — `?format=csv` on reports endpoints; needs a
-   share/download decision on device.
-3. **Audit events** — `GET /businesses/{id}/audit-events`; a read-only panel
+1. **Audit events** — `GET /businesses/{id}/audit-events`; a read-only panel
    (who did what) fits Team Access.
-4. **Guest marketplace preview** — the signed-out/legacy preview feed still
-   shows labelled design-preview samples; the public listings endpoints are
-   already plugged (`searchListings`), so a guest-browse wiring is a legacy
-   screen decision, not a backend one.
-5. **Admin endpoints** — backend admin router intentionally has no app UI.
+2. **Admin endpoints** — backend admin router intentionally has no app UI.
+3. **Saved page on the legacy marketplace** — no longer renders the sample
+   listings (guests are prompted to sign in; buyers are pointed at their
+   buyer profile). The underlying preview indices code is now unreachable
+   from this page; a later pass can key saved items to real listing ids
+   (the real market screens already have `SavedItemsPanel`).
 
 ## 5. Standing guardrails
 

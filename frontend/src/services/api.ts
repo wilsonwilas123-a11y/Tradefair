@@ -2000,6 +2000,44 @@ class APIService {
     return this.call<unknown>(() =>
       this.client.post(`/businesses/${businessId}/sales/${saleId}/payments`, body));
   }
+  /**
+   * Undo a payment on a sale. The backend enforces the `sales:edit` permission and requires a reason;
+   * the app's confirm form is UX, not the gate.
+   */
+  refundSalePayment(businessId: string, saleId: string, paymentId: string, body: { amount_minor: number; reason: string }) {
+    return this.call<unknown>(() =>
+      this.client.post(`/businesses/${businessId}/sales/${saleId}/payments/${paymentId}/refund`, body));
+  }
+  /** Void a whole sale (stock restored, payments reversed). Requires `sales:delete` + a reason. */
+  voidSale(businessId: string, saleId: string, body: { reason: string; payment_handling?: 'issue_refund' }) {
+    return this.call<unknown>(() =>
+      this.client.post(`/businesses/${businessId}/sales/${saleId}/void`, body));
+  }
+  /** Void an expense. Requires `expenses:manage` + a reason. */
+  voidExpense(businessId: string, expenseId: string, body: { reason: string }) {
+    return this.call<TradeExpense>(() =>
+      this.client.post(`/businesses/${businessId}/expenses/${expenseId}/void`, body));
+  }
+  /** Void a supplier bill. Requires `suppliers:manage` + a reason. */
+  voidBill(businessId: string, billId: string, body: { reason: string; payment_handling?: 'issue_refund' }) {
+    return this.call<SupplierBill>(() =>
+      this.client.post(`/businesses/${businessId}/bills/${billId}/void`, body));
+  }
+
+  // ---- Report CSV exports (same endpoints as the JSON reports, `format=csv`) ----
+
+  salesReportCsv(businessId: string, params: { group_by?: 'day' | 'product' | 'branch'; date_from?: string; date_to?: string } = {}) {
+    return this.call<string>(() =>
+      this.client.get(`/businesses/${businessId}/reports/sales`, { params: { ...params, format: 'csv' }, responseType: 'text' }));
+  }
+  expensesReportCsv(businessId: string, params: { group_by?: 'category' | 'day'; date_from?: string; date_to?: string } = {}) {
+    return this.call<string>(() =>
+      this.client.get(`/businesses/${businessId}/reports/expenses`, { params: { ...params, format: 'csv' }, responseType: 'text' }));
+  }
+  stockReportCsv(businessId: string) {
+    return this.call<string>(() =>
+      this.client.get(`/businesses/${businessId}/reports/stock`, { params: { format: 'csv' }, responseType: 'text' }));
+  }
   listExpenses(businessId: string, limit = 30) {
     return this.call<TradeExpense[]>(() =>
       this.client.get(`/businesses/${businessId}/expenses`, { params: { limit } }));

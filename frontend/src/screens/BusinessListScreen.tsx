@@ -10,6 +10,7 @@ import { BusinessCalculator } from '../components/common/BusinessCalculator';
 import { SuppliersPanel } from './market/SuppliersPanel';
 import { CustomersPanel } from './market/CustomersPanel';
 import { ExpensesPanel } from './market/ExpensesPanel';
+import { shareCsvFile } from '../utils/shareCsv';
 
 /**
  * Inventory & Stock (Stitch #12) and Customer & Debt Ledger (Stitch #27), in
@@ -71,6 +72,8 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
   const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
   const [historyMovements, setHistoryMovements] = useState<StockMovement[] | null>(null);
   const [historyError, setHistoryError] = useState('');
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareError, setShareError] = useState('');
   const [editError, setEditError] = useState('');
 
   const load = useCallback(async () => {
@@ -189,6 +192,24 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
     setEditing(null); await load();
   };
 
+  const shareStockCsv = async () => {
+    setShareBusy(true);
+    setShareError('');
+    const res = await apiService.stockReportCsv(businessId);
+    if (!res.success || typeof res.data !== 'string') {
+      setShareBusy(false);
+      setShareError(res.error ?? 'Could not prepare the CSV.');
+      return;
+    }
+    try {
+      const shared = await shareCsvFile('stock.csv', res.data);
+      if (!shared) setShareError('Sharing is not available on this device.');
+    } catch {
+      setShareError('Could not share the CSV.');
+    }
+    setShareBusy(false);
+  };
+
   const openHistory = async (product: Product) => {
     setHistoryProduct(product);
     setHistoryMovements(null);
@@ -222,6 +243,11 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
           <View style={s.flex}><Text style={[typography.titleMd, { color: c.onTertiaryContainer }]}>{low} SKUs below threshold</Text>
             <Text style={[typography.bodySm, { color: c.onTertiaryContainer }]}>{rows?.length ?? 0} total SKUs · review stock levels</Text></View>
         </View>}
+        <TouchableOpacity disabled={shareBusy} onPress={shareStockCsv} accessibilityRole="button"
+          style={[s.adjust, { borderColor: c.divider, backgroundColor: c.surface, alignSelf: 'flex-start' }]}>
+          <Text style={[typography.labelMd, { color: c.primary }]}>{shareBusy ? 'Preparing…' : 'Share stock CSV'}</Text>
+        </TouchableOpacity>
+        {!!shareError && <Text style={{ color: c.error }}>{shareError}</Text>}
         <View style={[s.search, { backgroundColor: c.field, borderColor: c.divider }]}>
           <MaterialIcons name="search" size={21} color={c.onSurfaceVariant} />
           <TextInput value={query} onChangeText={setQuery} placeholder="Search inventory" placeholderTextColor={c.outline} style={[s.flex, { color: c.onSurface, fontSize: 15 }]} accessibilityLabel="Search inventory" />
