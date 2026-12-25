@@ -212,7 +212,7 @@ npx eslint .            # 0 errors (warnings tolerated, matching repo baseline)
 | Dashboard #5 | `cachedDashboard` | `GET /businesses/{id}/dashboard` |
 | Inventory & Stock #12 | `listProducts`, `createProduct`, `updateProduct`, `adjustStock`, `receiveStock` | `GET/POST/PATCH /businesses/{id}/products[/{id}]`, `POST …/stock/adjust`, `POST …/stock/receive` |
 | POS / Sales #13 | `createSale`/`recordSale` (outbox), `quickSell`, Recent sales panel (above) | `POST /businesses/{id}/sales`, `GET …/sales` |
-| Ask AI #14 | `chatAI`, `askAI`, `voiceAsk` (consent-gated, backend-only keys); dormant hero + hold-to-talk voice mode with animated orb (`components/VoiceOrb.tsx`), replies spoken via `expo-speech` | `POST /ai/chat`, `POST /ai/ask`, `POST /ai/voice-ask` (multipart `audio`, ≤25s in-app; backend caps reads at 4 MB and relays to the AI service's `/voice-ask`) |
+| Ask AI #14 | `chatAI`, `askAI`, `voiceAsk` (consent-gated, backend-only keys); voice-first screen (no chat thread): resting orb in the middle, hold-to-talk mic docked bottom-right, animated `VoiceOrb` states for listening/thinking/speaking, replies shown under the orb and spoken via `expo-speech` | `POST /ai/chat`, `POST /ai/ask`, `POST /ai/voice-ask` (multipart `audio`, ≤25s in-app; backend caps reads at 4 MB and relays to the AI service's `/voice-ask`) |
 | Employee Join #15 | `previewInvitationCode`, `acceptInvitationCode`, `declineInvitationCode` | `/me/invitations/code/…` |
 | Storefront #18 | `getStorefront`, `updateStorefront` | `/businesses/{id}/storefront` |
 | Team Access #19 | `createInvitation`, `listInvitations`, `listRoles`, … | `/businesses/{id}/invitations`, `/roles` |
