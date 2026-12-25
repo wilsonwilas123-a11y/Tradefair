@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, false
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.time import utc_now
@@ -214,3 +214,66 @@ class AgeVerificationSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     completed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+
+class DeviceAttestation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A device credential proven genuine by Play Integrity or App Attest.
+
+    Android rows key on the client-generated device id (Play tokens carry no
+    key); iOS rows key on the App Attest credential id, and the credential
+    public key + monotonic counter are kept so per-action assertions can be
+    verified (and replays detected) without Apple's servers. A row existing
+    is never itself proof — only a fresh, verified grant (below) authorizes
+    a sensitive action, and only while attestation enforcement is enabled.
+    """
+
+    __tablename__ = "device_attestations"
+    __table_args__ = (UniqueConstraint("user_id", "key_id", name="uq_device_attestations_user_key"),)
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    platform: Mapped[str] = mapped_column(String(10), nullable=False)  # android | ios
+    key_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    public_key_pem: Mapped[str | None] = mapped_column(Text, nullable=True)
+    counter: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    app_package: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    last_attested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class AttestationChallenge(UUIDPrimaryKeyMixin, Base):
+    """A single-use server nonce for App Attest flows. Stored hashed; a
+    consumed or expired nonce can never mint a grant."""
+
+    __tablename__ = "attestation_challenges"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    action: Mapped[str] = mapped_column(String(64), nullable=False)
+    nonce_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class AttestationGrant(UUIDPrimaryKeyMixin, Base):
+    """Proof a genuine device attested for one named action moments ago.
+
+    Grants are action-scoped and short-lived (10 minutes): a checkout grant
+    cannot authorize a payout-account change, and an old one authorizes
+    nothing. Sensitive endpoints consult this table only when
+    ATTESTATION_REQUIRED is enabled.
+    """
+
+    __tablename__ = "attestation_grants"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    action: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    platform: Mapped[str] = mapped_column(String(10), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

@@ -156,14 +156,17 @@ async def remove_listing(product_id: str,
 @seller_router.post("/listings/{product_id}/photos", status_code=status.HTTP_201_CREATED)
 async def add_listing_photo(product_id: str, file: UploadFile = File(...),
                             captured_at: str | None = Form(default=None),
+                            exif_make: str | None = Form(default=None),
+                            exif_model: str | None = Form(default=None),
                             ctx: BusinessContext = Depends(require_business_access("listings:manage")),
                             db: AsyncSession = Depends(get_db)) -> dict[str, str]:
-    # `captured_at` is the capture time the phone's camera picker reported; it
-    # is only a fallback for pickers that re-encode the file and drop its EXIF
-    # (see uploads.require_fresh_camera_capture).
+    # `captured_at`/`exif_make`/`exif_model` are what the phone's camera
+    # picker reported; they are only a fallback for pickers that re-encode
+    # the file and drop its EXIF (see uploads.require_fresh_camera_capture).
     data = await file.read(service.uploads.MAX_UPLOAD + 1)
     return await service.add_photo(db, ctx.business, product_id, content_type=file.content_type or "",
-                                   data=data, captured_at=captured_at)
+                                   data=data, captured_at=captured_at,
+                                   exif_make=exif_make, exif_model=exif_model)
 
 
 @seller_router.delete("/listings/{product_id}/photos/{photo_id}", status_code=status.HTTP_204_NO_CONTENT)

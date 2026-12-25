@@ -103,15 +103,21 @@ X-TF-Signature  HMAC-SHA256(key, METHOD\nPATH\nTIMESTAMP\nNONCE\nSHA256(body))
   the signing build, so the lock is on by default; any client that cannot
   sign (curl/Postman/scripts) must either sign or explicitly opt out with
   `REQUEST_SIGNING_REQUIRED=false` on a non-production deployment.
-- **Rotate:** changing `REQUEST_SIGNING_SECRET` invalidates all derived keys
-  at once; devices receive fresh keys at next login/refresh. Treat a master
-  leak exactly like a `SECRET_KEY` leak.
+- **Rotate:** signing masters are versioned by key id
+  (`REQUEST_SIGNING_MASTER_SECRETS` JSON + `REQUEST_SIGNING_CURRENT_KID`);
+  adding a new kid and flipping current rotates with zero downtime —
+  in-flight devices keep verifying under their kid until next login. See
+  the runbook in `docs/ATTESTATION_AND_SIGNING.md`. Treat a master leak
+  exactly like a `SECRET_KEY` leak.
 - Honest limits: signing proves the request was assembled by a holder of
   that user's key and wasn't altered or replayed — it sits *inside* TLS,
   not instead of it. The chat WebSocket authenticates with the access token
   in its first message (HTTP middleware does not cover sockets). Device
-  attestation (Play Integrity / App Attest) is the natural next layer if
-  abuse from scripted clients becomes a problem.
+  attestation (Play Integrity / App Attest) is implemented server-side and
+  gates checkout/payout actions behind short-lived grants; enforcement
+  (`ATTESTATION_REQUIRED`) flips on once store keys and the native
+  dev-client modules are live — design, diagrams and launch checklist in
+  `docs/ATTESTATION_AND_SIGNING.md`.
 
 ## 4. The fast stack (load balancer, Redis, replicas)
 

@@ -23,6 +23,20 @@ The model
   turn encoding quirks into false rejections. Multipart uploads sign the
   literal marker ``multipart`` in place of the body hash instead of hashing
   potentially large file bytes in middleware.
+
+  Canonical v2 (``X-TF-Canonical: v2``, what current builds send) inserts
+  the sorted, re-encoded query string after the path — ``METHOD \n PATH \n
+  QUERY \n TIMESTAMP \n NONCE \n SHA256(body)`` — so query parameters are
+  tamper-evident too. The checker accepts v1 during the transition and
+  rejects unknown versions.
+
+  Master secrets are versioned by key id (``v1``, ``v2``, …; derivation
+  context ``tf-signing:<kid>:<user_id>``, with v1's context frozen for
+  compatibility). Verification tries every configured kid, so rotating the
+  master secret migrates devices at their next login/refresh instead of
+  locking them out. Every API response also carries ``X-TF-Server-Time``
+  (unix seconds) so clients with skewed clocks can offset their signing
+  timestamps instead of failing the validity window.
 * The checker (``RequestSigningMiddleware``) verifies the signature, the
   timestamp window and that the nonce has never been seen (replay cache:
   Redis when ``REDIS_URL`` is set, in-process otherwise — with more than one
@@ -55,10 +69,13 @@ derived key at once (users simply receive a fresh one at next login).
 
 import hashlib
 import hmac
+import json
 import logging
 import time
 from functools import lru_cache
+from pathlib import Path
 from typing import Protocol
+from urllib.parse import parse_qsl, quote
 
 import jwt
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -72,27 +89,97 @@ log = logging.getLogger("tradefair.security")
 HEADER_TIMESTAMP = "X-TF-Timestamp"
 HEADER_NONCE = "X-TF-Nonce"
 HEADER_SIGNATURE = "X-TF-Signature"
+HEADER_CANONICAL = "X-TF-Canonical"
+HEADER_SERVER_TIME = "X-TF-Server-Time"
 
 # Body-hash input for multipart uploads (see module docstring).
 MULTIPART_BODY_MARKER = b"multipart"
 
-_DERIVE_CONTEXT = "tf-signing:v1:"
+_LEGACY_KID = "v1"
+
+_secrets_cache: dict[tuple, dict[str, str]] = {}
 
 
-def _master_secret() -> str:
+def _secret_file_value(path: str | None) -> str | None:
+    """A master secret mounted by a secrets manager (KMS-synced file, Docker
+    secret). Missing/unreadable is treated as unset — never an exception."""
+    if not path:
+        return None
+    try:
+        value = Path(path).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
+
+
+def signing_secrets() -> dict[str, str]:
+    """Every configured master secret by key id. ``v1`` is always present
+    (legacy env secret, secret file, else SECRET_KEY) so devices issued
+    before versioning keep verifying; newer kids come from
+    REQUEST_SIGNING_MASTER_SECRETS (JSON) when configured."""
     settings = get_settings()
-    return settings.REQUEST_SIGNING_SECRET or settings.SECRET_KEY
+    cache_key = (settings.REQUEST_SIGNING_MASTER_SECRETS, settings.REQUEST_SIGNING_SECRET,
+                 settings.REQUEST_SIGNING_SECRET_FILE, settings.SECRET_KEY)
+    cached = _secrets_cache.get(cache_key)
+    if cached is not None:
+        return cached
+    secrets: dict[str, str] = {}
+    raw = settings.REQUEST_SIGNING_MASTER_SECRETS
+    if raw:
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                secrets = {str(k): str(v) for k, v in parsed.items() if str(v).strip()}
+        except (ValueError, TypeError):
+            secrets = {}
+    if _LEGACY_KID not in secrets:
+        legacy = (settings.REQUEST_SIGNING_SECRET
+                  or _secret_file_value(settings.REQUEST_SIGNING_SECRET_FILE)
+                  or settings.SECRET_KEY)
+        if legacy:
+            secrets[_LEGACY_KID] = legacy
+    _secrets_cache.clear()
+    _secrets_cache[cache_key] = secrets
+    return secrets
 
 
-def derive_user_signing_key(user_id: str) -> str:
-    """The HMAC key for one user's requests, derived from the master secret.
+def _kid_version(kid: str) -> int:
+    suffix = kid[1:] if kid.startswith("v") else ""
+    return int(suffix) if suffix.isdigit() else -1
 
-    Returned to the user's own devices at login; recomputed here to verify.
-    Nothing per-user is persisted, so there is no key table to leak.
+
+def current_signing_kid() -> str:
+    """The kid new logins are issued: the configured current kid, else the
+    newest configured kid, else legacy v1."""
+    settings = get_settings()
+    kids = signing_secrets()
+    configured = settings.REQUEST_SIGNING_CURRENT_KID
+    if configured and configured in kids:
+        return configured
+    return max(kids, key=_kid_version) if kids else _LEGACY_KID
+
+
+def signing_kids() -> list[str]:
+    """Configured kids, current first — verification tries them in this order."""
+    current = current_signing_kid()
+    rest = sorted((k for k in signing_secrets() if k != current), key=_kid_version, reverse=True)
+    return [current] + rest
+
+
+def derive_user_signing_key(user_id: str, kid: str | None = None) -> str:
+    """The HMAC key for one user's requests under one master-secret version.
+
+    Returned to the user's own devices at login (current kid); recomputed
+    here per configured kid to verify. Nothing per-user is persisted, so
+    there is no key table to leak. v1's derivation is frozen byte-for-byte.
     """
+    chosen = kid or current_signing_kid()
+    master = signing_secrets().get(chosen)
+    if master is None:
+        raise ValueError(f"unknown signing key id: {chosen}")
     digest = hmac.new(
-        _master_secret().encode(),
-        f"{_DERIVE_CONTEXT}{user_id}".encode(),
+        master.encode(),
+        f"tf-signing:{chosen}:{user_id}".encode(),
         hashlib.sha256,
     )
     return digest.hexdigest()
@@ -125,6 +212,37 @@ def verify_signature(
     signature_hex: str,
 ) -> bool:
     expected = compute_signature(signing_key_hex, method, path, timestamp, nonce, body)
+    return hmac.compare_digest(expected, signature_hex.strip().lower())
+
+
+# --- Canonical v2: query string included, sorted and re-encoded ----------
+# Pairs are decoded, sorted by (name, value), then re-encoded with
+# quote(safe="") and joined "k=v&k=v". Decoding first is what makes the
+# form robust across clients: '+' vs '%20', parameter order and duplicate
+# keys all collapse to one canonical string, while any added, removed or
+# altered pair changes the signature. An empty query is an empty line.
+
+def canonical_query(query_string: str) -> str:
+    pairs = sorted(parse_qsl(query_string, keep_blank_values=True))
+    return "&".join(f"{quote(k, safe='')}={quote(v, safe='')}" for k, v in pairs)
+
+
+def canonical_request_v2(method: str, path: str, query_string: str, timestamp: int,
+                         nonce: str, body: bytes) -> str:
+    return "\n".join([method.upper(), path, canonical_query(query_string),
+                      str(timestamp), nonce, body_hash(body)])
+
+
+def compute_signature_v2(signing_key_hex: str, method: str, path: str, query_string: str,
+                         timestamp: int, nonce: str, body: bytes) -> str:
+    canonical = canonical_request_v2(method, path, query_string, timestamp, nonce, body)
+    return hmac.new(bytes.fromhex(signing_key_hex), canonical.encode(), hashlib.sha256).hexdigest()
+
+
+def verify_signature_v2(signing_key_hex: str, method: str, path: str, query_string: str,
+                        timestamp: int, nonce: str, body: bytes, signature_hex: str) -> bool:
+    expected = compute_signature_v2(signing_key_hex, method, path, query_string,
+                                    timestamp, nonce, body)
     return hmac.compare_digest(expected, signature_hex.strip().lower())
 
 
@@ -239,6 +357,7 @@ def _rejected(request, reason: str, user_id: str | None = None) -> JSONResponse:
             "code": "request_signature_invalid",
         },
     )
+    response.headers[HEADER_SERVER_TIME] = str(int(time.time()))
     return apply_security_headers(response, get_settings())
 
 
@@ -292,6 +411,13 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
         settings = get_settings()
         path = request.url.path
 
+        async def _pass():
+            response = await call_next(request)
+            # Clock-sync beacon: clients offset their signing timestamps by
+            # this instead of trusting a skewed device clock.
+            response.headers[HEADER_SERVER_TIME] = str(int(time.time()))
+            return response
+
         if (
             request.method == "OPTIONS"
             or not path.startswith(settings.API_V1_PREFIX)
@@ -299,7 +425,7 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
             or _is_webhook_path(path)
             or path.rstrip("/") in _bootstrap_paths(settings.API_V1_PREFIX)
         ):
-            return await call_next(request)
+            return await _pass()
 
         signature = request.headers.get(HEADER_SIGNATURE)
         must_sign = settings.REQUEST_SIGNING_REQUIRED and (
@@ -308,7 +434,11 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
         if not signature:
             if must_sign:
                 return await _flag(request, "unsigned_request")
-            return await call_next(request)
+            return await _pass()
+
+        canonical_version = request.headers.get(HEADER_CANONICAL, "v1")
+        if canonical_version not in ("v1", "v2"):
+            return await _flag(request, "unknown_canonical_version")
 
         timestamp_raw = request.headers.get(HEADER_TIMESTAMP, "")
         nonce = request.headers.get(HEADER_NONCE, "")
@@ -333,18 +463,35 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
         else:
             body = await request.body()
 
-        signing_key = derive_user_signing_key(user_id)
-        if not verify_signature(signing_key, request.method, path, timestamp, nonce, body, signature):
+        # Try every configured master-secret version (current kid first):
+        # during rotation, devices issued under the previous kid keep
+        # verifying until their next login/refresh brings the new one.
+        matched_kid: str | None = None
+        for kid in signing_kids():
+            signing_key = derive_user_signing_key(user_id, kid)
+            if canonical_version == "v2":
+                ok = verify_signature_v2(signing_key, request.method, path,
+                                         request.url.query, timestamp, nonce, body, signature)
+            else:
+                ok = verify_signature(signing_key, request.method, path,
+                                      timestamp, nonce, body, signature)
+            if ok:
+                matched_kid = kid
+                break
+        if matched_kid is None:
             return await _flag(request, "bad_signature", user_id)
 
         # A nonce stays claimable for the whole window its timestamp could be
         # replayed in: first seen up to `skew` ahead of the clock, replayed up
-        # to `skew` behind it.
-        if not await get_nonce_store().claim(f"tf:signing:nonce:{user_id}:{nonce}", 2 * skew + 60):
+        # to `skew` behind it. The claim is atomic (Redis SET NX EX when
+        # configured, in-process otherwise) so concurrent replays race-free
+        # lose — exactly one copy of a request is ever accepted.
+        if not await get_nonce_store().claim(
+                f"tf:signing:nonce:{user_id}:{matched_kid}:{nonce}", 2 * skew + 60):
             return await _flag(request, "replayed_nonce", user_id)
 
         request.state.tf_signature_verified = True
-        return await call_next(request)
+        return await _pass()
 
 
 def decode_unverified_subject(token: str) -> str | None:

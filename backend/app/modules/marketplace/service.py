@@ -666,7 +666,8 @@ async def seller_decide(db: AsyncSession, business: Business, actor: User, order
 
 
 async def add_photo(db: AsyncSession, business: Business, product_id: str, *, content_type: str,
-                    data: bytes, captured_at: str | None = None) -> dict[str, str]:
+                    data: bytes, captured_at: str | None = None,
+                    exif_make: str | None = None, exif_model: str | None = None) -> dict[str, str]:
     """Add a product photo: a fresh camera JPEG, re-encoded before storage.
 
     Anti-scam policy (docs/IMAGE_UPLOAD_POLICY.md): product pictures may only
@@ -682,7 +683,7 @@ async def add_photo(db: AsyncSession, business: Business, product_id: str, *, co
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Publish the product before adding photos.")
     uploads.validate(content_type, data, ("image/jpeg",))
     uploads.reject_editor_stamped(data)
-    uploads.require_fresh_camera_capture(data, captured_at)
+    uploads.require_fresh_camera_capture(data, captured_at, exif_make=exif_make, exif_model=exif_model)
     count = await db.scalar(select(func.count(ListingPhoto.id)).where(ListingPhoto.listing_id == listing.id))
     if (count or 0) >= MAX_PHOTOS:
         raise HTTPException(status.HTTP_409_CONFLICT, f"A listing can have at most {MAX_PHOTOS} photos.")
@@ -702,8 +703,11 @@ async def add_photo(db: AsyncSession, business: Business, product_id: str, *, co
             "That photo matches a product photo already listed by another seller. "
             "Take a fresh photo of your own product.",
         )
+    model_name = uploads.device_model(data) or \
+        " ".join(p for p in ((exif_make or "").strip(), (exif_model or "").strip()) if p) or None
     photo = ListingPhoto(listing_id=listing.id, content_type=served_type, size_bytes=len(cleaned),
-                         storage_key=uploads.store(cleaned), phash=digest)
+                         storage_key=uploads.store(cleaned), phash=digest,
+                         device_model=model_name[:120] if model_name else None)
     db.add(photo)
     await db.commit()
     return {"id": photo.id, "url": PHOTO_URL.format(photo.id)}

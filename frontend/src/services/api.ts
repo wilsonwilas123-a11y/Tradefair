@@ -23,7 +23,14 @@ import {
 } from './outbox';
 import { logRecEvent } from './reclog';
 import { readThrough } from './cache';
-import { MULTIPART_BODY_MARKER, signRequest } from '../utils/signing';
+import {
+  MULTIPART_BODY_MARKER,
+  canonicalQueryFromPairs,
+  estimateServerOffsetMs,
+  queryPairsFromParams,
+  queryPairsFromRaw,
+  signRequest,
+} from '../utils/signing';
 import { clampOccurredAt, type OpKind, type OutboxOp } from '../utils/outbox';
 import type { SavedLocation } from '../maps/html';
 export type { SavedLocation };
@@ -61,6 +68,8 @@ export interface AuthResponse {
   session_id: string;
   /** Per-user request-signing key issued by the server at login (see utils/signing). */
   signing_key?: string;
+  /** Master-secret version that issued signing_key (rotation visibility). */
+  signing_key_id?: string;
   // 'link_phone_only' / 'verify_phone_or_subscribe' are legacy spellings of 'limited'.
   access_scope: 'full' | 'limited' | 'link_phone_only' | 'verify_phone_or_subscribe';
   user: User;
@@ -1189,12 +1198,18 @@ class APIService {
   private client: AxiosInstance;
   private accessToken: string | null = null;
   private signingKey: string | null = null;
+  private signingKeyId: string | null = null;
+  /** Device-clock offset learned from X-TF-Server-Time/Date response headers,
+   *  so signing timestamps stay inside the server's validity window even when
+   *  the phone clock is skewed. */
+  private serverTimeOffsetMs = 0;
   /** Whose purchases the outbox is holding. Set by App from the session user. */
   private actorId: string | null = null;
 
   private async saveAuth(response: AuthResponse): Promise<void> {
     this.accessToken = response.access_token;
     if (response.signing_key) this.signingKey = response.signing_key;
+    if (response.signing_key_id) this.signingKeyId = response.signing_key_id;
     await Promise.all([
       SecureStore.setItemAsync('tradefair_access_token', response.access_token),
       SecureStore.setItemAsync('tradefair_refresh_token', response.refresh_token),
@@ -1202,6 +1217,9 @@ class APIService {
       // The signing key is a credential like the tokens: SecureStore only, never AsyncStorage.
       ...(response.signing_key
         ? [SecureStore.setItemAsync('tradefair_signing_key', response.signing_key)]
+        : []),
+      ...(response.signing_key_id
+        ? [SecureStore.setItemAsync('tradefair_signing_key_id', response.signing_key_id)]
         : []),
     ]);
   }
@@ -1228,15 +1246,25 @@ class APIService {
           this.signingKey = signingKey;
           const path = requestSigningPath(config);
           if (path) {
+            // Canonical v2: the query (from the URL and from axios params,
+            // decoded then sorted/re-encoded identically on both sides) is
+            // inside the signature, so parameters are tamper-evident.
+            const urlQuery = (config.url ?? '').split('?')[1] ?? '';
+            const query = canonicalQueryFromPairs([
+              ...queryPairsFromRaw(urlQuery),
+              ...queryPairsFromParams(config.params as Record<string, unknown> | undefined),
+            ]);
             const signed = signRequest(
               signingKey,
               config.method ?? 'GET',
               path,
               requestSigningBody(config.data),
+              { query, canonicalVersion: 2, offsetMs: this.serverTimeOffsetMs },
             );
             config.headers['X-TF-Timestamp'] = signed.timestamp;
             config.headers['X-TF-Nonce'] = signed.nonce;
             config.headers['X-TF-Signature'] = signed.signature;
+            config.headers['X-TF-Canonical'] = 'v2';
           }
         }
         return config;
@@ -1247,6 +1275,14 @@ class APIService {
     // Response interceptor for error handling
     this.client.interceptors.response.use(
       (response) => {
+        // Learn the server clock from every response (X-TF-Server-Time is
+        // unix seconds; Date is the fallback) and offset future signing
+        // timestamps by it — a skewed phone clock must not lock the user out.
+        const headers = (response?.headers ?? {}) as Record<string, string | string[] | undefined>;
+        const serverTime =
+          headers['x-tf-server-time'] ?? headers['X-TF-Server-Time'] ?? headers['date'] ?? headers['Date'];
+        const offset = estimateServerOffsetMs(Array.isArray(serverTime) ? serverTime[0] : serverTime);
+        if (offset !== null) this.serverTimeOffsetMs = offset;
         // A response of any kind - 200 or 409 - means the network works. Clearing the offline hint
         // here rather than only in handleError is the difference between "the shop has signal again"
         // and an app that keeps queueing sales for minutes because the last thing it saw was a blip.
@@ -1449,11 +1485,14 @@ class APIService {
     }
     this.accessToken = null;
     this.signingKey = null;
+    this.signingKeyId = null;
+    this.serverTimeOffsetMs = 0;
     await Promise.all([
       SecureStore.deleteItemAsync('tradefair_access_token'),
       SecureStore.deleteItemAsync('tradefair_refresh_token'),
       SecureStore.deleteItemAsync('tradefair_session_id'),
       SecureStore.deleteItemAsync('tradefair_signing_key'),
+      SecureStore.deleteItemAsync('tradefair_signing_key_id'),
     ]);
   }
 
@@ -1474,6 +1513,7 @@ class APIService {
   async restoreSession(): Promise<User | null> {
     this.accessToken = await SecureStore.getItemAsync('tradefair_access_token');
     this.signingKey = await SecureStore.getItemAsync('tradefair_signing_key');
+    this.signingKeyId = await SecureStore.getItemAsync('tradefair_signing_key_id');
     if (!this.accessToken) return null;
     try {
       const response = await this.client.get<User>('/auth/me');
@@ -2107,13 +2147,15 @@ class APIService {
   async uploadListingPhoto(
     businessId: string,
     productId: string,
-    photo: { uri: string; fileName: string; mimeType: string; capturedAt: string | null },
+    photo: { uri: string; fileName: string; mimeType: string; capturedAt: string | null; cameraMake?: string | null; cameraModel?: string | null },
   ): Promise<APIResponse<{ id: string; url: string }>> {
     try {
       const form = new FormData();
       // React Native's FormData takes a file descriptor object rather than a Blob.
       form.append('file', { uri: photo.uri, name: photo.fileName, type: photo.mimeType } as unknown as Blob);
       if (photo.capturedAt) form.append('captured_at', photo.capturedAt);
+      if (photo.cameraMake) form.append('exif_make', photo.cameraMake);
+      if (photo.cameraModel) form.append('exif_model', photo.cameraModel);
       const response = await this.client.post(
         `/businesses/${businessId}/listings/${productId}/photos`,
         form,
@@ -2596,7 +2638,10 @@ class APIService {
     if (token && signingKey) {
       const path = requestSigningPath({ url: `/chat/attachments/${attachmentId}` });
       if (path) {
-        const signed = signRequest(signingKey, 'GET', path, '');
+        const signed = signRequest(signingKey, 'GET', path, '', {
+          query: '', canonicalVersion: 2, offsetMs: this.serverTimeOffsetMs,
+        });
+        headers['X-TF-Canonical'] = 'v2';
         headers['X-TF-Timestamp'] = signed.timestamp;
         headers['X-TF-Nonce'] = signed.nonce;
         headers['X-TF-Signature'] = signed.signature;
@@ -2606,6 +2651,79 @@ class APIService {
       uri: `${API_BASE_URL}/chat/attachments/${attachmentId}`,
       headers,
     };
+  }
+
+  // ---------------------------------------------------------- device attestation ----
+  // Genuine-device proofs for sensitive actions (utils/deviceSignals.ts owns
+  // the platform calls; these methods own the wire). Every failure here is
+  // distinguishable only internally — the server's refusal is generic by
+  // design, common to tampered and merely unsupported devices alike.
+
+  async getAttestationStatus(): Promise<{
+    required: boolean;
+    play_integrity_configured: boolean;
+    app_attest_configured: boolean;
+    grants: string[];
+  } | null> {
+    try {
+      const response = await this.client.get('/auth/attestation/status');
+      return response.data;
+    } catch {
+      return null;
+    }
+  }
+
+  async submitPlayIntegrityProof(action: string, token: string, deviceId: string, emulator: boolean): Promise<boolean> {
+    try {
+      await this.client.post('/auth/attestation/play-integrity', {
+        token, action, device_id: deviceId, emulator,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async requestAppAttestChallenge(action: string): Promise<string | null> {
+    try {
+      const response = await this.client.post('/auth/attestation/app-attest/challenge', { action });
+      return typeof response.data?.nonce === 'string' ? response.data.nonce : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async submitAppAttestAttestation(args: {
+    action: string; attestationObject: string; nonce: string; emulator: boolean;
+  }): Promise<{ ok: boolean; keyId?: string }> {
+    try {
+      const response = await this.client.post('/auth/attestation/app-attest/attest', {
+        action: args.action,
+        attestation_object: args.attestationObject,
+        nonce: args.nonce,
+        emulator: args.emulator,
+      });
+      return { ok: true, keyId: typeof response.data?.key_id === 'string' ? response.data.key_id : undefined };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  async submitAppAttestAssertion(args: {
+    action: string; keyId: string; assertionObject: string; nonce: string; emulator: boolean;
+  }): Promise<boolean> {
+    try {
+      await this.client.post('/auth/attestation/app-attest/assert', {
+        action: args.action,
+        key_id: args.keyId,
+        assertion_object: args.assertionObject,
+        nonce: args.nonce,
+        emulator: args.emulator,
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async markConversationRead(conversationId: string): Promise<void> {

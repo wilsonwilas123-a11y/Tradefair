@@ -1,8 +1,12 @@
+import base64
+import binascii
 import re
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from typing import Any
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import attestation as att
 from app.core import throttle, uploads
 from app.core.config import get_settings
 from app.core.deps import get_current_session_id, get_current_user, require_full_access
@@ -14,9 +18,13 @@ from app.core.security_middleware import (
 )
 from app.db.session import get_db
 from app.modules.auth.identifiers import login_rate_key, resolve_identifier_type
-from app.modules.auth.models import User
+from app.modules.auth.models import DeviceAttestation, User
 from app.modules.auth.schemas import (
     AgePolicyFields,
+    AppAttestAssertIn,
+    AppAttestAttestIn,
+    AppAttestChallengeIn,
+    PlayIntegrityIn,
     AgeVerificationCallbackIn,
     AgeVerificationSessionIn,
     LoginRequest,
@@ -383,6 +391,147 @@ async def get_avatar(key: str) -> Response:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Photo not found.")
     return Response(data, media_type="image/jpeg", headers={
         "X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=86400"})
+
+
+# ------------------------------------------------------- device attestation ----
+# Genuine-device proofs for sensitive actions (docs/ATTESTATION_AND_SIGNING.md).
+# Verification itself lives in app/core/attestation.py; every failure here is
+# the same generic refusal, and unconfigured providers answer an honest 503
+# (the age-provider pattern) so the app can degrade gracefully.
+
+
+def _decode_b64(value: str) -> bytes:
+    try:
+        return base64.b64decode(value + "=" * (-len(value) % 4), validate=False)
+    except (binascii.Error, ValueError):
+        raise att.generic_refusal() from None
+
+
+@router.get("/attestation/status")
+async def attestation_status(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Honest state, like /age-assurance/status: what the server could verify
+    right now, and which recent grants this user holds."""
+    return {
+        "required": get_settings().ATTESTATION_REQUIRED,
+        "play_integrity_configured": att.play_integrity_configured(),
+        "app_attest_configured": att.app_attest_configured(),
+        "grants": await att.recent_grant_actions(db, current_user.id),
+    }
+
+
+@router.post("/attestation/play-integrity")
+async def attest_play_integrity(
+    payload: PlayIntegrityIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Verify a Play Integrity token bound to `action` and mint a grant."""
+    if payload.emulator:
+        raise att.generic_refusal()
+    if not att.play_integrity_configured():
+        raise att.not_configured()
+    try:
+        verdict = await att.verify_play_integrity(
+            payload.token,
+            expected_request_hash=att.attestation_request_hash(payload.action),
+        )
+    except att.AttestationError:
+        raise att.generic_refusal() from None
+    await att.upsert_attestation(
+        db, user_id=current_user.id, platform="android", key_id=payload.device_id,
+        app_package=verdict["package_name"],
+    )
+    expires = await att.issue_grant(db, current_user.id, "android", payload.action)
+    return {"attested": True, "platform": "android", "action": payload.action,
+            "expires_at": expires}
+
+
+@router.post("/attestation/app-attest/challenge")
+async def app_attest_challenge(
+    payload: AppAttestChallengeIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Issue the single-use nonce an App Attest attestation/assertion signs."""
+    if not att.app_attest_configured():
+        raise att.not_configured()
+    nonce = await att.issue_challenge(db, current_user.id, payload.action)
+    return {"nonce": base64.b64encode(nonce).decode(),
+            "expires_in_seconds": int(att.CHALLENGE_TTL.total_seconds())}
+
+
+@router.post("/attestation/app-attest/attest")
+async def app_attest_attest(
+    payload: AppAttestAttestIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Register a new App Attest credential and mint the action's grant."""
+    if payload.emulator:
+        raise att.generic_refusal()
+    if not att.app_attest_configured():
+        raise att.not_configured()
+    nonce = _decode_b64(payload.nonce)
+    if not await att.consume_challenge(db, current_user.id, payload.action, nonce):
+        raise att.generic_refusal()
+    try:
+        credential = att.verify_app_attest_attestation(
+            _decode_b64(payload.attestation_object),
+            challenge_nonce=nonce,
+            app_id=get_settings().APP_ATTEST_APP_ID or "",
+            root_ca_pem=att.root_ca_pem() or b"",
+        )
+    except att.AttestationError:
+        raise att.generic_refusal() from None
+    await att.upsert_attestation(
+        db, user_id=current_user.id, platform="ios", key_id=credential["key_id"],
+        public_key_pem=credential["public_key_pem"], counter=credential["counter"],
+        app_package=get_settings().APP_ATTEST_APP_ID,
+    )
+    expires = await att.issue_grant(db, current_user.id, "ios", payload.action)
+    return {"attested": True, "platform": "ios", "action": payload.action,
+            "expires_at": expires, "key_id": credential["key_id"]}
+
+
+@router.post("/attestation/app-attest/assert")
+async def app_attest_assert(
+    payload: AppAttestAssertIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Verify a per-action assertion from a registered credential."""
+    if payload.emulator:
+        raise att.generic_refusal()
+    if not att.app_attest_configured():
+        raise att.not_configured()
+    row = await db.scalar(select(DeviceAttestation).where(
+        DeviceAttestation.user_id == current_user.id,
+        DeviceAttestation.key_id == payload.key_id,
+        DeviceAttestation.platform == "ios",
+    ))
+    if row is None or not row.public_key_pem:
+        raise att.generic_refusal()
+    nonce = _decode_b64(payload.nonce)
+    if not await att.consume_challenge(db, current_user.id, payload.action, nonce):
+        raise att.generic_refusal()
+    try:
+        new_counter = att.verify_app_attest_assertion(
+            _decode_b64(payload.assertion_object),
+            expected_client_data_hash=att.grant_client_data_hash(payload.action, nonce),
+            public_key_pem=row.public_key_pem,
+            stored_counter=row.counter,
+        )
+    except att.AttestationError:
+        raise att.generic_refusal() from None
+    row.counter = new_counter
+    row.last_attested_at = utc_now()
+    await db.commit()
+    expires = await att.issue_grant(db, current_user.id, "ios", payload.action)
+    return {"attested": True, "platform": "ios", "action": payload.action,
+            "expires_at": expires}
 
 
 @router.get("/me/age-policy/status")

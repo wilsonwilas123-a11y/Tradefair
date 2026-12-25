@@ -251,16 +251,41 @@ class Settings(BaseSettings):
 
     # --- Request signing ("the lock") ---------------------------------------
     # Every request the signed-in app sends carries an HMAC signature made with
-    # a per-user key derived from this master secret (see
+    # a per-user key derived from a versioned master secret (see
     # app/core/request_signing.py). The master lives only on the server; the
     # derived per-user key is handed to that user's devices at login and kept
     # in the phone's secure store. Required by default: authenticated and
     # mutating traffic without a valid signature is rejected (guest reads and
     # bootstrap auth stay open). Set false only for local debugging with
     # unsigned clients (curl/Postman) — never in production.
+    #
+    # Rotation without a hard cutover: set REQUEST_SIGNING_MASTER_SECRETS to
+    # a JSON object {"v2": "<new secret>", "v1": "<previous secret>"} (or use
+    # REQUEST_SIGNING_SECRET_FILE for the legacy "v1" secret mounted from a
+    # secrets manager) and REQUEST_SIGNING_CURRENT_KID to the kid new logins
+    # receive. Verifiers accept every configured kid, so devices migrate at
+    # their next login/refresh; drop the old kid once the refresh cycle has
+    # passed. v1 derivation is frozen (context "tf-signing:v1:<uid>") so
+    # existing devices keep verifying throughout.
     REQUEST_SIGNING_SECRET: str | None = None
+    REQUEST_SIGNING_SECRET_FILE: str | None = None
+    REQUEST_SIGNING_MASTER_SECRETS: str | None = None
+    REQUEST_SIGNING_CURRENT_KID: str | None = None
     REQUEST_SIGNING_REQUIRED: bool = True
     REQUEST_SIGNING_MAX_SKEW_SECONDS: int = 300
+
+    # --- Device attestation (Play Integrity / App Attest) -------------------
+    # Both providers are honest-off until their keys/certs are issued (the
+    # endpoints then answer 503 attestation_not_configured, like the age
+    # provider). ATTESTATION_REQUIRED flips sensitive actions (checkout,
+    # payout account) to demand a fresh attestation grant — enable only
+    # after the native client modules ship in a store build.
+    ATTESTATION_REQUIRED: bool = False
+    PLAY_INTEGRITY_PACKAGE_NAME: str | None = None
+    GOOGLE_SERVICE_ACCOUNT_JSON: str | None = None
+    GOOGLE_SERVICE_ACCOUNT_FILE: str | None = None
+    APP_ATTEST_APP_ID: str | None = None  # "<TeamID>.<bundle id>"
+    APP_ATTEST_ROOT_CA_PATH: str | None = None  # Apple root CA (PEM) file
 
     # Admin-facing logs (platform admin audit + request-signing security
     # flags) are operational noise with a short useful life: rows older than
