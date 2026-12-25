@@ -1,0 +1,306 @@
+<!DOCTYPE html><html lang="en"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Wholesale Returns &amp; Dispute Resolution — TradeFair (White)</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#00C564',
+        'on-success': '#00210B',
+        'warning': '#FDE400',
+        'on-warning': '#201C00',
+        'error': '#FF5449',
+        'on-error': '#410002',
+        'light-primary': '#006D35',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#00D96F',
+        'light-on-primary-container': '#00210B',
+        'light-secondary': '#6A5F00',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#FDE400',
+        'light-on-secondary-container': '#201C00',
+        'light-tertiary': '#A73A00',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#FC5B00',
+        'light-on-tertiary-container': '#370E00',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-background': '#E5F5E3',
+        'light-on-background': '#111F14',
+        'light-surface': '#E5F5E3',
+        'light-surface-dim': '#D6E7D5',
+        'light-surface-bright': '#F5FFF2',
+        'light-surface-container-lowest': '#F5FFF2',
+        'light-surface-container-low': '#D6E7D5',
+        'light-surface-container': '#C4FFCC',
+        'light-surface-container-high': '#BACBBA',
+        'light-surface-container-highest': '#9FAF9F',
+        'light-on-surface': '#111F14',
+        'light-on-surface-variant': '#263428',
+        'light-outline': '#536254',
+        'light-outline-variant': '#9FAF9F',
+        'light-inverse-surface': '#161D19',
+        'light-inverse-on-surface': '#EBF3EB',
+        'light-inverse-primary': '#43F688',
+        'dark-primary': '#43F688',
+        'dark-on-primary': '#003918',
+        'dark-primary-container': '#00D96F',
+        'dark-on-primary-container': '#00210B',
+        'dark-secondary': '#FDE400',
+        'dark-on-secondary': '#201C00',
+        'dark-secondary-container': '#FDE400',
+        'dark-on-secondary-container': '#201C00',
+        'dark-tertiary': '#FF8C5E',
+        'dark-on-tertiary': '#370E00',
+        'dark-tertiary-container': '#FC5B00',
+        'dark-on-tertiary-container': '#370E00',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-background': '#0E1511',
+        'dark-on-background': '#EBF3EB',
+        'dark-surface': '#0E1511',
+        'dark-surface-dim': '#09100C',
+        'dark-surface-bright': '#333B36',
+        'dark-surface-container-lowest': '#09100C',
+        'dark-surface-container-low': '#161D19',
+        'dark-surface-container': '#1A211D',
+        'dark-surface-container-high': '#242C27',
+        'dark-surface-container-highest': '#2F3632',
+        'dark-on-surface': '#EBF3EB',
+        'dark-on-surface-variant': '#BACBBA',
+        'dark-outline': '#859585',
+        'dark-outline-variant': '#3C4A3D',
+        'dark-inverse-surface': '#E5F5E3',
+        'dark-inverse-on-surface': '#111F14',
+        'dark-inverse-primary': '#006D35',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '16px',
+        'lg': '20px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Rubik"', 'sans-serif'],
+        'headline': ['"Rubik"', 'sans-serif'],
+        'title': ['"Rubik"', 'sans-serif'],
+        'body': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'label': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'mono': ['"Fira Code"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['38px', { lineHeight: '42px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['30px', { lineHeight: '34px', letterSpacing: '-0.3px', fontWeight: '700' }],
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '-0.15px', fontWeight: '700' }],
+        'headline-sm': ['19px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-md': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '260ms',
+        'surface-exit': '180ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@600;700&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;family=Fira+Code:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-white text-light-on-surface font-body min-h-[884px] flex flex-col" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+  <div class="flex-1 flex flex-col w-full md:max-w-md md:mx-auto md:border-x md:border-gray-200 bg-white">
+
+    <!-- Contextual Header -->
+    <header class="sticky top-0 z-30 bg-white border-b border-gray-200 px-4 h-14 flex items-center justify-between gap-2">
+      <a href="../tf-orders-white/SellerOrdersWhite.html" aria-label="Back to seller orders" class="w-10 h-10 rounded-full bg-gray-100 border border-gray-200 flex items-center justify-center text-light-on-surface">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_back</span>
+      </a>
+      <span data-design-text-token="title-md" class="font-headline text-title-md text-light-on-surface truncate">Returns &amp; Disputes</span>
+      <span class="rounded-sm bg-light-tertiary-container text-light-on-tertiary-container px-2.5 py-1 font-label text-label-sm tabular-nums">1 Open</span>
+    </header>
+
+    <main class="flex-1 flex flex-col gap-5 px-4 py-5 pb-8">
+
+      <!-- Dispute Metrics -->
+      <section aria-label="Dispute summary" class="grid grid-cols-2 gap-2.5">
+        <div class="rounded-md bg-gray-50 border border-gray-200 p-3.5 flex flex-col gap-1">
+          <span class="font-label text-label-sm text-light-on-surface-variant">Escrow On Hold</span>
+          <span class="font-display text-headline-md text-light-on-surface tabular-nums">₦48,000</span>
+          <span class="text-body-sm text-light-tertiary">1 active claim</span>
+        </div>
+        <div class="rounded-md bg-white border border-gray-200 p-3.5 flex flex-col gap-1">
+          <span class="font-label text-label-sm text-light-on-surface-variant">Resolution Rate</span>
+          <span class="font-display text-headline-md text-light-primary tabular-nums">98.4%</span>
+          <span class="text-body-sm text-light-on-surface-variant tabular-nums">2.1h avg reply</span>
+        </div>
+      </section>
+
+      <!-- Active Claim Card -->
+      <section aria-labelledby="claim-heading" class="rounded-md bg-gray-50 border border-gray-200 p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="font-mono text-mono-sm text-light-on-surface-variant tabular-nums">#DSP-412</span>
+            <span class="rounded-sm bg-light-secondary-container text-light-on-secondary-container px-2 py-0.5 font-label text-label-sm">Action Needed</span>
+          </div>
+          <span class="font-mono text-title-md text-light-on-surface tabular-nums">₦48,000</span>
+        </div>
+
+        <div class="flex items-center gap-3">
+          <img src="../images/1a2f4540f774.png" alt="6-Piece Ceramic Set" class="w-16 h-16 rounded object-cover border border-gray-200 shrink-0">
+          <div class="min-w-0 flex-1">
+            <h1 id="claim-heading" data-design-text-token="title-md" class="font-headline text-title-md text-light-on-surface truncate">Eko Fresh Mart · Yaba</h1>
+            <p class="text-body-sm text-light-on-surface-variant truncate">Order #TF-8481 · 2 × 6-Piece Ceramic Set</p>
+            <p class="text-body-sm text-light-tertiary mt-0.5">“1 carton arrived with chipped saucers”</p>
+          </div>
+        </div>
+
+        <div class="pt-2.5 border-t border-gray-200 flex items-center justify-between gap-2">
+          <span class="text-body-sm text-light-on-surface-variant">Reported 2h ago · Photo attached</span>
+          <a href="../tf-chat-white/SellerChatWhite.html" class="font-label text-label-sm text-light-primary">Chat Buyer →</a>
+        </div>
+      </section>
+
+      <!-- Resolution Options -->
+      <section aria-labelledby="resolve-heading" class="flex flex-col gap-2.5">
+        <h2 id="resolve-heading" data-design-text-token="title-md" class="font-headline text-title-md text-light-on-surface">Choose Resolution</h2>
+
+        <div class="flex flex-col gap-2" id="resolution-list">
+          <button type="button" data-action="Send ₦18,000 Partial Refund" class="res-option w-full rounded-md bg-gray-50 border-2 border-light-primary-container p-3.5 flex items-start justify-between gap-3 text-left">
+            <div class="min-w-0">
+              <span class="font-label text-label-lg text-light-on-surface block">Partial Refund · ₦18,000</span>
+              <span class="text-body-sm text-light-on-surface-variant block">Buyer keeps intact units; ₦30,000 settles to Wema Bank.</span>
+            </div>
+            <span class="material-symbols-outlined text-title-md text-light-primary res-check shrink-0" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">radio_button_checked</span>
+          </button>
+
+          <button type="button" data-action="Approve Replacement Dispatch" class="res-option w-full rounded-md bg-white border border-gray-200 p-3.5 flex items-start justify-between gap-3 text-left">
+            <div class="min-w-0">
+              <span class="font-label text-label-lg text-light-on-surface block">Ship Replacement Carton</span>
+              <span class="text-body-sm text-light-on-surface-variant block">Assign TradeFair Express rider; full ₦48,000 held until POD.</span>
+            </div>
+            <span class="material-symbols-outlined text-title-md text-light-on-surface-variant res-check shrink-0" aria-hidden="true">radio_button_unchecked</span>
+          </button>
+
+          <button type="button" data-action="Escalate to Mediation" class="res-option w-full rounded-md bg-white border border-gray-200 p-3.5 flex items-start justify-between gap-3 text-left">
+            <div class="min-w-0">
+              <span class="font-label text-label-lg text-light-on-surface block">Request TradeFair Mediation</span>
+              <span class="text-body-sm text-light-on-surface-variant block">Submit Ikeja warehouse packing video for neutral review.</span>
+            </div>
+            <span class="material-symbols-outlined text-title-md text-light-on-surface-variant res-check shrink-0" aria-hidden="true">radio_button_unchecked</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Past Resolved Claim -->
+      <section aria-labelledby="history-heading" class="flex flex-col gap-2">
+        <h2 id="history-heading" class="font-headline text-title-md text-light-on-surface">Recently Closed</h2>
+        <div class="rounded-md bg-white border border-gray-200 p-3.5 flex items-center justify-between gap-3">
+          <div class="min-w-0">
+            <span class="font-label text-label-lg text-light-on-surface block truncate">#DSP-398 · Abuja Roasters</span>
+            <span class="text-body-sm text-light-on-surface-variant block">Replaced 2kg Matcha · Closed Dec 14</span>
+          </div>
+          <span class="rounded-sm bg-gray-100 border border-gray-200 text-light-primary px-2 py-0.5 font-label text-label-sm shrink-0">Resolved</span>
+        </div>
+      </section>
+
+      <!-- Confirmation Banner -->
+      <section id="resolution-confirmed" hidden class="rounded-md bg-gray-50 border-2 border-light-primary-container p-4 flex flex-col gap-3">
+        <div class="flex items-center gap-2.5">
+          <span class="material-symbols-outlined text-headline-md text-light-primary" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">check_circle</span>
+          <div>
+            <h3 id="confirmed-title" class="font-headline text-title-md text-light-on-surface">Offer Sent to Buyer</h3>
+            <p class="text-body-sm text-light-on-surface-variant">Escrow updates automatically once Eko Fresh Mart accepts.</p>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <a href="../tf-wallet-white/EscrowWalletWhite.html" class="rounded bg-light-primary-container text-light-on-primary-container py-2.5 px-3 text-center font-label text-label-md">Escrow Wallet</a>
+          <a href="../tf-orders-white/SellerOrdersWhite.html" class="rounded bg-white border border-gray-200 text-light-on-surface py-2.5 px-3 text-center font-label text-label-md">Back to Orders</a>
+        </div>
+      </section>
+
+    </main>
+
+    <!-- Sticky Action Footer -->
+    <footer class="sticky bottom-0 z-30 bg-white border-t border-gray-200 px-4 py-3">
+      <button type="button" id="resolve-btn" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="w-full rounded bg-light-primary-container text-light-on-primary-container py-3.5 px-5 flex items-center justify-center gap-2 font-label text-label-lg active:scale-95 transition-transform duration-state-change">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">gavel</span>
+        <span id="resolve-btn-label" data-design-text-token="label-lg">Send ₦18,000 Partial Refund</span>
+      </button>
+    </footer>
+
+  </div>
+
+  <script>
+    (function () {
+      var btnLabel = document.getElementById('resolve-btn-label');
+      var options = document.querySelectorAll('.res-option');
+
+      options.forEach(function (opt) {
+        opt.addEventListener('click', function () {
+          options.forEach(function (o) {
+            o.className = 'res-option w-full rounded-md bg-white border border-gray-200 p-3.5 flex items-start justify-between gap-3 text-left';
+            var icon = o.querySelector('.res-check');
+            icon.textContent = 'radio_button_unchecked';
+            icon.style.fontVariationSettings = '';
+            icon.className = 'material-symbols-outlined text-title-md text-light-on-surface-variant res-check shrink-0';
+          });
+          opt.className = 'res-option w-full rounded-md bg-gray-50 border-2 border-light-primary-container p-3.5 flex items-start justify-between gap-3 text-left';
+          var activeIcon = opt.querySelector('.res-check');
+          activeIcon.textContent = 'radio_button_checked';
+          activeIcon.style.fontVariationSettings = "'FILL' 1";
+          activeIcon.className = 'material-symbols-outlined text-title-md text-light-primary res-check shrink-0';
+
+          btnLabel.textContent = opt.getAttribute('data-action');
+        });
+      });
+
+      document.getElementById('resolve-btn').addEventListener('click', function () {
+        var banner = document.getElementById('resolution-confirmed');
+        banner.hidden = false;
+        banner.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
+    })();
+  </script>
+
+
+</body></html>

@@ -1,0 +1,280 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Escrow Wallet &amp; Payouts — TradeFair</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#00C564',
+        'on-success': '#00210B',
+        'warning': '#FDE400',
+        'on-warning': '#201C00',
+        'error': '#FF5449',
+        'on-error': '#410002',
+        'light-primary': '#006D35',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#00D96F',
+        'light-on-primary-container': '#00210B',
+        'light-secondary': '#6A5F00',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#FDE400',
+        'light-on-secondary-container': '#201C00',
+        'light-tertiary': '#A73A00',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#FC5B00',
+        'light-on-tertiary-container': '#370E00',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-background': '#E5F5E3',
+        'light-on-background': '#111F14',
+        'light-surface': '#E5F5E3',
+        'light-surface-dim': '#D6E7D5',
+        'light-surface-bright': '#F5FFF2',
+        'light-surface-container-lowest': '#F5FFF2',
+        'light-surface-container-low': '#D6E7D5',
+        'light-surface-container': '#C4FFCC',
+        'light-surface-container-high': '#BACBBA',
+        'light-surface-container-highest': '#9FAF9F',
+        'light-on-surface': '#111F14',
+        'light-on-surface-variant': '#263428',
+        'light-outline': '#536254',
+        'light-outline-variant': '#9FAF9F',
+        'light-inverse-surface': '#161D19',
+        'light-inverse-on-surface': '#EBF3EB',
+        'light-inverse-primary': '#43F688',
+        'dark-primary': '#43F688',
+        'dark-on-primary': '#003918',
+        'dark-primary-container': '#00D96F',
+        'dark-on-primary-container': '#00210B',
+        'dark-secondary': '#FDE400',
+        'dark-on-secondary': '#201C00',
+        'dark-secondary-container': '#FDE400',
+        'dark-on-secondary-container': '#201C00',
+        'dark-tertiary': '#FF8C5E',
+        'dark-on-tertiary': '#370E00',
+        'dark-tertiary-container': '#FC5B00',
+        'dark-on-tertiary-container': '#370E00',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-background': '#0E1511',
+        'dark-on-background': '#EBF3EB',
+        'dark-surface': '#0E1511',
+        'dark-surface-dim': '#09100C',
+        'dark-surface-bright': '#333B36',
+        'dark-surface-container-lowest': '#09100C',
+        'dark-surface-container-low': '#161D19',
+        'dark-surface-container': '#1A211D',
+        'dark-surface-container-high': '#242C27',
+        'dark-surface-container-highest': '#2F3632',
+        'dark-on-surface': '#EBF3EB',
+        'dark-on-surface-variant': '#BACBBA',
+        'dark-outline': '#859585',
+        'dark-outline-variant': '#3C4A3D',
+        'dark-inverse-surface': '#E5F5E3',
+        'dark-inverse-on-surface': '#111F14',
+        'dark-inverse-primary': '#006D35',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '16px',
+        'lg': '20px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Rubik"', 'sans-serif'],
+        'headline': ['"Rubik"', 'sans-serif'],
+        'title': ['"Rubik"', 'sans-serif'],
+        'body': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'label': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'mono': ['"Fira Code"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['38px', { lineHeight: '42px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['30px', { lineHeight: '34px', letterSpacing: '-0.3px', fontWeight: '700' }],
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '-0.15px', fontWeight: '700' }],
+        'headline-sm': ['19px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-md': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '260ms',
+        'surface-exit': '180ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@600;700&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;family=Fira+Code:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-dark-background text-dark-on-surface font-body min-h-[884px] flex flex-col" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+  <div class="flex-1 flex flex-col w-full md:max-w-md md:mx-auto md:border-x md:border-dark-outline-variant bg-dark-background">
+
+    <!-- Contextual Header -->
+    <header class="sticky top-0 z-30 bg-dark-surface-container-low border-b border-dark-outline-variant px-4 h-14 flex items-center justify-between gap-2">
+      <a href="../tf-orders/SellerOrders.html" aria-label="Back to orders" class="w-10 h-10 rounded-full bg-dark-surface-container-high border border-dark-outline-variant flex items-center justify-center text-dark-on-surface">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_back</span>
+      </a>
+      <span data-design-text-token="title-md" class="font-headline text-title-md text-dark-on-surface truncate">Escrow Wallet</span>
+      <span class="rounded-sm bg-dark-surface-container-high border border-dark-outline-variant px-2.5 py-1 font-mono text-mono-sm text-dark-primary">NGN</span>
+    </header>
+
+    <main class="flex-1 flex flex-col gap-5 pb-8">
+
+      <!-- Electric Green Balance Hero -->
+      <section aria-labelledby="balance-heading" class="bg-dark-primary-container text-dark-on-primary-container px-4 py-5 flex flex-col gap-4">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <span id="balance-heading" class="font-label text-label-sm block">Available to withdraw</span>
+            <h1 id="available-balance" data-design-text-token="display-lg-mobile" class="font-display text-display-lg-mobile tabular-nums mt-0.5">₦485,000</h1>
+          </div>
+          <span class="rounded-sm bg-dark-secondary-container text-dark-on-secondary-container px-2.5 py-1 font-label text-label-sm">Instant NIP</span>
+        </div>
+
+        <div class="grid grid-cols-2 gap-3 pt-3 border-t border-dark-on-primary-container/20">
+          <div>
+            <span class="font-label text-label-sm block">Held in escrow</span>
+            <span class="font-headline text-title-md tabular-nums">₦674,500</span>
+          </div>
+          <div>
+            <span class="font-label text-label-sm block">Auto-payout</span>
+            <span class="font-headline text-title-md tabular-nums">Daily, 6:00 PM</span>
+          </div>
+        </div>
+
+        <button type="button" id="withdraw-btn" data-component-id="button-primary" data-component-type="button" data-component-variant="primary" class="w-full rounded bg-dark-surface-container-lowest text-dark-on-surface py-3 px-4 flex items-center justify-center gap-2 font-label text-label-lg active:scale-95 transition-transform duration-state-change">
+          <span class="material-symbols-outlined text-title-md text-dark-primary" aria-hidden="true">account_balance_wallet</span>
+          <span id="withdraw-label" class="tabular-nums">Withdraw ₦485,000</span>
+        </button>
+      </section>
+
+      <!-- Payout Confirmation Banner (Hidden until Withdraw clicked) -->
+      <section id="payout-confirmed" hidden class="mx-4 rounded-md bg-dark-surface-container-high border border-dark-primary p-3.5 flex items-center gap-3">
+        <span class="material-symbols-outlined text-headline-sm text-dark-primary shrink-0" style="font-variation-settings: &#39;FILL&#39; 1;" aria-hidden="true">check_circle</span>
+        <div class="min-w-0">
+          <h2 class="font-label text-label-lg text-dark-on-surface">Payout Sent · ₦485,000</h2>
+          <p class="text-body-sm text-dark-on-surface-variant">Transferred to Wema Bank •••• 0344 via NIP.</p>
+        </div>
+      </section>
+
+      <!-- Linked Bank Account -->
+      <section aria-labelledby="bank-heading" class="px-4 flex flex-col gap-2.5">
+        <div class="flex items-center justify-between">
+          <h2 id="bank-heading" class="font-headline text-title-md text-dark-on-surface">Payout Account</h2>
+          <a href="../tf-settings/BuyerSettings.html" class="font-label text-label-sm text-dark-primary">Manage</a>
+        </div>
+        <div class="rounded-md bg-dark-surface-container border border-dark-outline-variant p-3.5 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <span class="w-10 h-10 rounded bg-dark-surface-container-high border border-dark-outline-variant flex items-center justify-center text-dark-primary shrink-0">
+              <span class="material-symbols-outlined text-title-md" aria-hidden="true">account_balance</span>
+            </span>
+            <div class="min-w-0">
+              <span class="font-label text-label-lg text-dark-on-surface block truncate">Wema Bank · 0124 8903 44</span>
+              <span class="text-body-sm text-dark-on-surface-variant block truncate">Lekki Roasters Ltd</span>
+            </div>
+          </div>
+          <span class="rounded-sm bg-dark-surface-container-high border border-dark-outline-variant px-2 py-0.5 font-label text-label-sm text-dark-primary shrink-0">Verified</span>
+        </div>
+      </section>
+
+      <!-- Settlement & Escrow Ledger -->
+      <section aria-labelledby="ledger-heading" class="flex flex-col">
+        <div class="px-4 py-3 flex items-center justify-between border-b border-dark-outline-variant">
+          <h2 id="ledger-heading" class="font-headline text-title-md text-dark-on-surface">Settlement Activity</h2>
+          <span class="font-label text-label-sm text-dark-on-surface-variant">Last 7 days</span>
+        </div>
+
+        <div id="ledger-list" class="divide-y divide-dark-outline-variant border-b border-dark-outline-variant">
+          <div class="px-4 py-3.5 flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <span class="font-label text-label-lg text-dark-on-surface block truncate">Order #TF-8492 · In Escrow</span>
+              <span class="text-body-sm text-dark-secondary block">Pending buyer PIN 4829 · Today</span>
+            </div>
+            <span class="font-mono text-title-md text-dark-on-surface tabular-nums shrink-0">₦489,500</span>
+          </div>
+
+          <div class="px-4 py-3.5 flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <span class="font-label text-label-lg text-dark-on-surface block truncate">Order #TF-8495 · In Escrow</span>
+              <span class="text-body-sm text-dark-tertiary block">Needs packing · 15 mins ago</span>
+            </div>
+            <span class="font-mono text-title-md text-dark-on-surface tabular-nums shrink-0">₦185,000</span>
+          </div>
+
+          <div class="px-4 py-3.5 flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <span class="font-label text-label-lg text-dark-on-surface block truncate">Order #TF-8488 · Cleared</span>
+              <span class="text-body-sm text-dark-on-surface-variant block">Escrow released · 10:24 AM</span>
+            </div>
+            <span class="font-mono text-title-md text-dark-primary tabular-nums shrink-0">+₦68,000</span>
+          </div>
+
+          <div class="px-4 py-3.5 flex items-center justify-between gap-3">
+            <div class="min-w-0">
+              <span class="font-label text-label-lg text-dark-on-surface block truncate">Bank Payout · Wema •••• 0344</span>
+              <span class="text-body-sm text-dark-on-surface-variant block">Settled · Yesterday, 6:00 PM</span>
+            </div>
+            <span class="font-mono text-title-md text-dark-on-surface-variant tabular-nums shrink-0">-₦320,000</span>
+          </div>
+        </div>
+      </section>
+
+    </main>
+
+  </div>
+
+  <script>
+    (function () {
+      var withdrawBtn = document.getElementById('withdraw-btn');
+      withdrawBtn.addEventListener('click', function () {
+        document.getElementById('available-balance').textContent = '₦0';
+        document.getElementById('withdraw-label').textContent = 'Payout Initiated';
+        withdrawBtn.disabled = true;
+        withdrawBtn.classList.add('opacity-70');
+        document.getElementById('payout-confirmed').hidden = false;
+      });
+    })();
+  </script>
+
+
+</body></html>

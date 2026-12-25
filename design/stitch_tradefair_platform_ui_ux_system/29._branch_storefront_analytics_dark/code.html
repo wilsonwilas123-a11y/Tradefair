@@ -1,0 +1,297 @@
+<!DOCTYPE html><html lang="en" class="dark"><head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Branch &amp; Storefront Analytics — TradeFair</title>
+  <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+  <script id="tailwind-config">/** @type {import('tailwindcss').Config} */
+globalThis.tailwind = globalThis.tailwind || {};
+globalThis.tailwind.config = {
+  darkMode: 'class',
+  theme: {
+    extend: {
+      colors: {
+        'success': '#00C564',
+        'on-success': '#00210B',
+        'warning': '#FDE400',
+        'on-warning': '#201C00',
+        'error': '#FF5449',
+        'on-error': '#410002',
+        'light-primary': '#006D35',
+        'light-on-primary': '#FFFFFF',
+        'light-primary-container': '#00D96F',
+        'light-on-primary-container': '#00210B',
+        'light-secondary': '#6A5F00',
+        'light-on-secondary': '#FFFFFF',
+        'light-secondary-container': '#FDE400',
+        'light-on-secondary-container': '#201C00',
+        'light-tertiary': '#A73A00',
+        'light-on-tertiary': '#FFFFFF',
+        'light-tertiary-container': '#FC5B00',
+        'light-on-tertiary-container': '#370E00',
+        'light-error': '#BA1A1A',
+        'light-on-error': '#FFFFFF',
+        'light-background': '#E5F5E3',
+        'light-on-background': '#111F14',
+        'light-surface': '#E5F5E3',
+        'light-surface-dim': '#D6E7D5',
+        'light-surface-bright': '#F5FFF2',
+        'light-surface-container-lowest': '#F5FFF2',
+        'light-surface-container-low': '#D6E7D5',
+        'light-surface-container': '#C4FFCC',
+        'light-surface-container-high': '#BACBBA',
+        'light-surface-container-highest': '#9FAF9F',
+        'light-on-surface': '#111F14',
+        'light-on-surface-variant': '#263428',
+        'light-outline': '#536254',
+        'light-outline-variant': '#9FAF9F',
+        'light-inverse-surface': '#161D19',
+        'light-inverse-on-surface': '#EBF3EB',
+        'light-inverse-primary': '#43F688',
+        'dark-primary': '#43F688',
+        'dark-on-primary': '#003918',
+        'dark-primary-container': '#00D96F',
+        'dark-on-primary-container': '#00210B',
+        'dark-secondary': '#FDE400',
+        'dark-on-secondary': '#201C00',
+        'dark-secondary-container': '#FDE400',
+        'dark-on-secondary-container': '#201C00',
+        'dark-tertiary': '#FF8C5E',
+        'dark-on-tertiary': '#370E00',
+        'dark-tertiary-container': '#FC5B00',
+        'dark-on-tertiary-container': '#370E00',
+        'dark-error': '#FFB4AB',
+        'dark-on-error': '#690005',
+        'dark-background': '#0E1511',
+        'dark-on-background': '#EBF3EB',
+        'dark-surface': '#0E1511',
+        'dark-surface-dim': '#09100C',
+        'dark-surface-bright': '#333B36',
+        'dark-surface-container-lowest': '#09100C',
+        'dark-surface-container-low': '#161D19',
+        'dark-surface-container': '#1A211D',
+        'dark-surface-container-high': '#242C27',
+        'dark-surface-container-highest': '#2F3632',
+        'dark-on-surface': '#EBF3EB',
+        'dark-on-surface-variant': '#BACBBA',
+        'dark-outline': '#859585',
+        'dark-outline-variant': '#3C4A3D',
+        'dark-inverse-surface': '#E5F5E3',
+        'dark-inverse-on-surface': '#111F14',
+        'dark-inverse-primary': '#006D35',
+      },
+      borderRadius: {
+        'sm': '8px',
+        'DEFAULT': '12px',
+        'md': '16px',
+        'lg': '20px',
+        'xl': '24px',
+        'full': '9999px',
+      },
+      spacing: {
+        'gutter-xs': '4px',
+        'gutter-sm': '8px',
+        'gutter-md': '16px',
+        'gutter-lg': '24px',
+        'gutter-xl': '32px',
+        'section': '40px',
+        'page-margin': '16px',
+      },
+      fontFamily: {
+        'display': ['"Rubik"', 'sans-serif'],
+        'headline': ['"Rubik"', 'sans-serif'],
+        'title': ['"Rubik"', 'sans-serif'],
+        'body': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'label': ['"Plus Jakarta Sans"', 'sans-serif'],
+        'mono': ['"Fira Code"', 'monospace'],
+      },
+      fontSize: {
+        'display-lg': ['38px', { lineHeight: '42px', letterSpacing: '-0.5px', fontWeight: '700' }],
+        'display-lg-mobile': ['30px', { lineHeight: '34px', letterSpacing: '-0.3px', fontWeight: '700' }],
+        'headline-lg': ['28px', { lineHeight: '34px', letterSpacing: '-0.25px', fontWeight: '700' }],
+        'headline-md': ['22px', { lineHeight: '28px', letterSpacing: '-0.15px', fontWeight: '700' }],
+        'headline-sm': ['19px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '600' }],
+        'title-md': ['16px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '600' }],
+        'body-lg': ['16px', { lineHeight: '24px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-md': ['15px', { lineHeight: '22px', letterSpacing: '0px', fontWeight: '400' }],
+        'body-sm': ['13px', { lineHeight: '18px', letterSpacing: '0px', fontWeight: '400' }],
+        'label-lg': ['15px', { lineHeight: '20px', letterSpacing: '0px', fontWeight: '600' }],
+        'label-md': ['13px', { lineHeight: '18px', letterSpacing: '0.1px', fontWeight: '600' }],
+        'label-sm': ['12px', { lineHeight: '16px', letterSpacing: '0.2px', fontWeight: '600' }],
+        'mono-sm': ['12px', { lineHeight: '16px', letterSpacing: '0px', fontWeight: '500' }],
+      },
+      transitionDuration: {
+        'state-change': '150ms',
+        'surface-enter': '260ms',
+        'surface-exit': '180ms',
+      },
+      transitionDelay: {
+        'state-change': '0ms',
+        'surface-enter': '0ms',
+        'surface-exit': '0ms',
+      },
+      transitionTimingFunction: {
+        'state-change': 'ease-out',
+        'surface-enter': 'cubic-bezier(0.2, 0, 0, 1)',
+        'surface-exit': 'cubic-bezier(0.3, 0, 1, 1)',
+      },
+    },
+  },
+};
+if (typeof module !== 'undefined') module.exports = globalThis.tailwind.config;
+</script>
+  <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@600;700&amp;family=Plus+Jakarta+Sans:wght@400;500;600;700&amp;family=Fira+Code:wght@500&amp;display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&amp;display=block" rel="stylesheet">
+  <style>
+    .material-symbols-outlined { display: inline-block; width: 1em; height: 1em; line-height: 1 !important; box-sizing: content-box; overflow: hidden; white-space: nowrap; direction: ltr; vertical-align: middle; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body class="bg-dark-background text-dark-on-surface font-body min-h-[884px] flex flex-col" data-stitch-vh="min-h-[884px]===min-h-screen">
+
+  <div class="flex-1 flex flex-col w-full md:max-w-md md:mx-auto md:border-x md:border-dark-outline-variant bg-dark-background">
+
+    <!-- Contextual Header -->
+    <header class="sticky top-0 z-30 bg-dark-surface-container-low border-b border-dark-outline-variant px-4 h-14 flex items-center justify-between gap-2">
+      <a href="../tf-business/BusinessOverview.html" aria-label="Back to dashboard" class="w-10 h-10 rounded-full bg-dark-surface-container-high border border-dark-outline-variant flex items-center justify-center text-dark-on-surface">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">arrow_back</span>
+      </a>
+      <span data-design-text-token="title-md" class="font-headline text-title-md text-dark-on-surface">Branch Analytics</span>
+      <a href="../tf-storefront/BusinessStorefront.html" aria-label="Open public storefront" class="w-10 h-10 rounded-full bg-dark-surface-container-high border border-dark-outline-variant flex items-center justify-center text-dark-primary">
+        <span class="material-symbols-outlined text-title-md" aria-hidden="true">storefront</span>
+      </a>
+    </header>
+
+    <main class="flex-1 flex flex-col gap-4 px-4 py-4 pb-8">
+
+      <!-- Period Tabs -->
+      <div role="tablist" aria-label="Analytics period" class="grid grid-cols-3 gap-1.5 p-1 rounded bg-dark-surface-container-low border border-dark-outline-variant">
+        <button type="button" role="tab" aria-selected="false" data-period="7d" class="period-tab rounded-sm py-2 px-2 font-label text-label-sm text-dark-on-surface-variant">7 Days</button>
+        <button type="button" role="tab" aria-selected="true" data-period="30d" class="period-tab rounded-sm py-2 px-2 font-label text-label-sm bg-dark-primary-container text-dark-on-primary-container">30 Days</button>
+        <button type="button" role="tab" aria-selected="false" data-period="90d" class="period-tab rounded-sm py-2 px-2 font-label text-label-sm text-dark-on-surface-variant">90 Days</button>
+      </div>
+
+      <!-- Electric Green Revenue Hero -->
+      <section aria-label="Storefront revenue summary" class="rounded-md bg-dark-primary-container text-dark-on-primary-container p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between gap-2">
+          <span data-design-text-token="label-sm" class="font-label text-label-sm uppercase tracking-wide">Combined Revenue</span>
+          <span id="rev-delta" data-design-text-token="label-sm" class="rounded-sm bg-dark-secondary-container text-dark-on-secondary-container px-2 py-0.5 font-label text-label-sm tabular-nums">+22.8%</span>
+        </div>
+        <span id="rev-total" data-design-text-token="display-lg-mobile" class="font-display text-display-lg-mobile tabular-nums">₦2,480,000</span>
+        <div class="grid grid-cols-2 gap-3 pt-2.5 border-t border-dark-on-primary-container/20">
+          <div>
+            <span class="font-label text-label-sm block">Storefront Views</span>
+            <span id="rev-views" class="font-headline text-title-md tabular-nums">1,420</span>
+          </div>
+          <div>
+            <span class="font-label text-label-sm block">Orders (Conv.)</span>
+            <span id="rev-orders" class="font-headline text-title-md tabular-nums">84 (5.9%)</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Daily Sales Bar Chart -->
+      <section aria-label="Daily sales volume" class="rounded-md bg-dark-surface-container border border-dark-outline-variant p-4 flex flex-col gap-3">
+        <div class="flex items-center justify-between gap-2">
+          <h2 data-design-text-token="title-md" class="font-headline text-title-md text-dark-on-surface">Daily Sales</h2>
+          <span class="font-mono text-mono-sm text-dark-primary tabular-nums">Peak: Sat · ₦510k</span>
+        </div>
+        <div class="grid grid-cols-7 gap-2 items-end h-28 pt-2">
+          <div class="flex flex-col items-center gap-1.5 h-full justify-end">
+            <div class="w-full rounded-sm bg-dark-surface-container-highest" style="height: 45%;"></div>
+            <span class="font-label text-label-sm text-dark-on-surface-variant">Mon</span>
+          </div>
+          <div class="flex flex-col items-center gap-1.5 h-full justify-end">
+            <div class="w-full rounded-sm bg-dark-surface-container-highest" style="height: 58%;"></div>
+            <span class="font-label text-label-sm text-dark-on-surface-variant">Tue</span>
+          </div>
+          <div class="flex flex-col items-center gap-1.5 h-full justify-end">
+            <div class="w-full rounded-sm bg-dark-surface-container-highest" style="height: 50%;"></div>
+            <span class="font-label text-label-sm text-dark-on-surface-variant">Wed</span>
+          </div>
+          <div class="flex flex-col items-center gap-1.5 h-full justify-end">
+            <div class="w-full rounded-sm bg-dark-surface-container-highest" style="height: 70%;"></div>
+            <span class="font-label text-label-sm text-dark-on-surface-variant">Thu</span>
+          </div>
+          <div class="flex flex-col items-center gap-1.5 h-full justify-end">
+            <div class="w-full rounded-sm bg-dark-primary-container" style="height: 85%;"></div>
+            <span class="font-label text-label-sm text-dark-primary">Fri</span>
+          </div>
+          <div class="flex flex-col items-center gap-1.5 h-full justify-end">
+            <div class="w-full rounded-sm bg-dark-primary-container" style="height: 100%;"></div>
+            <span class="font-label text-label-sm text-dark-primary">Sat</span>
+          </div>
+          <div class="flex flex-col items-center gap-1.5 h-full justify-end">
+            <div class="w-full rounded-sm bg-dark-surface-container-highest" style="height: 38%;"></div>
+            <span class="font-label text-label-sm text-dark-on-surface-variant">Sun</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Branch Breakdown -->
+      <section aria-label="Branch performance" class="flex flex-col gap-3">
+        <h2 data-design-text-token="headline-sm" class="font-headline text-headline-sm text-dark-on-surface">Branch Split</h2>
+
+        <!-- Branch 1 -->
+        <article class="rounded-md bg-dark-surface-container-high border border-dark-outline-variant p-4 flex flex-col gap-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-headline text-title-md text-dark-on-surface">Ikeja Main Hub</span>
+            <span class="font-mono text-title-md text-dark-primary tabular-nums">₦1,540,000</span>
+          </div>
+          <div class="w-full h-2 rounded-full bg-dark-surface-container overflow-hidden">
+            <div class="h-full rounded-full bg-dark-primary-container" style="width: 62%;"></div>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-body-sm text-dark-on-surface-variant tabular-nums">52 orders · 62% share</span>
+            <span class="font-label text-label-sm text-dark-on-surface">Top: Burr Grinder</span>
+          </div>
+        </article>
+
+        <!-- Branch 2 -->
+        <article class="rounded-md bg-dark-surface-container border border-dark-outline-variant p-4 flex flex-col gap-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-headline text-title-md text-dark-on-surface">Lekki Phase 1</span>
+            <span class="font-mono text-title-md text-dark-secondary tabular-nums">₦940,000</span>
+          </div>
+          <div class="w-full h-2 rounded-full bg-dark-surface-container-high overflow-hidden">
+            <div class="h-full rounded-full bg-dark-secondary-container" style="width: 38%;"></div>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-body-sm text-dark-on-surface-variant tabular-nums">32 orders · 38% share</span>
+            <span class="font-label text-label-sm text-dark-on-surface">Top: Ceramic Set</span>
+          </div>
+        </article>
+      </section>
+
+    </main>
+
+  </div>
+
+  <script>
+    (function () {
+      var data = {
+        '7d': { total: '₦645,000', delta: '+14.2%', views: '390', orders: '24 (6.1%)' },
+        '30d': { total: '₦2,480,000', delta: '+22.8%', views: '1,420', orders: '84 (5.9%)' },
+        '90d': { total: '₦7,120,000', delta: '+31.5%', views: '4,280', orders: '248 (5.8%)' }
+      };
+      var tabs = document.querySelectorAll('.period-tab');
+      tabs.forEach(function (tab) {
+        tab.addEventListener('click', function () {
+          var p = tab.getAttribute('data-period');
+          var d = data[p];
+          tabs.forEach(function (t) {
+            t.setAttribute('aria-selected', 'false');
+            t.className = 'period-tab rounded-sm py-2 px-2 font-label text-label-sm text-dark-on-surface-variant';
+          });
+          tab.setAttribute('aria-selected', 'true');
+          tab.className = 'period-tab rounded-sm py-2 px-2 font-label text-label-sm bg-dark-primary-container text-dark-on-primary-container';
+          document.getElementById('rev-total').textContent = d.total;
+          document.getElementById('rev-delta').textContent = d.delta;
+          document.getElementById('rev-views').textContent = d.views;
+          document.getElementById('rev-orders').textContent = d.orders;
+        });
+      });
+    })();
+  </script>
+
+
+</body></html>
