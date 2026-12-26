@@ -226,13 +226,22 @@ def _decoy_delay(hits: int) -> float:
     return min(TARPIT_PER_HIT_S * hits, TARPIT_MAX_S) + random.uniform(JITTER_MIN_S, JITTER_MAX_S)
 
 
+#: Per-caller decoy-hit counters driving the tarpit. Module-level (one
+#: middleware instance exists) so tests can reset between scenarios.
+_HITS: dict[str, int] = {}
+
+
+def reset_maze_state() -> None:
+    """Clear tarpit counters. For tests."""
+    _HITS.clear()
+
+
 class MazeMiddleware:
     """Outermost layer: terminates decoy paths with cloned-from-real
     responses after jitter + tarpit delay; passes everything else on."""
 
     def __init__(self, app: Any) -> None:
         self.app = app
-        self._hits: dict[str, int] = {}
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
         if scope.get("type") != "http" or not get_settings().MAZE_ENABLED:
@@ -245,7 +254,7 @@ class MazeMiddleware:
 
         client = scope.get("client") or ("unknown", 0)
         ip = str(client[0])
-        hits = self._hits[ip] = self._hits.get(ip, 0) + 1
+        hits = _HITS[ip] = _HITS.get(ip, 0) + 1
 
         if decoy.honey:
             await _record_trip(scope, decoy, ip)
