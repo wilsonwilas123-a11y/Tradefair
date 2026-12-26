@@ -20,9 +20,10 @@ Rules every tool obeys:
   the user already sees in the app for their own data, and for public
   search exactly what the public storefront publishes (a stock *boolean*,
   never a count; cost never leaves the seller's side).
-* `get_order_status` is the only tool that accepts an identifier from the
-  conversation, and it re-checks entitlement (buyer or member of the
-  selling business) before returning anything; strangers get ``None``.
+* No tool accepts an identifier from the conversation: there is no
+  single-order lookup tool (F4 — the dormant one was removed, see the
+  registry note below), so a message naming an order number can only
+  ever surface the caller's *own* recent orders via `get_my_orders`.
 
 ``context.py`` builds the model's context exclusively by calling these
 tools; it contains no queries of its own (a test enforces that).
@@ -46,6 +47,12 @@ from app.modules.trade.models import Product
 #: Marketplace-wide counts change slowly; two minutes keeps "what's trending"
 #: honest without turning every question into four aggregate queries.
 PULSE_TTL_SECONDS = 120
+
+#: F5 small-cell floor for pulse counts. `region` is caller-supplied
+#: free text matched as a substring, so without a floor a crafted
+#: region can isolate counts of 1–4 and effectively name the only
+#: seller in a cell. Counts below this are reported as ``None``.
+MIN_PULSE_CELL = 5
 
 MAX_LISTINGS = 8
 MAX_SELLERS = 4
@@ -105,11 +112,20 @@ def reset_pulse_cache() -> None:
     _pulse_cache.clear()
 
 
+def _pulse_count(value: Any) -> Optional[int]:
+    """A pulse count, or ``None`` when the cell is too small to report (F5)."""
+    count = int(value or 0)
+    return count if count >= MIN_PULSE_CELL else None
+
+
 async def get_marketplace_pulse(
     db: AsyncSession, *, region: str = "", now: Optional[float] = None
 ) -> dict[str, Any]:
     """Public marketplace-wide counts (no user data): listings, sellers,
-    bulk deals, trending today. Cached two minutes; key includes region."""
+    bulk deals, trending today. Cached two minutes; key includes region.
+    Scalar counts below ``MIN_PULSE_CELL`` are suppressed to ``None`` (F5):
+    `region` is a caller-supplied substring, and tiny cells single out
+    individual sellers."""
     now = time.time() if now is None else now
     key = f"pulse:{region.strip().lower()}"
     cached = _cached_pulse(key, now)
@@ -158,9 +174,9 @@ async def get_marketplace_pulse(
     ).all()
 
     pulse = {
-        "active_listings": int(listings or 0),
-        "active_sellers": int(sellers or 0),
-        "listings_with_bulk_discount": int(bulk_deals or 0),
+        "active_listings": _pulse_count(listings),
+        "active_sellers": _pulse_count(sellers),
+        "listings_with_bulk_discount": _pulse_count(bulk_deals),
         "trending_today": [
             {"item": str(name)[:80], "orders": int(count or 0), "units": float(units or 0)}
             for name, count, units in trending
@@ -268,31 +284,6 @@ async def get_my_orders(db: AsyncSession, *, user_id: str) -> list[dict[str, Any
     ]
 
 
-async def get_order_status(db: AsyncSession, *, user_id: str, order_id: str) -> Optional[dict[str, Any]]:
-    """One order's status — only if the caller bought it or belongs to the
-    selling business. Any other caller (including a guessed/leaked order
-    id) gets None; the existence of the order is not confirmed."""
-    order = await db.get(Order, order_id)
-    if order is None:
-        return None
-    if order.buyer_id != user_id:
-        membership = await db.scalar(
-            select(BusinessMembership.id).where(
-                BusinessMembership.user_id == user_id,
-                BusinessMembership.business_id == order.business_id,
-                BusinessMembership.is_active.is_(True),
-            )
-        )
-        if membership is None:
-            return None
-    return {
-        "order": order.order_number,
-        "status": order.status,
-        "total": naira(order.total_minor),
-        "placed": _iso(order.created_at),
-    }
-
-
 async def _caller_businesses(db: AsyncSession, user_id: str) -> list[Business]:
     memberships = (
         await db.execute(
@@ -352,10 +343,12 @@ async def get_my_shop_summary(db: AsyncSession, *, user_id: str) -> list[dict[st
 
 #: The closed registry. Stage 2's tool-call validation checks attempted
 #: calls against exactly these names; nothing may be added at runtime.
+#: F4: the dormant single-order lookup was removed rather than kept
+#: registered-but-unused (AI Stage 5). Reintroduce a tool only in a stage
+#: that actually calls it, entitlement re-check and tests included.
 AI_TOOLS = {
     "get_my_orders": get_my_orders,
     "get_my_shop_summary": get_my_shop_summary,
-    "get_order_status": get_order_status,
     "search_public_listings": search_public_listings,
     "search_public_sellers": search_public_sellers,
     "get_marketplace_pulse": get_marketplace_pulse,

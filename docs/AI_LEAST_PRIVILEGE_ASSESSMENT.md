@@ -36,12 +36,12 @@ step-up on chat / refuse on relays), output filter (chat + relay scrub).
 
 | Tool | Fields emitted | Scope enforcement | Verdict |
 |---|---|---|---|
-| `get_marketplace_pulse` | aggregate counts; top-5 trending item names + order/unit counts (region substring filter applies to counts, not trending) | public-only query | Necessary; see F5 (small cells) |
+| `get_marketplace_pulse` | aggregate counts (floored below 5 → `null`, F5); top-5 trending item names + order/unit counts (region substring filter applies to counts, not trending) | public-only query | Necessary; small cells suppressed |
 | `search_public_listings` | item, category, unit, price, bulk_price, min_order, seller **name**, city/state, `in_stock` **bool** | public search service; no ids, no contact data, cost/stock-count never leave seller | Necessary, tight |
 | `search_public_sellers` | seller name, **seller_code**, listings count, location, tagline | public search service | Necessary; `seller_code` is a public storefront id by design |
 | `get_my_orders` | order_number, status, total, placed (≤5) | `buyer_id = user_id` in SQL; `user_id` server-injected | Necessary |
 | `get_my_shop_summary` | shop name, sales_count, revenue, **net_profit**, open_orders, **owed_to_shop**, low-stock names, top products (≤2 shops) | active-membership join in SQL | Necessary core; `net_profit`/receivables are candidates to trim (F3) |
-| `get_order_status` | same 4 fields as `get_my_orders` | entitlement re-checked (buyer or active member); strangers get `None` | **Dormant** — see F4 |
+| `get_order_status` | same 4 fields as `get_my_orders` | entitlement re-checked (buyer or active member); strangers get `None` | **Removed** — F4 |
 
 Context assembly (`context.py`): keywords ≤4, identifier-like tokens
 (UUID/hex/phone/`TF-…`) stripped before they can echo upstream; char
@@ -171,8 +171,21 @@ by design; just note it will appear in provider logs.
   `tests/test_ai_context_intent.py`.
 - **F6 ✅ fixed (with F3):** `trim_context` recomputes
   `includes_private` from what actually ships after dropping sections.
-- **Still open:** F4 (dormant `get_order_status`), F5 (pulse small
-  cells), F7 (provider retention terms), F8 (info).
+- **F4 ✅ fixed:** the dormant `get_order_status` tool was removed
+  from `tools.py` and the `AI_TOOLS` registry outright (not merely
+  unregistered). The registry comment records the reintroduction
+  criteria: a tool returns only in a stage that actually calls it,
+  entitlement re-check and tests included. Registry pinned at five
+  tools by `test_ai_tools.py`.
+- **F5 ✅ fixed:** pulse scalar counts (`active_listings`,
+  `active_sellers`, `listings_with_bulk_discount`) below
+  `MIN_PULSE_CELL` (5) are suppressed to `null` in
+  `get_marketplace_pulse`; a region substring matching nothing is a
+  suppressed zero-cell, indistinguishable from a small one. Trending
+  rows (product names + order/unit counts, not region-filtered) are
+  unchanged.
+- **Still open:** F7 (provider retention terms — contractual, not
+  code), F8 (info).
 
 ## Method & limits
 

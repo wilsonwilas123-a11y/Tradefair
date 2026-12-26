@@ -7,8 +7,10 @@ Pins the structural guarantees:
   no user identity at all, and no tool accepts arbitrary kwargs;
 - `context.py` performs no database access (no query construction) — every
   fact flows through `app.modules.ai.tools`;
-- cross-user isolation: orders, shop figures and single-order status are
-  scoped in SQL / membership checks, never by filtering afterwards;
+- cross-user isolation: orders and shop figures are scoped in SQL /
+  membership checks, never by filtering afterwards. (F4: the dormant
+  single-order lookup was removed from the registry — a tool exists
+  only when a code path calls it.);
 - field allowlists: public search never carries cost or stock counts,
   private tools return exactly the owner's own fields;
 - a crafted message (SQL fragments, another user's identifiers) cannot
@@ -36,12 +38,11 @@ BASE = "/api/v1/businesses"
 EXPECTED_TOOLS = {
     "get_my_orders",
     "get_my_shop_summary",
-    "get_order_status",
     "search_public_listings",
     "search_public_sellers",
     "get_marketplace_pulse",
 }
-USER_SCOPED = {"get_my_orders", "get_my_shop_summary", "get_order_status"}
+USER_SCOPED = {"get_my_orders", "get_my_shop_summary"}
 
 
 @pytest.fixture(autouse=True)
@@ -119,7 +120,7 @@ async def test_tools_return_only_the_callers_data(client, session_factory) -> No
     seller, biz, _item = await _shop(client, "08038120001", "Tool Shop")
     buyer = await register_verified(client, phone="08038120002", email="buyer@e.ng")
     stranger = await register_verified(client, phone="08038120003", email="stranger2@e.ng")
-    order_id = await _seed_order(
+    await _seed_order(
         session_factory, buyer_id=buyer["user"]["id"], business_id=biz["id"])
 
     async with session_factory() as db:
@@ -129,12 +130,6 @@ async def test_tools_return_only_the_callers_data(client, session_factory) -> No
         assert [o["order"] for o in buyer_orders] == ["TF-SECRET-99"]
         assert seller_orders == [] and stranger_orders == []
 
-        # Single-order status: buyer and owning-seller member yes; stranger no.
-        assert await AI_TOOLS["get_order_status"](db, user_id=buyer["user"]["id"], order_id=order_id)
-        assert await AI_TOOLS["get_order_status"](db, user_id=seller["user"]["id"], order_id=order_id)
-        assert await AI_TOOLS["get_order_status"](db, user_id=stranger["user"]["id"], order_id=order_id) is None
-        assert await AI_TOOLS["get_order_status"](db, user_id=buyer["user"]["id"], order_id="no-such-id") is None
-
         seller_shops = await AI_TOOLS["get_my_shop_summary"](db, user_id=seller["user"]["id"])
         assert [s["shop"] for s in seller_shops] == ["Tool Shop"]
         assert await AI_TOOLS["get_my_shop_summary"](db, user_id=stranger["user"]["id"]) == []
@@ -143,15 +138,12 @@ async def test_tools_return_only_the_callers_data(client, session_factory) -> No
 async def test_tool_outputs_carry_only_allowlisted_fields(client, session_factory) -> None:
     seller, biz, _item = await _shop(client, "08038120011", "Field Shop")
     buyer = await register_verified(client, phone="08038120012", email="buyer2@e.ng")
-    order_id = await _seed_order(
+    await _seed_order(
         session_factory, buyer_id=buyer["user"]["id"], business_id=biz["id"], number="TF-FIELDS-01")
 
     async with session_factory() as db:
         order_row = (await AI_TOOLS["get_my_orders"](db, user_id=buyer["user"]["id"]))[0]
         assert set(order_row) == {"order", "status", "total", "placed"}
-        status_row = await AI_TOOLS["get_order_status"](db, user_id=buyer["user"]["id"], order_id=order_id)
-        assert set(status_row) == {"order", "status", "total", "placed"}
-
         shop = (await AI_TOOLS["get_my_shop_summary"](db, user_id=seller["user"]["id"]))[0]
         assert set(shop) == {"shop", "date", "sales_count", "revenue", "net_profit",
                              "open_orders", "owed_to_shop", "low_stock", "top_products_today"}
@@ -163,6 +155,33 @@ async def test_tool_outputs_carry_only_allowlisted_fields(client, session_factor
         dumped = json.dumps(listings)
         assert "cost" not in dumped and "on_hand" not in dumped
         assert isinstance(listings[0]["in_stock"], bool)  # a boolean, never a stock count
+
+
+# ------------------------------------------------------------------ pulse floor ----
+
+
+async def test_pulse_counts_below_the_small_cell_floor_are_suppressed(client, session_factory) -> None:
+    """F5: `region` is caller free text (a substring match), so a count of
+    1–4 would effectively name the only sellers in the cell. Below the
+    floor the count is None; at the floor it reports normally."""
+    for index in range(4):
+        await _shop(client, f"0803812004{index + 1}", f"Floor Shop {index + 1}")
+    async with session_factory() as db:
+        small = await AI_TOOLS["get_marketplace_pulse"](db)
+    assert small["active_listings"] is None
+    assert small["active_sellers"] is None
+    assert small["listings_with_bulk_discount"] is None
+
+    await _shop(client, "08038120045", "Floor Shop 5")
+    ctx.reset_pulse_cache()  # the four-shop pulse is cached for two minutes
+    async with session_factory() as db:
+        pulse = await AI_TOOLS["get_marketplace_pulse"](db)
+        regional = await AI_TOOLS["get_marketplace_pulse"](db, region="Nowhereville")
+    assert pulse["active_listings"] == 5
+    assert pulse["active_sellers"] == 5
+    assert pulse["listings_with_bulk_discount"] == 5
+    # A region substring matching nothing is a zero cell: suppressed, not "0".
+    assert regional["active_sellers"] is None
 
 
 # ------------------------------------------------------- crafted messages ----

@@ -345,7 +345,9 @@ async def test_pulse_counts_are_cached_for_two_minutes(client, monkeypatch, sess
         assert cached is first or cached == first
         later = await ctx.marketplace_pulse(db, now=1_000.0 + ctx.PULSE_TTL_SECONDS + 1)
         assert later["active_listings"] == first["active_listings"]
-        assert first["active_listings"] >= 1
+        # The test catalogue has one shop — below the F5 small-cell floor, so
+        # the count is suppressed to None rather than reported as 1.
+        assert first["active_listings"] is None
         assert ctx.PULSE_TTL_SECONDS == 120
 
 
