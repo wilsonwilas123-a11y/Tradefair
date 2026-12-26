@@ -279,6 +279,17 @@ class Settings(BaseSettings):
     # Legit traffic never touches them (proven by tests); flip off only as an
     # emergency kill-switch for the layer itself.
     MAZE_ENABLED: bool = True
+    # Maze tuning (app/core/maze.py, read at use time): jitter/tarpit shape,
+    # twin-clone cache lifetime + timeout, and the first-trip auto-block TTL
+    # in hours. Defaults are the pre-Step-6 hardcoded values; raise the
+    # block TTL only with care - it doubles as the false-positive window.
+    MAZE_JITTER_MIN_SECONDS: float = 0.015
+    MAZE_JITTER_MAX_SECONDS: float = 0.080
+    MAZE_TARPIT_PER_HIT_SECONDS: float = 0.06
+    MAZE_TARPIT_MAX_SECONDS: float = 1.0
+    MAZE_CLONE_TTL_SECONDS: float = 60.0
+    MAZE_CLONE_TIMEOUT_SECONDS: float = 3.0
+    MAZE_FIRST_BLOCK_HOURS: int = 24
 
     # --- Security alerts (Telegram) -----------------------------------------
     # app/core/alerts.py: honeytoken trips, maze auto-blocks and behavioral

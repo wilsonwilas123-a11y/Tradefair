@@ -70,17 +70,11 @@ from app.core.time import utc_now
 
 log = logging.getLogger("tradefair.maze")
 
-JITTER_MIN_S = 0.015
-JITTER_MAX_S = 0.080
-TARPIT_PER_HIT_S = 0.06
-TARPIT_MAX_S = 1.0
-CLONE_TTL_S = 60.0
-CLONE_TIMEOUT_S = 3.0
+# Tuning knobs (jitter/tarpit shape, clone TTL + timeout, first-block TTL)
+# live in app/core/config.py as MAZE_* settings and are read at use time,
+# so ops can retune without a code change. Defaults preserve the
+# pre-Step-6 behaviour exactly (pinned by tests/test_maze_config.py).
 
-#: Step 3 auto-block: a first honeytoken trip blocks for this long, then
-#: auto-expires (false positives self-heal); a repeat trip after expiry
-#: escalates to held-until-admin-unblocks. See _apply_block.
-FIRST_BLOCK_TTL = timedelta(hours=24)
 
 _TWIN_LISTINGS = ("GET", "/api/v1/marketplace/listings")
 _TWIN_ME = ("GET", "/api/v1/auth/me")
@@ -228,7 +222,8 @@ async def _call_inner(app: Any, method: str, path: str) -> tuple[int, list[tuple
         "client": ("127.0.0.1", 0), "server": ("internal", 80),
     }
     try:
-        await asyncio.wait_for(app(scope, receive, send), timeout=CLONE_TIMEOUT_S)
+        await asyncio.wait_for(app(scope, receive, send),
+                           timeout=get_settings().MAZE_CLONE_TIMEOUT_SECONDS)
     except Exception:  # noqa: BLE001 - cloning must never break the decoy response
         return None
     start = next((m for m in messages if m["type"] == "http.response.start"), None)
@@ -245,7 +240,8 @@ async def _clone_twin(app: Any, twin: tuple[str, str]) -> tuple[int, list[tuple[
         return cached[1], cached[2], cached[3]
     cloned = await _call_inner(app, twin[0], twin[1])
     if cloned is not None:
-        _CLONE_CACHE[twin] = (now + CLONE_TTL_S, cloned[0], cloned[1], cloned[2])
+        _CLONE_CACHE[twin] = (now + get_settings().MAZE_CLONE_TTL_SECONDS,
+                            cloned[0], cloned[1], cloned[2])
     return cloned
 
 
@@ -344,7 +340,7 @@ async def _apply_block(
     block = MazeBlock(
         subject_key=key, subject_kind=kind, user_id=user_id, trip_path=path,
         trip_count=1, escalated=escalated,
-        expires_at=None if escalated else now + FIRST_BLOCK_TTL)
+        expires_at=None if escalated else now + timedelta(hours=get_settings().MAZE_FIRST_BLOCK_HOURS))
     db.add(block)
     await db.commit()
     log.warning("maze auto-block created: subject=%s escalated=%s", key, escalated)
@@ -416,7 +412,11 @@ async def _blocked_now(scope: dict, ip: str) -> bool:
 def _decoy_delay(hits: int) -> float:
     """Tarpit (grows with this caller's decoy hits, capped) + uniform
     15–80 ms jitter so no timing signature separates fake from real."""
-    return min(TARPIT_PER_HIT_S * hits, TARPIT_MAX_S) + random.uniform(JITTER_MIN_S, JITTER_MAX_S)
+    settings = get_settings()
+    lo, hi = sorted((settings.MAZE_JITTER_MIN_SECONDS, settings.MAZE_JITTER_MAX_SECONDS))
+    return (min(settings.MAZE_TARPIT_PER_HIT_SECONDS * hits,
+                settings.MAZE_TARPIT_MAX_SECONDS)
+            + random.uniform(lo, hi))
 
 
 #: Per-caller decoy-hit counters driving the tarpit. Module-level (one
