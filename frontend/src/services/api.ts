@@ -1206,11 +1206,19 @@ class APIService {
    *  so signing timestamps stay inside the server's validity window even when
    *  the phone clock is skewed. */
   private serverTimeOffsetMs = 0;
+  private sessionExpiredHandler: (() => void) | null = null;
+  private sessionExpiredNotified = false;
+  private suppressSessionExpired = false;
   /** Whose purchases the outbox is holding. Set by App from the session user. */
   private actorId: string | null = null;
 
+  setSessionExpiredHandler(handler: (() => void) | null): void {
+    this.sessionExpiredHandler = handler;
+  }
+
   private async saveAuth(response: AuthResponse): Promise<void> {
     this.accessToken = response.access_token;
+    this.sessionExpiredNotified = false;
     if (response.signing_key) this.signingKey = response.signing_key;
     if (response.signing_key_id) this.signingKeyId = response.signing_key_id;
     await Promise.all([
@@ -1316,6 +1324,16 @@ class APIService {
           return this.refreshTokens().then((ok) =>
             ok ? this.client.request(config) : Promise.reject(error),
           );
+        }
+        const request = error.config;
+        const reqUrl = request?.url ?? '';
+        const credentialExchange = /^\/auth\/(?:login|oauth\/login|register|refresh|sessions\/)/.test(reqUrl);
+        const sentAuthorization = request?.headers?.Authorization;
+        if (error.response?.status === 401 && sentAuthorization && !credentialExchange &&
+            !this.suppressSessionExpired && !this.sessionExpiredNotified &&
+            sentAuthorization === `Bearer ${this.accessToken}`) {
+          this.sessionExpiredNotified = true;
+          this.sessionExpiredHandler?.();
         }
         return Promise.reject(error);
       }
@@ -1500,16 +1518,20 @@ class APIService {
   async logout(): Promise<void> {
     const sessionId = await SecureStore.getItemAsync('tradefair_session_id');
     if (sessionId && this.accessToken) {
+      this.suppressSessionExpired = true;
       try {
         await this.client.delete(`/auth/sessions/${sessionId}`);
       } catch {
         // Always clear local credentials even when the server cannot be reached.
+      } finally {
+        this.suppressSessionExpired = false;
       }
     }
     this.accessToken = null;
     this.signingKey = null;
     this.signingKeyId = null;
     this.serverTimeOffsetMs = 0;
+    this.sessionExpiredNotified = false;
     await Promise.all([
       SecureStore.deleteItemAsync('tradefair_access_token'),
       SecureStore.deleteItemAsync('tradefair_refresh_token'),
@@ -1557,7 +1579,7 @@ class APIService {
     return this.refreshInFlight;
   }
 
-  async restoreSession(): Promise<User | null> {
+  async restoreSession(options: { requirePasswordUnlock?: boolean } = {}): Promise<User | null> {
     this.accessToken = await SecureStore.getItemAsync('tradefair_access_token');
     this.signingKey = await SecureStore.getItemAsync('tradefair_signing_key');
     this.signingKeyId = await SecureStore.getItemAsync('tradefair_signing_key_id');
@@ -1566,6 +1588,7 @@ class APIService {
       const response = await this.client.get<User>('/auth/me');
       return response.data;
     } catch {
+      if (options.requirePasswordUnlock) return null;
       const refreshToken = await SecureStore.getItemAsync('tradefair_refresh_token');
       if (!refreshToken) {
         await this.logout();

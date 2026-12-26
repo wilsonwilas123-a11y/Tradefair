@@ -170,7 +170,7 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
         </TouchableOpacity>
       </View>
     </ScrollView>
-    <MarketNavigation selected="Business" onSelect={selectTab} onLanguagePress={() => go('LanguageSettings')} />
+    <MarketNavigation selected="Business" onSelect={selectTab} businessId={businessId} onAssistant={() => go('Assistant')} />
     </KeyboardAvoidingView>
   </SafeAreaView>;
 }

@@ -26,6 +26,7 @@ seller_router = APIRouter(prefix="/businesses/{business_id}", tags=["Marketplace
 @public_router.get("/listings")
 async def search_listings(
     q: str | None = Query(default=None, max_length=80),
+    product_only: bool = False,
     category: str | None = Query(default=None, max_length=80),
     state: str | None = Query(default=None, max_length=60),
     city: str | None = Query(default=None, max_length=80),
@@ -40,7 +41,7 @@ async def search_listings(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     return await service.search_listings(
-        db, q=q, category=category, state=state, city=city, seller_code=seller_code,
+        db, q=q, product_only=product_only, category=category, state=state, city=city, seller_code=seller_code,
         min_price=min_price, max_price=max_price, wholesale=wholesale, in_stock=in_stock,
         sort=sort, limit=limit, offset=offset)
 

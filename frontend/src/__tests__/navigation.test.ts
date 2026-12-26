@@ -110,8 +110,13 @@ describe('dashboard navigation', () => {
 
   it('registers AI settings for signed-in buyer and business profiles', () => {
     expect(registered.has('AISettings')).toBe(true);
+    // Business-profile entry on the marketplace screen; the buyer entry
+    // moved to the profile hub when the buyer screens were split into
+    // My Profile / Account & Settings / Subscription.
     const marketplace = screenSource('src/screens/MarketplaceScreen.tsx');
-    expect(matches(marketplace, /navigation\.navigate\('AISettings'\)/g).length).toBe(2);
+    const buyerHub = screenSource('src/screens/BuyerProfileHub.tsx');
+    expect(matches(marketplace, /navigation\.navigate\('AISettings'\)/g).length).toBe(1);
+    expect(matches(buyerHub, /navigation\.navigate\('AISettings'\)/g).length).toBe(1);
     expect(APP).toContain('<Stack.Screen key="AISettings" name="AISettings"');
   });
 

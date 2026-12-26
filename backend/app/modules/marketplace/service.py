@@ -104,6 +104,7 @@ async def search_listings(
     db: AsyncSession, *, q: str | None, category: str | None, state: str | None,
     city: str | None, seller_code: str | None, min_price: int | None, max_price: int | None,
     wholesale: bool | None, in_stock: bool | None, sort: str, limit: int, offset: int,
+    product_only: bool = False,
 ) -> dict[str, Any]:
     stock = (
         select(StockMovement.product_id.label("pid"), func.sum(StockMovement.quantity).label("qty"))
@@ -136,12 +137,16 @@ async def search_listings(
     )
     if q:
         pat = like_pattern(q.strip())
-        stmt = stmt.where(or_(
+        terms = [
             Product.name.ilike(pat, escape=LIKE_ESCAPE),
             Product.category.ilike(pat, escape=LIKE_ESCAPE),
             Listing.description.ilike(pat, escape=LIKE_ESCAPE),
-            Business.name.ilike(pat, escape=LIKE_ESCAPE),
-        ))
+        ]
+        if not product_only:
+            terms.extend((Business.name.ilike(pat, escape=LIKE_ESCAPE),
+                          Business.city.ilike(pat, escape=LIKE_ESCAPE),
+                          Business.state.ilike(pat, escape=LIKE_ESCAPE)))
+        stmt = stmt.where(or_(*terms))
     if category:
         stmt = stmt.where(func.lower(Product.category) == category.strip().lower())
     if state:
@@ -245,7 +250,10 @@ async def search_sellers(db: AsyncSession, *, q: str | None, state: str | None, 
         pat = like_pattern(q.strip())
         stmt = stmt.where(or_(Business.name.ilike(pat, escape=LIKE_ESCAPE),
                               Business.tagline.ilike(pat, escape=LIKE_ESCAPE),
-                              Business.category.ilike(pat, escape=LIKE_ESCAPE)))
+                              Business.seller_code.ilike(pat, escape=LIKE_ESCAPE),
+                              Business.category.ilike(pat, escape=LIKE_ESCAPE),
+                              Business.city.ilike(pat, escape=LIKE_ESCAPE),
+                              Business.state.ilike(pat, escape=LIKE_ESCAPE)))
     if state:
         stmt = stmt.where(func.lower(Business.state) == state.strip().lower())
     if city:
