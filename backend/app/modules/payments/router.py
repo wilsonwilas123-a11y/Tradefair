@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.age_policy import require_service_access
+from app.core.attestation import PAYOUT_ACCOUNT_ACTION, require_attestation
 from app.core.deps import BusinessContext, get_current_user, require_admin, require_business_access
 from app.db.session import get_db
 from app.modules.auth.models import User
@@ -48,6 +49,10 @@ async def put_payout(payload: PayoutIn, ctx: BusinessContext = Depends(require_b
     # Directing money to a bank account is an adult service in
     # strict-age countries — 18+, or a verified parent/guardian consent.
     await require_service_access(db, user, "payout_account")
+    # Redirecting payouts is the highest-value account-takeover target:
+    # under enforcement it demands its own fresh device-attestation grant
+    # (a checkout grant does not transfer). No-op until ATTESTATION_REQUIRED.
+    await require_attestation(db, user, PAYOUT_ACCOUNT_ACTION)
     return await service.set_payout_account(db, ctx.business, payload.bank_code, payload.account_number)
 
 
