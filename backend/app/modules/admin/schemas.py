@@ -70,3 +70,18 @@ class AdminTwoFactorVerifyIn(BaseModel):
 class AdminTwoFactorChallengeOut(BaseModel):
     challenge: str
     expires_in: int
+
+
+class MazeBlockOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    subject_key: str
+    subject_kind: str
+    user_id: str | None
+    trip_path: str
+    trip_count: int
+    escalated: bool
+    created_at: datetime
+    expires_at: datetime | None
+    unblocked_at: datetime | None

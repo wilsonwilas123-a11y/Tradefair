@@ -12,6 +12,7 @@ from app.modules.admin.schemas import (
     AdminTwoFactorVerifyIn,
     FeatureSwitchOut,
     FeatureSwitchUpdate,
+    MazeBlockOut,
     SecurityEventOut,
 )
 from app.modules.auth.models import User
@@ -132,3 +133,22 @@ async def disable_two_factor(
     # require_admin verifies the header as the active access challenge; the body
     # code is independently consumed to protect the security-setting mutation.
     await service.disable_two_factor(db, actor, payload.code)
+
+
+@router.get("/maze/blocks", response_model=list[MazeBlockOut])
+async def get_maze_blocks(
+    _: User = Depends(require_admin), db: AsyncSession = Depends(get_db)
+) -> list[MazeBlockOut]:
+    """Active honeytoken auto-blocks (maze Step 3) awaiting manual review."""
+    return [MazeBlockOut.model_validate(row) for row in await service.list_maze_blocks(db)]
+
+
+@router.post("/maze/blocks/{block_id}/unblock", response_model=MazeBlockOut)
+async def unblock_maze_block(
+    block_id: str,
+    actor: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> MazeBlockOut:
+    """Clear one auto-block (the until-unblocked escalation release)."""
+    return MazeBlockOut.model_validate(
+        await service.unblock_maze_block(db, actor, block_id))

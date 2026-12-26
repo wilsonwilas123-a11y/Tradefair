@@ -126,7 +126,7 @@ async def test_non_honey_decoy_hit_is_not_logged_as_trip(client, session_factory
 # ----------------------------------------------------------------- sweep ----
 
 
-async def test_scanner_sweep_sees_maze_not_map(client) -> None:
+async def test_scanner_sweep_sees_maze_not_map(client, client_at) -> None:
     owner = await register_verified(client, phone="08065550002", email="maze-sweep@example.com")
     statuses = {}
     for decoy in DECOYS.values():
@@ -136,10 +136,15 @@ async def test_scanner_sweep_sees_maze_not_map(client) -> None:
     twin_decoys = [d for d in DECOYS.values() if d.kind == "twin"]
     assert all(statuses[(d.method, d.path)] == 200 for d in data_decoys)
     assert all(statuses[(d.method, d.path)] == 401 for d in twin_decoys)
-    # Controls the maze does not know remain honest 404s, real public
-    # surface is exactly as before.
-    assert (await client.get("/api/v1/zzz-not-real")).status_code == 404
-    assert (await client.get(LISTINGS)).status_code == 200
-    me = await client.get(ME, headers={"Authorization": f"Bearer {owner['access_token']}"})
-    assert me.status_code == 200
+    # The sweep tripped honeytokens, so THIS caller is now auto-blocked
+    # (Step 3): real routes refuse 403 - decoys above already proved
+    # unaffected. Controls the maze does not know remain honest 404s and
+    # the real public surface is exactly as before - for a caller that
+    # never touched the maze.
+    assert (await client.get("/api/v1/zzz-not-real")).status_code == 403
+    async with client_at("127.0.0.2") as clean:
+        assert (await clean.get("/api/v1/zzz-not-real")).status_code == 404
+        assert (await clean.get(LISTINGS)).status_code == 200
+        me = await clean.get(ME, headers={"Authorization": f"Bearer {owner['access_token']}"})
+        assert me.status_code == 200
     _ = PASSWORD  # register_verified already exercised the credential flow

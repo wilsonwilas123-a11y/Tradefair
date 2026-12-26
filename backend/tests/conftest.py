@@ -129,6 +129,27 @@ async def client(
         yield async_client
 
 
+@pytest.fixture
+def client_at(session_factory: async_sessionmaker[AsyncSession]):
+    """Factory for extra clients whose requests arrive from a chosen
+    source IP (ASGITransport ``client=``). The default test client
+    shares one IP across a whole test - exactly the shared-NAT case
+    maze/block policies must distinguish from a second caller."""
+    def _make(ip: str) -> AsyncClient:
+        app = create_app()
+        app.state.session_factory = session_factory
+
+        async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
+            async with session_factory() as session:
+                yield session
+
+        app.dependency_overrides[get_db] = override_get_db
+        transport = ASGITransport(app=app, client=(ip, 50000))
+        return AsyncClient(transport=transport, base_url="http://test")
+
+    return _make
+
+
 # Fixed OTP for tests: app.modules.auth.service.secrets.randbelow is patched so
 # the code is deterministic without reading it out of the response (the API
 # deliberately never returns it).

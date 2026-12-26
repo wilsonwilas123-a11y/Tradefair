@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, JSON, String, Text, false, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, false, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.time import utc_now
@@ -73,4 +73,40 @@ class SecurityEvent(Base):
     ip_address: Mapped[str] = mapped_column(String(64), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utc_now, server_default=func.now(), nullable=False
+    )
+
+
+class MazeBlock(Base):
+    """One honeytoken auto-block episode (maze Step 3): the tripping
+    subject is refused real routes while the block is active, while
+    decoys keep responding to it. Subject is the verified account
+    (`user:<id>`) when the trip rode a valid token, else the network
+    fallback (`ip:<addr>`) - the only identity an unauthenticated
+    scanner leaves behind. First trip expires after 24h; a repeat trip
+    after expiry (or after an admin unblock) escalates to
+    `expires_at IS NULL` - held until an admin clears it. The admin
+    surface lists these for manual review."""
+
+    __tablename__ = "maze_blocks"
+    __table_args__ = (Index("ix_maze_blocks_subject_key", "subject_key"),)
+
+    id: Mapped[str] = mapped_column(
+        String(36), primary_key=True, default=lambda: str(uuid4())
+    )
+    subject_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    subject_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    user_id: Mapped[str | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    trip_path: Mapped[str] = mapped_column(String(512), nullable=False)
+    trip_count: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    escalated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=func.now(), nullable=False
+    )
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    unblocked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )

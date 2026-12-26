@@ -24,10 +24,17 @@ Step 1 — response fidelity (this module's current contract):
   or alter a real endpoint.
 
 Honeytoken hits (decoys marked ``honey=True``) are written to the
-admin security-event feed immediately. Blocking, persistent offender
-state, a parallel fake universe and external alerts are deliberate
-later steps (see docs/MAZE.md) — nothing here blocks anyone yet, and
-no non-honey decoy traffic ever will on its own.
+admin security-event feed immediately AND auto-block the caller
+(Step 3): the subject - a verified account (`user:<id>`) when the trip
+rode a token, else the network fallback (`ip:<addr>`) for
+unauthenticated scanners - is refused real routes from a persistent
+`maze_blocks` row (one indexed lookup per real request, fail-open).
+First trip auto-expires after 24h so a false positive self-heals; a
+repeat trip after expiry (or after an admin unblock) escalates to
+held-until-admin-unblocks, cleared via the admin surface. Decoys keep
+responding to a blocked caller - only real routes refuse. A parallel
+fake universe and external alerts remain deliberate later steps; no
+non-honey decoy traffic ever blocks anyone.
 
 Honest limit: the real app binary contains the real routes, so the
 maze cannot hide them from a targeted attacker holding the app. It
@@ -44,9 +51,14 @@ import random
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from sqlalchemy import select
+
 from app.core.config import get_settings
+from app.core.security import ACCESS, decode_token
+from app.core.time import utc_now
 
 log = logging.getLogger("tradefair.maze")
 
@@ -56,6 +68,11 @@ TARPIT_PER_HIT_S = 0.06
 TARPIT_MAX_S = 1.0
 CLONE_TTL_S = 60.0
 CLONE_TIMEOUT_S = 3.0
+
+#: Step 3 auto-block: a first honeytoken trip blocks for this long, then
+#: auto-expires (false positives self-heal); a repeat trip after expiry
+#: escalates to held-until-admin-unblocks. See _apply_block.
+FIRST_BLOCK_TTL = timedelta(hours=24)
 
 _TWIN_LISTINGS = ("GET", "/api/v1/marketplace/listings")
 _TWIN_ME = ("GET", "/api/v1/auth/me")
@@ -200,9 +217,91 @@ def _with_content_length(headers: list[tuple[bytes, bytes]], length: int) -> lis
     return out
 
 
+def _aware(value: datetime) -> datetime:
+    """SQLite hands back naive datetimes; domain code speaks aware UTC."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def _bearer_subject(scope: dict) -> str | None:
+    """Verified account id from the bearer access token, or None.
+
+    Mirrors app/core/behavioral.py: an unverified or non-access token
+    attributes the request to nobody - route auth refuses it anyway,
+    and a forged `sub` must never frame an account."""
+    auth = ""
+    for key, value in scope.get("headers") or []:
+        if key == b"authorization":
+            auth = value.decode("latin-1")
+            break
+    if not auth.lower().startswith("bearer "):
+        return None
+    try:
+        claims = decode_token(auth[7:].strip())
+    except Exception:  # noqa: BLE001 - any decode failure means unattributed
+        return None
+    if claims.get("type") != ACCESS:
+        return None
+    subject = claims.get("sub")
+    return str(subject) if subject else None
+
+
+def _request_subjects(scope: dict, ip: str) -> list[tuple[str, str, str | None]]:
+    """Block-subject candidates for this request, strongest first:
+    (kind, key, user_id). The verified account when a valid token rides
+    along - the padlock binds devices per session and sessions rotate
+    at every login, so the account is the stable session/device
+    identity an edge layer can hold a repeat offender to. The
+    `ip:<addr>` fallback always joins enforcement matching (a block
+    from an unauthenticated trip still catches that caller's later
+    authenticated requests from the same network), but a block is only
+    ever CREATED for the strongest subject present - an authenticated
+    trip never punishes the caller's whole network."""
+    subjects: list[tuple[str, str, str | None]] = []
+    sub = _bearer_subject(scope)
+    if sub:
+        subjects.append(("user", f"user:{sub}", sub))
+    subjects.append(("ip", f"ip:{ip}", None))
+    return subjects
+
+
+def _is_active(block: Any, now: datetime) -> bool:
+    return block.unblocked_at is None and (
+        block.expires_at is None or _aware(block.expires_at) > now)
+
+
+async def _apply_block(
+    db: Any, *, kind: str, key: str, user_id: str | None, path: str
+) -> None:
+    """One honeytoken trip -> block policy (Step 3), in the caller's
+    session: an already-active block just counts the trip (its expiry
+    never moves, so a shared-network accident cannot roll forever); a
+    prior episode that expired or was admin-unblocked escalates to
+    held-until-unblocked; otherwise a fresh 24h block."""
+    from app.modules.admin.models import MazeBlock
+
+    now = utc_now()
+    rows = (await db.scalars(
+        select(MazeBlock).where(MazeBlock.subject_key == key)
+        .order_by(MazeBlock.created_at.desc()))).all()
+    active = next((b for b in rows if _is_active(b, now)), None)
+    if active is not None:
+        active.trip_count += 1
+        active.trip_path = path
+        await db.commit()
+        return
+    escalated = bool(rows)  # any prior episode: expired or admin-cleared
+    db.add(MazeBlock(
+        subject_key=key, subject_kind=kind, user_id=user_id, trip_path=path,
+        trip_count=1, escalated=escalated,
+        expires_at=None if escalated else now + FIRST_BLOCK_TTL))
+    await db.commit()
+    log.warning("maze auto-block created: subject=%s escalated=%s", key, escalated)
+
+
 async def _record_trip(scope: dict, decoy: Decoy, ip: str) -> None:
-    """Honeytoken hit → admin security feed (best-effort, mirrors the
-    signing checker's _flag: a failed insert never changes the response)."""
+    """Honeytoken hit -> admin security feed + auto-block (Step 3).
+    Best-effort throughout, mirroring the signing checker's `_flag`:
+    a failed insert never changes the decoy response."""
     log.warning("maze honeytoken trip: method=%s path=%s ip=%s", decoy.method, decoy.path, ip)
     try:
         from app.db.session import AsyncSessionLocal
@@ -210,14 +309,37 @@ async def _record_trip(scope: dict, decoy: Decoy, ip: str) -> None:
 
         app = scope.get("app")
         factory = getattr(getattr(app, "state", None), "session_factory", None) or AsyncSessionLocal
+        kind, key, user_id = _request_subjects(scope, ip)[0]
         async with factory() as db:
             db.add(SecurityEvent(
                 reason="maze_honeytoken", method=decoy.method, path=decoy.path,
-                user_id=None, ip_address=ip,
+                user_id=user_id, ip_address=ip,
             ))
             await db.commit()
-    except Exception as exc:  # noqa: BLE001 - logging must never break the response
+            await _apply_block(db, kind=kind, key=key, user_id=user_id, path=decoy.path)
+    except Exception as exc:  # noqa: BLE001 - recording must never break the response
         log.warning("maze trip recording failed: %s", exc)
+
+
+async def _blocked_now(scope: dict, ip: str) -> bool:
+    """True when any subject candidate has a live auto-block. Fail-open:
+    enforcement trouble degrades to plain passthrough - the maze must
+    never take the real app down with it."""
+    try:
+        from app.db.session import AsyncSessionLocal
+        from app.modules.admin.models import MazeBlock
+
+        subjects = _request_subjects(scope, ip)
+        app = scope.get("app")
+        factory = getattr(getattr(app, "state", None), "session_factory", None) or AsyncSessionLocal
+        now = utc_now()
+        async with factory() as db:
+            rows = (await db.scalars(select(MazeBlock).where(
+                MazeBlock.subject_key.in_([key for _, key, _ in subjects])))).all()
+        return any(_is_active(b, now) for b in rows)
+    except Exception as exc:  # noqa: BLE001 - fail open, see docstring
+        log.warning("maze block check failed (failing open): %s", exc)
+        return False
 
 
 def _decoy_delay(hits: int) -> float:
@@ -249,6 +371,19 @@ class MazeMiddleware:
             return
         decoy = DECOYS.get((scope.get("method", "GET"), scope.get("path", "")))
         if decoy is None:
+            # Real route: a live auto-block refuses it here, before any
+            # inner layer spends anything. Decoy paths never reach this
+            # branch, so a blocked caller keeps receiving maze - never
+            # real data, and never a signal that the maze noticed.
+            if scope.get("path", "").startswith("/api/v1/"):
+                client = scope.get("client") or ("unknown", 0)
+                if await _blocked_now(scope, str(client[0])):
+                    body = b'{"detail":"Forbidden"}'
+                    await send({"type": "http.response.start", "status": 403,
+                                "headers": [(b"content-type", b"application/json"),
+                                            (b"content-length", str(len(body)).encode())]})
+                    await send({"type": "http.response.body", "body": body})
+                    return
             await self.app(scope, receive, send)
             return
 

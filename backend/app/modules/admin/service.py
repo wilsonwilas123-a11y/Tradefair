@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import get_settings
 from app.core.rate_limit import login_attempt_limiter
 from app.core.time import utc_now
-from app.modules.admin.models import FeatureSwitch, PlatformAdminAudit, SecurityEvent
+from app.modules.admin.models import FeatureSwitch, MazeBlock, PlatformAdminAudit, SecurityEvent
 from app.modules.auth.models import User
 from app.modules.businesses.models import Business
 
@@ -374,3 +374,31 @@ async def disable_two_factor(db: AsyncSession, actor: User, code: str) -> None:
         entity_id=actor.id, detail={},
     )
     await db.commit()
+
+
+async def list_maze_blocks(db: AsyncSession) -> list[MazeBlock]:
+    """Currently-active honeytoken auto-blocks (maze Step 3), newest
+    first - the manual-review queue behind the security feed."""
+    now = utc_now()
+    rows = (await db.scalars(
+        select(MazeBlock)
+        .where(MazeBlock.unblocked_at.is_(None))
+        .where(or_(MazeBlock.expires_at.is_(None), MazeBlock.expires_at > now))
+        .order_by(MazeBlock.created_at.desc(), MazeBlock.id.desc())
+    )).all()
+    return list(rows)
+
+
+async def unblock_maze_block(db: AsyncSession, actor: User, block_id: str) -> MazeBlock:
+    block = await db.get(MazeBlock, block_id)
+    if block is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Block not found.")
+    if block.unblocked_at is None:
+        block.unblocked_at = utc_now()
+        await append_audit(
+            db, actor, action="maze_block.unblocked", entity_type="maze_block",
+            entity_id=block.id, detail={"subject_key": block.subject_key},
+        )
+        await db.commit()
+        await db.refresh(block)
+    return block
