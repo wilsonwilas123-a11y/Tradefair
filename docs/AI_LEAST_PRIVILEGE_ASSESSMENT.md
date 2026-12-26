@@ -184,8 +184,15 @@ by design; just note it will appear in provider logs.
   suppressed zero-cell, indistinguishable from a small one. Trending
   rows (product names + order/unit counts, not region-filtered) are
   unchanged.
-- **Still open:** F7 (provider retention terms — contractual, not
-  code), F8 (info).
+- **F7 ✅ checklist drafted:** `docs/AI_PROVIDER_REQUIREMENTS.md`
+  turns the provider-side assumptions (audio deletion, no header/body
+  logging, no training, sub-processor flow-down, ≤48 h incident
+  notice, relay-token verification spec) into R1–R16 requirements
+  with a 17-row evidence checklist and sign-off block. Execution —
+  sending it, collecting evidence, signatures — is an owner action
+  with the provider; re-verify on provider/model changes.
+- **F8 (info):** `client_reference` pass-through; noted in the
+  provider checklist's data inventory. No action.
 
 ## Method & limits
 
