@@ -26,7 +26,7 @@ from app.core.request_signing import (
     HEADER_SIGNATURE,
     HEADER_TIMESTAMP,
     candidate_signing_keys,
-    compute_signature,
+    compute_signature_v2,
     decode_unverified_claims,
     decrypt_signing_lock,
     derive_user_signing_key,
@@ -49,12 +49,18 @@ def _configure_v2(monkeypatch) -> None:
 
 
 def _signed(token: str, key: str, method: str = "GET", path: str = ME) -> dict:
+    # Models the current client: v2 canonical (query covered) for every
+    # lock. The server enforces a canonical floor — a v2+ lock used with
+    # the v1 canonical is refused as a downgrade (see
+    # test_adversarial_stage2_signing) — so signing v1 here, as this
+    # helper once did, no longer represents any shipped build.
     ts, nonce = int(time.time()), uuid.uuid4().hex
     return {
         "Authorization": f"Bearer {token}",
         HEADER_TIMESTAMP: str(ts),
         HEADER_NONCE: nonce,
-        HEADER_SIGNATURE: compute_signature(key, method, path, ts, nonce, b""),
+        HEADER_SIGNATURE: compute_signature_v2(key, method, path, "", ts, nonce, b""),
+        "X-TF-Canonical": "v2",
     }
 
 

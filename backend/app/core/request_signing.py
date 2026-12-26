@@ -665,6 +665,15 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
         if matched_kid is None:
             return await _flag(request, "bad_signature", user_id)
 
+        # Canonical floor: X-TF-Canonical is client-asserted, so without
+        # this a lock issued under a v2+ kid could be re-labelled "v1"
+        # (or the header simply omitted) and its signatures would verify
+        # with the query string silently excluded — query integrity
+        # stripped by the holder of the lock. A >=v2 lock must be used
+        # with the v2 canonical. v1 locks are unaffected (migration path).
+        if canonical_version != "v2" and _kid_version(matched_kid) >= 2:
+            return await _flag(request, "canonical_downgrade", user_id)
+
         # A nonce stays claimable for the whole window its timestamp could be
         # replayed in: first seen up to `skew` ahead of the clock, replayed up
         # to `skew` behind it. The claim is atomic (Redis SET NX EX when
