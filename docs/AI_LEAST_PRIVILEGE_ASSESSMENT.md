@@ -154,6 +154,26 @@ by design; just note it will appear in provider logs.
 3. **Later/cleanup:** F4 (dormant tool), F5 (pulse floor), F6 (flag
    honesty), F7 (provider terms).
 
+## Remediation status (updated 2026-12-24)
+
+- **F1 ✅ fixed (`dc10c60`):** relays forward a 2-minute,
+  audience-locked relay token (`type="ai_relay"`, `aud="tradefair-ai"`)
+  instead of the caller's session JWT; our API rejects it everywhere.
+- **F2 ✅ fixed (`dc10c60`):** relay `business_id` is
+  entitlement-checked server-side before forwarding (`403
+  ai_business_forbidden`, no existence oracle).
+- **F3 ✅ fixed:** `context.private_context_intent` gates the private
+  block by message intent — orders only for order questions, shops
+  only for shop questions — and `net_profit` / `owed_to_shop` are
+  stripped at assembly unless the message explicitly asks about
+  profit / who owes them. A public question from a shop owner now
+  builds a public, cacheable context. Pinned by
+  `tests/test_ai_context_intent.py`.
+- **F6 ✅ fixed (with F3):** `trim_context` recomputes
+  `includes_private` from what actually ships after dropping sections.
+- **Still open:** F4 (dormant `get_order_status`), F5 (pulse small
+  cells), F7 (provider retention terms), F8 (info).
+
 ## Method & limits
 
 Static audit of `app/modules/ai/{tools,context,router,guards,schemas}.py`,
