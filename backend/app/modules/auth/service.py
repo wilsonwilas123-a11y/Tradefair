@@ -783,6 +783,22 @@ async def refresh_user_session(
     session = await db.scalar(select(UserSession).where(UserSession.id == session_id))
     now = utc_now()
     if (
+        session is not None
+        and session.user_id == user_id
+        and session.revoked_at is None
+        and session.refresh_jti != jti
+    ):
+        # A rotated-away refresh token presented again. Either the response
+        # to the legitimate rotation was lost (that device already cannot
+        # continue with this token and must sign in again) or a copied
+        # token is being replayed. Treat it as theft: revoke the session
+        # family so the current token, in whoever's hands, stops working.
+        session.revoked_at = now
+        await db.commit()
+        logger.warning(
+            "Refresh-token reuse detected for session %s; session revoked", session.id
+        )
+    if (
         session is None
         or session.user_id != user_id
         or session.revoked_at is not None
