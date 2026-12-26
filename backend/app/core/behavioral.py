@@ -33,6 +33,7 @@ import time
 from collections import deque
 from typing import Any, Deque
 
+from app.core.alerts import alert_event
 from app.core.risk import record_risk_signal
 from app.core.security import ACCESS, decode_token
 
@@ -161,5 +162,7 @@ class BehavioralMiddleware:
                 "behavioral scraping flagged: user=%s path=%s ip=%s",
                 user_id, path, ip)
             await _record(scope, user_id, method, path, ip)
+            await alert_event(
+                "behavioral_scraping", user_id=user_id, path=path, ip=ip)
         except Exception as exc:  # noqa: BLE001 - detection must never break a response
             log.warning("behavioral detection failed: %s", exc)

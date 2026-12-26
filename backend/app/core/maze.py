@@ -37,8 +37,9 @@ First trip auto-expires after 24h so a false positive self-heals; a
 repeat trip after expiry (or after an admin unblock) escalates to
 held-until-admin-unblocks, cleared via the admin surface. Decoys keep
 responding to a blocked caller - only real routes refuse. A parallel
-fake universe and external alerts remain deliberate later steps; no
-non-honey decoy traffic ever blocks anyone.
+fake universe remains a deliberate later step (Step 4, optional);
+security events alert to Telegram when configured (Step 5,
+app/core/alerts.py); no non-honey decoy traffic ever blocks anyone.
 
 Honest limit: the real app binary contains the real routes, so the
 maze cannot hide them from a targeted attacker holding the app. It
@@ -62,6 +63,7 @@ from typing import Any, Callable
 
 from sqlalchemy import select
 
+from app.core import alerts
 from app.core.config import get_settings
 from app.core.security import ACCESS, decode_token
 from app.core.time import utc_now
@@ -318,12 +320,14 @@ def _is_active(block: Any, now: datetime) -> bool:
 
 async def _apply_block(
     db: Any, *, kind: str, key: str, user_id: str | None, path: str
-) -> None:
+) -> "MazeBlock | None":
     """One honeytoken trip -> block policy (Step 3), in the caller's
     session: an already-active block just counts the trip (its expiry
     never moves, so a shared-network accident cannot roll forever); a
     prior episode that expired or was admin-unblocked escalates to
-    held-until-unblocked; otherwise a fresh 24h block."""
+    held-until-unblocked; otherwise a fresh 24h block. Returns the
+    created block (None when an active block just counted the trip)
+    so the caller can alert on episodes, not on every touch."""
     from app.modules.admin.models import MazeBlock
 
     now = utc_now()
@@ -335,14 +339,16 @@ async def _apply_block(
         active.trip_count += 1
         active.trip_path = path
         await db.commit()
-        return
+        return None
     escalated = bool(rows)  # any prior episode: expired or admin-cleared
-    db.add(MazeBlock(
+    block = MazeBlock(
         subject_key=key, subject_kind=kind, user_id=user_id, trip_path=path,
         trip_count=1, escalated=escalated,
-        expires_at=None if escalated else now + FIRST_BLOCK_TTL))
+        expires_at=None if escalated else now + FIRST_BLOCK_TTL)
+    db.add(block)
     await db.commit()
     log.warning("maze auto-block created: subject=%s escalated=%s", key, escalated)
+    return block
 
 
 async def _record_trip(scope: dict, decoy: Decoy, ip: str) -> None:
@@ -357,13 +363,31 @@ async def _record_trip(scope: dict, decoy: Decoy, ip: str) -> None:
         app = scope.get("app")
         factory = getattr(getattr(app, "state", None), "session_factory", None) or AsyncSessionLocal
         kind, key, user_id = _request_subjects(scope, ip)[0]
+        block_fields: dict[str, Any] | None = None
         async with factory() as db:
             db.add(SecurityEvent(
                 reason="maze_honeytoken", method=decoy.method, path=decoy.path,
                 user_id=user_id, ip_address=ip,
             ))
             await db.commit()
-            await _apply_block(db, kind=kind, key=key, user_id=user_id, path=decoy.path)
+            block = await _apply_block(db, kind=kind, key=key, user_id=user_id, path=decoy.path)
+            if block is not None:
+                # Copy scalars while the session is open (detached objects
+                # must not be touched on the way out).
+                block_fields = {
+                    "subject": block.subject_key, "subject_kind": block.subject_kind,
+                    "escalated": str(block.escalated).lower(),
+                    "expires": ("until admin unblocks" if block.expires_at is None
+                                else _aware(block.expires_at).isoformat()),
+                    "trip_path": block.trip_path,
+                }
+        # Step 5 operator alerts: best-effort inside alerts.py and a no-op
+        # unless Telegram is configured.
+        await alerts.alert_event(
+            "maze_honeytoken", path=f"{decoy.method} {decoy.path}",
+            subject=key, user_id=user_id, ip=ip)
+        if block_fields is not None:
+            await alerts.alert_event("maze_block", **block_fields)
     except Exception as exc:  # noqa: BLE001 - recording must never break the response
         log.warning("maze trip recording failed: %s", exc)
 

@@ -280,6 +280,14 @@ class Settings(BaseSettings):
     # emergency kill-switch for the layer itself.
     MAZE_ENABLED: bool = True
 
+    # --- Security alerts (Telegram) -----------------------------------------
+    # app/core/alerts.py: honeytoken trips, maze auto-blocks and behavioral
+    # scraping flags are posted to a Telegram chat. Honest-off until a bot
+    # token + chat id are configured; alerting failures never affect traffic.
+    TELEGRAM_ALERTS_ENABLED: bool = False
+    TELEGRAM_BOT_TOKEN: str = ""
+    TELEGRAM_CHAT_ID: str = ""
+
     # --- Device attestation (Play Integrity / App Attest) -------------------
     # Both providers are honest-off until their keys/certs are issued (the
     # endpoints then answer 503 attestation_not_configured, like the age
