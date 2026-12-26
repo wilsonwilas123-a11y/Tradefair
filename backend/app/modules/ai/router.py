@@ -16,6 +16,7 @@ from app.core.entitlements import evaluate as evaluate_entitlements
 from app.db.session import get_db
 from app.modules.ai.context import build_live_context
 from app.core.risk import evaluate_risk, record_risk_signal
+from app.core.security import create_relay_token, decode_token
 from app.modules.ai.guards import (
     CHAT_CACHE_TTL_SECONDS,
     GENERIC_SAFE_REPLY,
@@ -34,6 +35,7 @@ from app.modules.ai.schemas import (
     UITranslationIn,
 )
 from app.modules.auth.models import User
+from app.modules.businesses.models import BusinessMembership
 from app.modules.perks.models import UserConsent
 
 log = logging.getLogger(__name__)
@@ -196,6 +198,46 @@ async def _require_assistant_ready(user: User, db: AsyncSession) -> UserConsent:
     if not user.assistant_name or not user.assistant_language:
         raise HTTPException(status_code=409, detail={"code": "ai_setup_required"})
     return consent
+
+
+def _relay_authorization(request: Request, user_id: str) -> str:
+    """The Authorization value forwarded upstream: a 2-minute relay token
+    (AI Stage 5, F1), never the caller's session JWT. The session id is
+    carried through when the caller's token has one, so the provider can
+    still key limits/logs to the session; decoding here is best-effort
+    because get_current_user has already verified the token."""
+    session_id: str | None = None
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        try:
+            claims = decode_token(auth[7:].strip())
+            sid = claims.get("sid")
+            session_id = str(sid) if sid else None
+        except Exception:  # noqa: BLE001 - identity assertion only; verified upstream already
+            session_id = None
+    return f"Bearer {create_relay_token(user_id, session_id)}"
+
+
+async def _require_business_entitled(
+    db: AsyncSession, user: User, business_id: str | None
+) -> None:
+    """F2: a relayed business_id is an authorization claim - checked like
+    one. Unknown business and non-member get the same refusal, so the
+    relay leaks no existence oracle."""
+    if not business_id:
+        return
+    member = await db.scalar(
+        select(BusinessMembership.id).where(
+            BusinessMembership.user_id == user.id,
+            BusinessMembership.business_id == business_id,
+            BusinessMembership.is_active.is_(True),
+        )
+    )
+    if member is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "ai_business_forbidden"},
+        )
 
 
 def _service_unavailable(detail: str) -> HTTPException:
@@ -392,12 +434,12 @@ async def ask_assistant(
     if _decision != "allow":
         return _risk_refusal()
 
-    authorization = request.headers.get("authorization")
-    if not authorization:
+    if not request.headers.get("authorization"):
         # get_current_user already verifies this, but never construct an upstream request without it.
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    await _require_business_entitled(db, user, payload.business_id)
     headers = {
-        "Authorization": authorization,
+        "Authorization": _relay_authorization(request, user.id),
         "X-TradeFair-Service-Key": settings.AI_SERVICE_SHARED_SECRET,
     }
     headers["Accept-Language"] = user.assistant_language
@@ -455,9 +497,11 @@ async def voice_ask_assistant(
 
     The audio is only ever inside this call: it is read under a running cap, forwarded to the private AI
     service (which transcribes it locally and deletes its copy), and never written to this app's storage,
-    logs or errors. Consent and setup gate it exactly as they gate typed questions, and the caller's own
-    bearer token is forwarded — the AI service resolves the account from it, so a recording can only ever
-    be answered with data that account may see.
+    logs or errors. Consent and setup gate it exactly as they gate typed questions, and identity crosses only as a short-lived relay token - never the
+    caller's session JWT (AI Stage 5, F1): the AI service resolves the
+    account from its claims, so a recording can only ever be answered
+    with data that account may see, and a caller-claimed business_id is
+    entitlement-checked here before it is relayed (F2).
     """
     await _require_assistant_ready(user, db)
 
@@ -469,9 +513,9 @@ async def voice_ask_assistant(
     if refused is not None:
         return refused
 
-    authorization = request.headers.get("authorization")
-    if not authorization:
+    if not request.headers.get("authorization"):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    await _require_business_entitled(db, user, business_id)
 
     # Audio cannot be fingerprinted server-side (the AI service
     # transcribes it), but the account's accumulated score still gates.
@@ -498,7 +542,7 @@ async def voice_ask_assistant(
         chunks.append(chunk)
 
     headers = {
-        "Authorization": authorization,
+        "Authorization": _relay_authorization(request, user.id),
         "X-TradeFair-Service-Key": settings.AI_SERVICE_SHARED_SECRET,
         "Accept-Language": user.assistant_language,
     }

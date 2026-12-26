@@ -41,6 +41,10 @@ _password_hasher = PasswordHasher()
 # by the auth service and must be re-checked server-side, never trusted from the
 # client.
 ACCESS = "access"
+#: Relay-token type/audience for the AI service hop (see create_relay_token).
+AI_RELAY = "ai_relay"
+AI_RELAY_AUDIENCE = "tradefair-ai"
+AI_RELAY_TTL_SECONDS = 120
 REFRESH = "refresh"
 PASSWORD_RESET = "password_reset"
 
@@ -98,6 +102,34 @@ def create_access_token(
     }
     if extra_claims:
         payload.update(extra_claims)
+    return _sign(payload)
+
+
+def create_relay_token(subject: str, session_id: str | None) -> str:
+    """Short-lived identity assertion for the AI relays (AI Stage 5, F1).
+
+    The relays used to forward the caller's live access token to the
+    external AI service. This token carries identity only: its type and
+    audience differ from an access token, so our own API rejects it
+    everywhere (401), and it expires in two minutes if a provider log
+    ever captures it. The provider verifies it against the same JWKS
+    and resolves the account from the `sub`/`sid` claims.
+    """
+    settings = get_settings()
+    now = utc_now()
+    expire = now + timedelta(seconds=AI_RELAY_TTL_SECONDS)
+    payload: dict[str, Any] = {
+        "sub": subject,
+        "type": AI_RELAY,
+        "jti": str(uuid.uuid4()),
+        "iss": settings.JWT_ISSUER,
+        "aud": AI_RELAY_AUDIENCE,
+        "iat": int(now.timestamp()),
+        "nbf": int(now.timestamp()),
+        "exp": int(expire.timestamp()),
+    }
+    if session_id:
+        payload["sid"] = session_id
     return _sign(payload)
 
 
