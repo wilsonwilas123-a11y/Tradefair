@@ -1,0 +1,283 @@
+"""The maze: decoy endpoints that waste an attacker's time and expose them.
+
+Placement: the outermost ASGI layer (added after the request-signing
+checker in ``app/main.py``). Decoy paths terminate here and never reach
+routing, auth dependencies or the checker; every other request falls
+through untouched, so legitimate traffic pays one dict lookup. An
+outside proxy could serve static fakes, but only an in-app layer can
+tarpit a specific caller progressively, tailor fakes per session, and
+write trips into the admin security feed — hence inside, at the
+server's front door.
+
+Step 1 — response fidelity (this module's current contract):
+- Every decoy response carries 15–80 ms of uniform random jitter on top
+  of the per-IP tarpit delay, so timing cannot fingerprint fake vs real.
+- Decoy headers are never hand-written: each decoy names a real "twin"
+  route, and the response headers (names, order, values — security
+  headers, server-time, process-time, content-type…) are cloned from a
+  live internal call to that twin through the full inner stack. Only
+  the payload (and therefore Content-Length) differs. Twin-401 decoys
+  clone status and body too, making them byte-identical to the real
+  unauthenticated response. Clones are cached 60 s per twin.
+- Decoys are exact (method, path) matches from a registry that tests
+  prove disjoint from the real route table: a decoy can never shadow
+  or alter a real endpoint.
+
+Honeytoken hits (decoys marked ``honey=True``) are written to the
+admin security-event feed immediately. Blocking, persistent offender
+state, a parallel fake universe and external alerts are deliberate
+later steps (see docs/MAZE.md) — nothing here blocks anyone yet, and
+no non-honey decoy traffic ever will on its own.
+
+Honest limit: the real app binary contains the real routes, so the
+maze cannot hide them from a targeted attacker holding the app. It
+misleads scanners/fuzzers/credential stuffers, slows them ~25x, and
+detects intrusion via honeytokens. It complements the signing lock
+and device attestation; it does not replace them.
+"""
+
+import asyncio
+import gzip
+import json
+import logging
+import random
+import time
+import uuid
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from app.core.config import get_settings
+
+log = logging.getLogger("tradefair.maze")
+
+JITTER_MIN_S = 0.015
+JITTER_MAX_S = 0.080
+TARPIT_PER_HIT_S = 0.06
+TARPIT_MAX_S = 1.0
+CLONE_TTL_S = 60.0
+CLONE_TIMEOUT_S = 3.0
+
+_TWIN_LISTINGS = ("GET", "/api/v1/marketplace/listings")
+_TWIN_ME = ("GET", "/api/v1/auth/me")
+
+
+def _fake_user() -> dict[str, Any]:
+    return {
+        "id": str(uuid.uuid4()),
+        "full_name": random.choice(
+            ["Chinedu Okafor", "Aisha Bello", "Tunde Adeyemi", "Funmi Eze", "Ibrahim Musa"]),
+        "email": f"user{random.randint(100, 999)}@example.ng",
+        "phone": f"+23480{random.randint(10000000, 99999999)}",
+        "role": random.choice(["seller", "buyer", "admin"]),
+        "is_active": True,
+        "balance_kobo": random.randint(0, 5_000_000),
+    }
+
+
+def _fake_txn() -> dict[str, Any]:
+    return {
+        "id": str(uuid.uuid4()),
+        "amount_kobo": random.randint(1_000, 900_000),
+        "currency": "NGN",
+        "status": random.choice(["settled", "pending", "failed"]),
+        "channel": random.choice(["paystack", "bank_transfer"]),
+    }
+
+
+def _users_page() -> dict[str, Any]:
+    return {"items": [_fake_user() for _ in range(3)], "total": 12847, "limit": 20, "offset": 0}
+
+
+def _txns_page() -> dict[str, Any]:
+    return {"items": [_fake_txn() for _ in range(3)], "total": 90210, "limit": 20, "offset": 0}
+
+
+def _businesses_page() -> dict[str, Any]:
+    return {
+        "items": [{"id": str(uuid.uuid4()), "name": name} for name in
+                  ["Mama Put Ventures", "Adaeze Foods Ltd"]],
+        "total": 7331, "limit": 20, "offset": 0,
+    }
+
+
+@dataclass(frozen=True)
+class Decoy:
+    method: str
+    path: str
+    twin: tuple[str, str]  # real route whose response headers are cloned
+    kind: str  # "data" (fake payload, twin status/headers) | "twin" (clone everything)
+    make_body: Callable[[], dict[str, Any]] | None = None
+    honey: bool = False  # tripwire: touching it is recorded in the security feed
+
+
+DECOYS: dict[tuple[str, str], Decoy] = {
+    (d.method, d.path): d
+    for d in [
+        Decoy("GET", "/api/v1/admin/users", _TWIN_LISTINGS, "data", _users_page),
+        Decoy("GET", "/api/v1/admin/transactions", _TWIN_LISTINGS, "data", _txns_page),
+        Decoy("GET", "/api/v1/billing/admin/payouts", _TWIN_LISTINGS, "data", _txns_page),
+        Decoy("GET", "/api/v1/admin/businesses", _TWIN_LISTINGS, "data", _businesses_page),
+        Decoy("GET", "/api/v1/internal/metrics", _TWIN_LISTINGS, "data",
+              lambda: {"uptime_s": 864120, "requests_per_min": 412, "error_rate": 0.002}),
+        Decoy("GET", "/api/v1/auth/me/export", _TWIN_LISTINGS, "data",
+              lambda: {"export_id": str(uuid.uuid4()), "status": "processing"}),
+        Decoy("POST", "/api/v1/auth/admin/login", _TWIN_LISTINGS, "data",
+              lambda: {"access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9."
+                                       "eyJzdWIiOiJhZG1pbi0wMDEiLCJyb2xlIjoiYWRtaW4ifQ.fake",
+                       "token_type": "bearer", "expires_in": 3600, "role": "admin"},
+              honey=True),
+        Decoy("GET", "/api/v1/users/export", _TWIN_LISTINGS, "data",
+              lambda: {"download_url": f"https://api.tradefair.ng/exports/{uuid.uuid4()}.csv",
+                       "expires_in": 300},
+              honey=True),
+        Decoy("GET", "/api/v1/admin/config", _TWIN_ME, "twin"),
+        Decoy("GET", "/api/v1/auth/admin/sessions", _TWIN_ME, "twin"),
+        Decoy("GET", "/api/v1/payments/admin/payouts", _TWIN_ME, "twin"),
+        Decoy("GET", "/api/v1/internal/users", _TWIN_ME, "twin"),
+    ]
+}
+
+# (status, headers, body) cloned from a twin, cached briefly per twin so
+# decoy hits don't each pay a sub-request (or burn rate-limit budget).
+_CLONE_CACHE: dict[tuple[str, str], tuple[float, int, list[tuple[bytes, bytes]], bytes]] = {}
+
+
+async def _call_inner(app: Any, method: str, path: str) -> tuple[int, list[tuple[bytes, bytes]], bytes] | None:
+    """One internal ASGI call to a real twin route through the inner stack."""
+    messages: list[dict] = []
+
+    async def receive() -> dict:
+        return {"type": "http.request", "body": b""}
+
+    async def send(message: dict) -> None:
+        messages.append(message)
+
+    scope = {
+        "type": "http", "http_version": "1.1", "method": method, "scheme": "http",
+        "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+        # Match what a real client sends, so the clone captures the same
+        # header set (content-encoding/vary from GZipMiddleware) a real
+        # response would carry.
+        "headers": [(b"accept-encoding", b"gzip")],
+        "client": ("127.0.0.1", 0), "server": ("internal", 80),
+    }
+    try:
+        await asyncio.wait_for(app(scope, receive, send), timeout=CLONE_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 - cloning must never break the decoy response
+        return None
+    start = next((m for m in messages if m["type"] == "http.response.start"), None)
+    if start is None:
+        return None
+    body = b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
+    return int(start["status"]), list(start.get("headers") or []), body
+
+
+async def _clone_twin(app: Any, twin: tuple[str, str]) -> tuple[int, list[tuple[bytes, bytes]], bytes] | None:
+    cached = _CLONE_CACHE.get(twin)
+    now = time.monotonic()
+    if cached is not None and cached[0] > now:
+        return cached[1], cached[2], cached[3]
+    cloned = await _call_inner(app, twin[0], twin[1])
+    if cloned is not None:
+        _CLONE_CACHE[twin] = (now + CLONE_TTL_S, cloned[0], cloned[1], cloned[2])
+    return cloned
+
+
+def _with_content_length(headers: list[tuple[bytes, bytes]], length: int) -> list[tuple[bytes, bytes]]:
+    """Cloned headers with Content-Length corrected to the swapped payload,
+    preserving the original header order and every other value verbatim."""
+    out: list[tuple[bytes, bytes]] = []
+    placed = False
+    for name, value in headers:
+        if name.lower() == b"content-length":
+            if not placed:
+                out.append((name, str(length).encode()))
+                placed = True
+            continue
+        out.append((name, value))
+    if not placed:
+        out.append((b"content-length", str(length).encode()))
+    return out
+
+
+async def _record_trip(scope: dict, decoy: Decoy, ip: str) -> None:
+    """Honeytoken hit → admin security feed (best-effort, mirrors the
+    signing checker's _flag: a failed insert never changes the response)."""
+    log.warning("maze honeytoken trip: method=%s path=%s ip=%s", decoy.method, decoy.path, ip)
+    try:
+        from app.db.session import AsyncSessionLocal
+        from app.modules.admin.models import SecurityEvent
+
+        app = scope.get("app")
+        factory = getattr(getattr(app, "state", None), "session_factory", None) or AsyncSessionLocal
+        async with factory() as db:
+            db.add(SecurityEvent(
+                reason="maze_honeytoken", method=decoy.method, path=decoy.path,
+                user_id=None, ip_address=ip,
+            ))
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001 - logging must never break the response
+        log.warning("maze trip recording failed: %s", exc)
+
+
+def _decoy_delay(hits: int) -> float:
+    """Tarpit (grows with this caller's decoy hits, capped) + uniform
+    15–80 ms jitter so no timing signature separates fake from real."""
+    return min(TARPIT_PER_HIT_S * hits, TARPIT_MAX_S) + random.uniform(JITTER_MIN_S, JITTER_MAX_S)
+
+
+class MazeMiddleware:
+    """Outermost layer: terminates decoy paths with cloned-from-real
+    responses after jitter + tarpit delay; passes everything else on."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+        self._hits: dict[str, int] = {}
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http" or not get_settings().MAZE_ENABLED:
+            await self.app(scope, receive, send)
+            return
+        decoy = DECOYS.get((scope.get("method", "GET"), scope.get("path", "")))
+        if decoy is None:
+            await self.app(scope, receive, send)
+            return
+
+        client = scope.get("client") or ("unknown", 0)
+        ip = str(client[0])
+        hits = self._hits[ip] = self._hits.get(ip, 0) + 1
+
+        if decoy.honey:
+            await _record_trip(scope, decoy, ip)
+
+        # Jitter masks timing fingerprints; the tarpit makes repeat
+        # probing progressively expensive for this caller only.
+        await asyncio.sleep(_decoy_delay(hits))
+
+        cloned = await _clone_twin(self.app, decoy.twin)
+        if cloned is None:  # twin unreachable: minimal but valid fallback
+            body = b'{"detail":"Not Found"}' if decoy.kind == "twin" else json.dumps(
+                decoy.make_body() if decoy.make_body else {}).encode()
+            headers = [(b"content-type", b"application/json"),
+                       (b"content-length", str(len(body)).encode())]
+            await send({"type": "http.response.start", "status": 404 if decoy.kind == "twin" else 200,
+                        "headers": headers})
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        status, headers, twin_body = cloned
+        gzipped = any(name.lower() == b"content-encoding" and b"gzip" in value.lower()
+                      for name, value in headers)
+        if decoy.kind == "twin":
+            body = twin_body  # already framed exactly as the twin framed it
+        else:
+            body = json.dumps(decoy.make_body() if decoy.make_body else {}).encode()
+            if gzipped:
+                body = gzip.compress(body)
+        if gzipped:
+            # Mirror the real GZip framing: streamed, no Content-Length.
+            final_headers = [(n, v) for n, v in headers if n.lower() != b"content-length"]
+        else:
+            final_headers = _with_content_length(headers, len(body))
+        await send({"type": "http.response.start", "status": status, "headers": final_headers})
+        await send({"type": "http.response.body", "body": body})

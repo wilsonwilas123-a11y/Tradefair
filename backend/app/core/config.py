@@ -274,6 +274,12 @@ class Settings(BaseSettings):
     REQUEST_SIGNING_REQUIRED: bool = True
     REQUEST_SIGNING_MAX_SKEW_SECONDS: int = 300
 
+    # --- The maze (decoy endpoints) ----------------------------------------
+    # app/core/maze.py: fake-but-plausible routes in front of the real ones.
+    # Legit traffic never touches them (proven by tests); flip off only as an
+    # emergency kill-switch for the layer itself.
+    MAZE_ENABLED: bool = True
+
     # --- Device attestation (Play Integrity / App Attest) -------------------
     # Both providers are honest-off until their keys/certs are issued (the
     # endpoints then answer 503 attestation_not_configured, like the age

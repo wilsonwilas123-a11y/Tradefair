@@ -10,6 +10,7 @@ import time
 
 from app.core.config import LOCAL_ENVIRONMENTS, get_settings, secret_is_dev_default
 from app.core.keys import KeySetError, get_keyset, refresh_remote_jwks
+from app.core.maze import MazeMiddleware
 from app.core.request_signing import RequestSigningMiddleware
 from app.core.security_middleware import SecurityMiddleware, rate_limit_middleware
 from app.core.time import lagos_now
@@ -236,6 +237,12 @@ def create_app() -> FastAPI:
     # traffic until REQUEST_SIGNING_REQUIRED is flipped (see
     # app/core/request_signing.py for the rollout contract).
     app.add_middleware(RequestSigningMiddleware)
+
+    # The maze (decoy endpoints): added after the signing checker so it is
+    # the outermost layer — decoy paths terminate here with responses whose
+    # headers are cloned from real twin routes inside, and never reach
+    # routing or the checker. All other traffic falls through untouched.
+    app.add_middleware(MazeMiddleware)
 
     @app.get("/health", tags=["System"])
     async def health_check() -> dict[str, str]:
