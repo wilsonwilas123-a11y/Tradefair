@@ -9,7 +9,7 @@ tarpit a specific caller progressively, tailor fakes per session, and
 write trips into the admin security feed — hence inside, at the
 server's front door.
 
-Step 1 — response fidelity (this module's current contract):
+Steps 1-2 — response fidelity + adaptive payloads (this module's current contract):
 - Every decoy response carries 15–80 ms of uniform random jitter on top
   of the per-IP tarpit delay, so timing cannot fingerprint fake vs real.
 - Decoy headers are never hand-written: each decoy names a real "twin"
@@ -22,6 +22,10 @@ Step 1 — response fidelity (this module's current contract):
 - Decoys are exact (method, path) matches from a registry that tests
   prove disjoint from the real route table: a decoy can never shadow
   or alter a real endpoint.
+- Data-decoy payloads regenerate per request (Step 2): fresh
+  identifiers, drifting metrics and per-hit token material, so no two
+  hits are byte-identical. Twin decoys are exempt by design -
+  byte-identical to the live twin IS their fidelity property.
 
 Honeytoken hits (decoys marked ``honey=True``) are written to the
 admin security-event feed immediately AND auto-block the caller
@@ -44,10 +48,12 @@ and device attestation; it does not replace them.
 """
 
 import asyncio
+import base64
 import gzip
 import json
 import logging
 import random
+import secrets
 import time
 import uuid
 from dataclasses import dataclass
@@ -102,19 +108,66 @@ def _fake_txn() -> dict[str, Any]:
 
 
 def _users_page() -> dict[str, Any]:
-    return {"items": [_fake_user() for _ in range(3)], "total": 12847, "limit": 20, "offset": 0}
+    return {"items": [_fake_user() for _ in range(3)], "total": 12847 + random.randint(0, 40), "limit": 20, "offset": 0}
 
 
 def _txns_page() -> dict[str, Any]:
-    return {"items": [_fake_txn() for _ in range(3)], "total": 90210, "limit": 20, "offset": 0}
+    return {"items": [_fake_txn() for _ in range(3)], "total": 90210 + random.randint(0, 120), "limit": 20, "offset": 0}
 
 
 def _businesses_page() -> dict[str, Any]:
     return {
         "items": [{"id": str(uuid.uuid4()), "name": name} for name in
                   ["Mama Put Ventures", "Adaeze Foods Ltd"]],
-        "total": 7331, "limit": 20, "offset": 0,
+        "total": 7331 + random.randint(0, 15), "limit": 20, "offset": 0,
     }
+
+
+# Step 2 (adaptive decoys): data-decoy payloads are regenerated per
+# request through these named generators - the `make_body` callable on
+# each Decoy is the swap point. Fresh identifiers, drifting metrics and
+# per-hit token material mean no two hits serialize identically. Twin
+# decoys deliberately keep cloning the live twin response instead:
+# byte-identical to the real thing IS their fidelity property.
+_PROCESS_START = time.monotonic()
+_PROCESS_START_OFFSET = float(random.randint(86400 * 30, 86400 * 60))
+
+
+def _metrics_body() -> dict[str, Any]:
+    return {
+        # Float tail on a monotonic uptime: two hits can never serialize
+        # the same, and the shape stays a believable metrics payload.
+        "uptime_s": round(_PROCESS_START_OFFSET + (time.monotonic() - _PROCESS_START), 2),
+        "requests_per_min": random.randint(380, 460),
+        "error_rate": round(random.uniform(0.001, 0.004), 3),
+    }
+
+
+def _export_processing_body() -> dict[str, Any]:
+    return {"export_id": str(uuid.uuid4()), "status": "processing"}
+
+
+def _admin_login_body() -> dict[str, Any]:
+    """A fresh fake admin token per hit: real header/payload shape,
+    per-hit jti/iat and a right-sized random signature segment, so a
+    scanner replaying the 'token' never reuses yesterday's."""
+    now = int(time.time())
+
+    def seg(obj: dict[str, Any]) -> str:
+        raw = json.dumps(obj, separators=(",", ":")).encode()
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+    header = {"alg": "RS256", "typ": "JWT"}
+    payload = {"sub": "admin-001", "role": "admin", "iat": now,
+               "exp": now + 3600, "jti": uuid.uuid4().hex}
+    signature = base64.urlsafe_b64encode(secrets.token_bytes(256)).rstrip(b"=").decode()
+    return {"access_token": f"{seg(header)}.{seg(payload)}.{signature}",
+            "token_type": "bearer", "expires_in": 3600, "role": "admin"}
+
+
+def _users_export_body() -> dict[str, Any]:
+    return {"download_url": f"https://api.tradefair.ng/exports/{uuid.uuid4()}.csv",
+            "expires_in": random.randint(240, 420)}
 
 
 @dataclass(frozen=True)
@@ -134,19 +187,13 @@ DECOYS: dict[tuple[str, str], Decoy] = {
         Decoy("GET", "/api/v1/admin/transactions", _TWIN_LISTINGS, "data", _txns_page),
         Decoy("GET", "/api/v1/billing/admin/payouts", _TWIN_LISTINGS, "data", _txns_page),
         Decoy("GET", "/api/v1/admin/businesses", _TWIN_LISTINGS, "data", _businesses_page),
-        Decoy("GET", "/api/v1/internal/metrics", _TWIN_LISTINGS, "data",
-              lambda: {"uptime_s": 864120, "requests_per_min": 412, "error_rate": 0.002}),
+        Decoy("GET", "/api/v1/internal/metrics", _TWIN_LISTINGS, "data", _metrics_body),
         Decoy("GET", "/api/v1/auth/me/export", _TWIN_LISTINGS, "data",
-              lambda: {"export_id": str(uuid.uuid4()), "status": "processing"}),
+              _export_processing_body),
         Decoy("POST", "/api/v1/auth/admin/login", _TWIN_LISTINGS, "data",
-              lambda: {"access_token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9."
-                                       "eyJzdWIiOiJhZG1pbi0wMDEiLCJyb2xlIjoiYWRtaW4ifQ.fake",
-                       "token_type": "bearer", "expires_in": 3600, "role": "admin"},
-              honey=True),
+              _admin_login_body, honey=True),
         Decoy("GET", "/api/v1/users/export", _TWIN_LISTINGS, "data",
-              lambda: {"download_url": f"https://api.tradefair.ng/exports/{uuid.uuid4()}.csv",
-                       "expires_in": 300},
-              honey=True),
+              _users_export_body, honey=True),
         Decoy("GET", "/api/v1/admin/config", _TWIN_ME, "twin"),
         Decoy("GET", "/api/v1/auth/admin/sessions", _TWIN_ME, "twin"),
         Decoy("GET", "/api/v1/payments/admin/payouts", _TWIN_ME, "twin"),
