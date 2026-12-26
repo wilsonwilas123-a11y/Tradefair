@@ -76,9 +76,14 @@ __all__ = [
 #: block, which is what the provider actually bills and what a small model can attend to.
 CONTEXT_CHAR_BUDGET = 3200
 
-#: UUIDs and long hex blobs: identifiers, not keywords (see extract_keywords).
+#: UUIDs, hex blobs, phone-shaped digit strings and TF- order/seller
+#: codes: identifiers, not keywords (see extract_keywords).
 _IDENTIFIER_LIKE = re.compile(
-    r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,})$"
+    r"^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    r"|[0-9a-f]{16,}"
+    r"|(?:234|0)(?:7\d|8\d|9[01])\d{8}"
+    r"|\d{11,}"
+    r"|tf-[0-9a-z][0-9a-z-]{2,})$"
 )
 
 #: Words that describe a question rather than a product. Left in, "cheap rice near me" searches for "near",

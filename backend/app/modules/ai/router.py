@@ -1,5 +1,6 @@
 """Authenticated proxy to the co-located AI service."""
 
+import json
 import logging
 
 import httpx
@@ -16,8 +17,11 @@ from app.db.session import get_db
 from app.modules.ai.context import build_live_context
 from app.modules.ai.guards import (
     CHAT_CACHE_TTL_SECONDS,
+    GENERIC_SAFE_REPLY,
     answer_cache,
+    answer_is_clean,
     check_chat_limits,
+    filter_answer,
 )
 from app.modules.ai.schemas import (
     AssistantSettingsIn,
@@ -196,6 +200,53 @@ def _service_unavailable(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail)
 
 
+async def _record_ai_filter(db: AsyncSession, user_id: str) -> None:
+    """Best-effort security-feed entry for a filtered answer (mirrors the
+    signing checker's _flag: a failed insert never changes the response)."""
+    try:
+        from app.modules.admin.models import SecurityEvent
+
+        db.add(SecurityEvent(
+            reason="ai_output_filtered", method="POST", path="/api/v1/ai/chat",
+            user_id=user_id, ip_address=""))
+        await db.commit()
+    except Exception as exc:  # noqa: BLE001 - logging must never break the answer
+        await db.rollback()
+        log.warning("AI output-filter recording failed: %s", exc)
+
+
+def _filtered_relay(content: bytes) -> bytes:
+    """Scan a relayed AI-service JSON body: any string value tripping the
+    leak scan is replaced with the generic reply; structure, non-string
+    values and clean bodies pass through byte-identical. Non-JSON bodies
+    (e.g. binary) are returned untouched."""
+    try:
+        payload = json.loads(content)
+    except (ValueError, UnicodeDecodeError):
+        return content
+
+    changed = False
+
+    def walk(node):
+        nonlocal changed
+        if isinstance(node, str):
+            if not answer_is_clean(node):
+                changed = True
+                return GENERIC_SAFE_REPLY
+            return node
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        if isinstance(node, dict):
+            return {key: walk(value) for key, value in node.items()}
+        return node
+
+    cleaned = walk(payload)
+    if not changed:
+        return content
+    log.warning("AI relayed answer filtered before reaching the client")
+    return json.dumps(cleaned).encode()
+
+
 @router.post("/ai/chat", response_model=ChatOut)
 async def chat_with_assistant(
     payload: ChatAskIn,
@@ -266,6 +317,15 @@ async def chat_with_assistant(
     answer = str(body.get("answer") or "").strip()
     if not answer:
         raise _service_unavailable("The assistant returned nothing useful. Please try again.")
+
+    # Output backstop: the context builder keeps other people's data out
+    # of the prompt; this catches a model that leaks or fabricates anyway
+    # (identifiers, SQL, tool names, prompt echoes) before it reaches
+    # the client — and records the trip.
+    if not answer_is_clean(answer):
+        log.warning("AI answer filtered for user %s", user.id)
+        await _record_ai_filter(db, user.id)
+        answer = filter_answer(answer)
 
     includes_private = bool(body.get("includes_private") or context.get("includes_private"))
     result = {
@@ -344,7 +404,7 @@ async def ask_assistant(
     if "retry-after" in upstream.headers:
         response_headers["Retry-After"] = upstream.headers["Retry-After"]
     return Response(
-        content=upstream.content,
+        content=_filtered_relay(upstream.content),
         status_code=upstream.status_code,
         media_type=upstream.headers.get("content-type", "application/json").split(";")[0],
         headers=response_headers,
@@ -439,7 +499,7 @@ async def voice_ask_assistant(
     if "retry-after" in upstream.headers:
         response_headers["Retry-After"] = upstream.headers["Retry-After"]
     return Response(
-        content=upstream.content,
+        content=_filtered_relay(upstream.content),
         status_code=upstream.status_code,
         media_type=upstream.headers.get("content-type", "application/json").split(";")[0],
         headers=response_headers,
