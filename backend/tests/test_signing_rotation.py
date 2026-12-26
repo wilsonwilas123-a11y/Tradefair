@@ -28,8 +28,12 @@ from app.core.request_signing import (
     candidate_signing_keys,
     compute_signature,
     decode_unverified_claims,
+    decrypt_signing_lock,
     derive_user_signing_key,
+    encrypt_signing_lock,
+    generate_signing_lock,
 )
+from app.modules.auth.models import UserSession
 from tests.trade_support import PASSWORD, headers, register_verified
 
 ME = "/api/v1/auth/me"
@@ -111,24 +115,41 @@ async def test_lock_rotates_at_every_refresh(client, monkeypatch) -> None:
         "refresh_token": first["refresh_token"]})
     assert refreshed.status_code == 200, refreshed.text
     second = refreshed.json()
-    # New access token -> new random lock.
+    # New access token -> brand-new RANDOM lock: different from the old
+    # one and from anything derivable from the token's claims.
     assert second["access_token"] != first["access_token"]
     assert second["signing_key"] != first["signing_key"]
     assert second["signing_key_id"] == "v2"
     claims = decode_unverified_claims(second["access_token"])
-    assert second["signing_key"] == derive_user_signing_key(
+    assert second["signing_key"] != derive_user_signing_key(
         second["user"]["id"], "v2", session_id=claims.get("sid"), token_id=claims.get("jti"))
 
-    # Yesterday's extracted lock is useless with the new token...
-    stale = await client.get(ME, headers=_signed(second["access_token"], first["signing_key"]))
-    assert stale.status_code == 401
+    # The previous generation is session-scoped for exactly one refresh
+    # (requests signed before the rotation — incl. attachment downloads —
+    # still verify), so yesterday's lock works with the new token during
+    # the grace window only. It is gone after the next refresh (below).
+    grace_prev = await client.get(ME, headers=_signed(second["access_token"], first["signing_key"]))
+    assert grace_prev.status_code == 200, grace_prev.text
     # ...the new lock works...
     ok2 = await client.get(ME, headers=_signed(second["access_token"], second["signing_key"]))
     assert ok2.status_code == 200, ok2.text
-    # ...and the old pair still verifies statelessly while the old token
-    # lives (in-flight requests during the refresh round-trip).
+    # ...and the previous generation still verifies with its own token
+    # (in-flight requests during the rotation round-trip).
     overlap = await client.get(ME, headers=_signed(first["access_token"], first["signing_key"]))
     assert overlap.status_code == 200, overlap.text
+
+    # One more refresh rotates the previous generation out entirely:
+    # the first lock is now dead everywhere, the second still has its
+    # one-generation grace, the third is current.
+    third_resp = await client.post("/api/v1/auth/refresh", json={
+        "refresh_token": second["refresh_token"]})
+    assert third_resp.status_code == 200, third_resp.text
+    third = third_resp.json()
+    assert third["signing_key"] not in (first["signing_key"], second["signing_key"])
+    dead = await client.get(ME, headers=_signed(first["access_token"], first["signing_key"]))
+    assert dead.status_code == 401
+    grace = await client.get(ME, headers=_signed(second["access_token"], second["signing_key"]))
+    assert grace.status_code == 200, grace.text
     _ = owner
 
 
@@ -204,3 +225,45 @@ def test_rotation_script_generates_fresh_random_master() -> None:
     assert kid == "v3"  # never reuse a number, even when dropping the top kid
     assert "v1" not in retired and "v2" not in retired
     assert set(retired) == {"v3"}
+
+
+# ------------------------------------------------------- random locks ----
+
+
+def test_random_lock_encryption_roundtrip_and_hiding(monkeypatch) -> None:
+    _configure_v2(monkeypatch)
+    lock_a, lock_b = generate_signing_lock(), generate_signing_lock()
+    assert len(lock_a) == 64 and lock_a != lock_b  # true random, not derived
+    blob = encrypt_signing_lock(lock_a, "v2")
+    assert lock_a not in blob  # the database alone cannot sign anything
+    assert decrypt_signing_lock(blob) == ("v2", lock_a)
+    # Tampered ciphertext fails closed.
+    assert decrypt_signing_lock(blob[:-2] + "AA") is None
+    assert decrypt_signing_lock("v2:not-base64!!!:junk") is None
+    assert decrypt_signing_lock("") is None
+    # Retired kid: undecryptable -> None (clients refresh into the new kid).
+    monkeypatch.setattr(get_settings(), "REQUEST_SIGNING_MASTER_SECRETS",
+                        json.dumps({"v3": V3_MASTER}))
+    assert decrypt_signing_lock(blob) is None
+    with pytest.raises(ValueError):
+        encrypt_signing_lock(lock_a, "v9")
+
+
+async def test_stored_lock_generations_in_db(client, session_factory, monkeypatch) -> None:
+    await register_verified(client, phone="08067001004", email="stored-lock@example.com")
+    _configure_v2(monkeypatch)
+    first = await _login(client, "08067001004")
+    async with session_factory() as db:
+        session = await db.get(UserSession, first["session_id"])
+        assert session.signing_kid == "v2"
+        assert decrypt_signing_lock(session.signing_key_enc) == ("v2", first["signing_key"])
+        assert session.signing_key_prev_enc is None
+
+    refreshed = await client.post("/api/v1/auth/refresh", json={
+        "refresh_token": first["refresh_token"]})
+    second = refreshed.json()
+    async with session_factory() as db:
+        session = await db.get(UserSession, first["session_id"])
+        assert decrypt_signing_lock(session.signing_key_enc) == ("v2", second["signing_key"])
+        # Previous generation retained exactly one refresh (overlap grace).
+        assert decrypt_signing_lock(session.signing_key_prev_enc) == ("v2", first["signing_key"])

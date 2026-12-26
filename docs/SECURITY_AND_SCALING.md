@@ -106,14 +106,15 @@ X-TF-Signature  HMAC-SHA256(key, METHOD\nPATH\nTIMESTAMP\nNONCE\nSHA256(body))
 - **Rotate:** signing masters are versioned by key id
   (`REQUEST_SIGNING_MASTER_SECRETS` JSON + `REQUEST_SIGNING_CURRENT_KID`;
   `scripts/rotate_signing_master.py` generates the next random master).
-  Under v2+ masters each device's lock is bound to a single access token
-  and re-randomises at every refresh, so a lock extracted from a device
-  (the app binary itself contains no master and no other user's lock)
-  dies within ~30 minutes; the server verifies statelessly from the
-  presented token, so rotation never locks anyone out — and dropping a
-  kid (kill-switch) self-heals via one refresh-and-retry. See
-  `docs/ATTESTATION_AND_SIGNING.md` §2. Treat a master leak exactly like
-  a `SECRET_KEY` leak.
+  Under v2+ masters the lock itself is a fresh random secret at every
+  login/refresh (stored server-side only AES-GCM-encrypted under the
+  master kid), so a lock extracted from a device — the app binary itself
+  contains no master and no other user's lock, and nothing from which
+  new locks can be created — dies within a refresh or two, while the
+  server keeps verifying through rotation (previous generation overlaps
+  one refresh) and dropping a kid (kill-switch) self-heals via one
+  refresh-and-retry. See `docs/ATTESTATION_AND_SIGNING.md` §2. Treat a
+  master leak exactly like a `SECRET_KEY` leak.
 - Honest limits: signing proves the request was assembled by a holder of
   that user's key and wasn't altered or replayed — it sits *inside* TLS,
   not instead of it. The chat WebSocket authenticates with the access token

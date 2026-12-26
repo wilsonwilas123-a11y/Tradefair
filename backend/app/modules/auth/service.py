@@ -33,6 +33,11 @@ from app.core.sms import SmsDeliveryError, send_sms, sms_is_configured
 from app.core.time import utc_now
 from app.core import uploads
 from app.core import age_verification as age_verification_provider
+from app.core.request_signing import (
+    current_signing_kid,
+    encrypt_signing_lock,
+    generate_signing_lock,
+)
 from app.core.age_policy import assess as assess_age
 from app.modules.billing.models import EligibilityAuditLog
 from app.modules.auth.identifiers import resolve_identifier_type
@@ -109,6 +114,24 @@ def to_user_out(user: User, decision: EntitlementDecision | None = None) -> User
     )
 
 
+def _issue_random_lock(session: UserSession) -> tuple[str, str] | None:
+    """Fresh TRUE-RANDOM signing lock for this session under the current
+    master kid (v2+): generated, encrypted onto the session row, and
+    returned for the device. The previous generation is kept one refresh
+    so requests in flight during rotation still verify; an extracted lock
+    dies at the following refresh. Returns None under the legacy v1
+    master, where TokenResponse derives the frozen per-user lock.
+    """
+    kid = current_signing_kid()
+    if kid == "v1":
+        return None
+    lock = generate_signing_lock()
+    session.signing_key_prev_enc = session.signing_key_enc
+    session.signing_key_enc = encrypt_signing_lock(lock, kid)
+    session.signing_kid = kid
+    return lock, kid
+
+
 async def _issue_session_tokens(
     db: AsyncSession,
     user: User,
@@ -140,6 +163,7 @@ async def _issue_session_tokens(
         extra_claims={"scope": scope},
     )
     refresh_token = create_refresh_token(subject=user.id, session_id=session.id, jti=jti)
+    issued = _issue_random_lock(session)
     await db.commit()
     await db.refresh(user)
 
@@ -149,6 +173,7 @@ async def _issue_session_tokens(
         session_id=session.id,
         access_scope=scope,
         user=to_user_out(user, decision),
+        **({"signing_key": issued[0], "signing_key_id": issued[1]} if issued else {}),
     )
 
 
@@ -799,10 +824,12 @@ async def refresh_user_session(
             detail="User not found or inactive.",
         )
 
-    # Rotate refresh JTI
+    # Rotate refresh JTI — and with it the signing lock: fresh random
+    # lock under the current master, previous generation kept one cycle.
     new_jti = str(uuid.uuid4())
     session.refresh_jti = new_jti
     session.last_used_at = now
+    issued = _issue_random_lock(session)
     await db.commit()
 
     access_token = create_access_token(subject=user.id, session_id=session.id)
@@ -812,6 +839,7 @@ async def refresh_user_session(
         refresh_token=new_refresh_token,
         session_id=session.id,
         user=to_user_out(user),
+        **({"signing_key": issued[0], "signing_key_id": issued[1]} if issued else {}),
     )
 
 

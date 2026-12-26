@@ -110,6 +110,15 @@ class UserSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         default=utc_now,
         nullable=False,
     )
+    # The session's random signing lock (v2+ masters), AES-GCM-encrypted
+    # under the issuing master kid — "kid:nonce:ciphertext". The plaintext
+    # lock exists only on the user's device (SecureStore) and briefly in
+    # the checker; the database alone cannot be used to sign anything.
+    # The previous generation is kept one refresh so requests in flight
+    # during lock rotation still verify.
+    signing_key_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    signing_key_prev_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    signing_kid: Mapped[str | None] = mapped_column(String(8), nullable=True)
 
     user: Mapped[User] = relationship(back_populates="sessions")
 

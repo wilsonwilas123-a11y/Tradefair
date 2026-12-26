@@ -62,20 +62,22 @@ limiting and account lockout). Guest reads (no Authorization, GET) stay open
 so marketplace browsing keeps working for signed-out visitors.
 
 Honest limit: a lock extracted from one device only ever compromises
-that user's signing, for that one access token's lifetime — keys are
-derived per user/session/token server-side and never ship in the app,
-so decompiling it yields no master secret and no other user's key.
-Under v2+ masters the lock is bound to a single access token and
-rotates at every refresh (an extracted copy dies within ~30 minutes);
-rotating the master (new kid) invalidates every lock issued under the
+that user's signing until the next refresh — locks under v2+ masters
+are true random secrets generated per login/refresh (not derived from
+anything in the app), stored server-side only AES-GCM-encrypted under
+the master kid, so decompiling the app yields no master secret, no
+other user's lock and nothing from which new locks can be created.
+Rotating the master (new kid) invalidates every lock issued under the
 old kid the moment the kid leaves the map, and clients self-heal by
-refreshing (bootstrap-exempt) to receive the new kid's lock.
+refreshing (bootstrap-exempt) to receive a fresh random lock.
 """
 
+import base64
 import hashlib
 import hmac
 import json
 import logging
+import secrets
 import time
 from functools import lru_cache
 from pathlib import Path
@@ -83,6 +85,7 @@ from typing import Protocol
 from urllib.parse import parse_qsl, quote
 
 import jwt
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
@@ -195,6 +198,9 @@ def derive_user_signing_key(user_id: str, kid: str | None = None, *,
     - Without session/token ids, later kids fall back to the per-user
       derivation (verification fallback for any token minted before
       binding existed, plus tooling/tests).
+    - Primary issuance under v2+ masters is actually a true random lock
+      stored encrypted on the session (``generate_signing_lock``); this
+      derivation remains the fallback candidate set and the v1 format.
     """
     chosen = kid or current_signing_kid()
     master = signing_secrets().get(chosen)
@@ -206,6 +212,62 @@ def derive_user_signing_key(user_id: str, kid: str | None = None, *,
         context = f"tf-signing:{chosen}:{user_id}"
     digest = hmac.new(master.encode(), context.encode(), hashlib.sha256)
     return digest.hexdigest()
+
+
+# ------------------------------------------------- random stored locks ----
+# The primary issuance model under v2+ masters: the lock itself is a
+# 256-bit RANDOM secret generated per login/refresh — not derived from
+# the user id, session id or anything else an attacker could recompute.
+# Only an AES-GCM copy encrypted under the current master kid is stored
+# (on the session row), so the server can still unlock/verify, while a
+# database leak alone yields nothing usable and a master leak alone
+# cannot recreate locks whose sessions it cannot read. Decompiling the
+# app exposes at most the current random lock out of SecureStore; it
+# dies at the next refresh (previous generation kept one refresh purely
+# so in-flight requests survive the rotation round-trip).
+
+
+def generate_signing_lock() -> str:
+    """A fresh random lock (64 hex chars — same shape devices already store)."""
+    return secrets.token_hex(32)
+
+
+def _lock_encryption_key(kid: str, master: str) -> bytes:
+    return hmac.new(master.encode(), f"tf-signing-enc:{kid}".encode(), hashlib.sha256).digest()
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+def _unb64(value: str) -> bytes:
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def encrypt_signing_lock(lock_hex: str, kid: str) -> str:
+    """``kid:nonce:ciphertext`` under that kid's master-derived key."""
+    master = signing_secrets().get(kid)
+    if master is None:
+        raise ValueError(f"unknown signing key id: {kid}")
+    nonce = secrets.token_bytes(12)
+    ciphertext = AESGCM(_lock_encryption_key(kid, master)).encrypt(
+        nonce, bytes.fromhex(lock_hex), kid.encode())
+    return f"{kid}:{_b64(nonce)}:{_b64(ciphertext)}"
+
+
+def decrypt_signing_lock(blob: str) -> tuple[str, str] | None:
+    """``(kid, lock_hex)`` or None — retired kid, tampering or corruption
+    all fail closed to None (callers fall through to other candidates)."""
+    try:
+        kid, nonce_b64, ciphertext_b64 = blob.split(":", 2)
+        master = signing_secrets().get(kid)
+        if master is None:
+            return None
+        plaintext = AESGCM(_lock_encryption_key(kid, master)).decrypt(
+            _unb64(nonce_b64), _unb64(ciphertext_b64), kid.encode())
+        return kid, plaintext.hex()
+    except Exception:  # noqa: BLE001 - any malformed blob is simply no lock
+        return None
 
 
 def signing_key_for_token(access_token: str, user_id: str) -> tuple[str, str]:
@@ -225,23 +287,26 @@ def signing_key_for_token(access_token: str, user_id: str) -> tuple[str, str]:
     return key, kid
 
 
-def candidate_signing_keys(user_id: str, claims: dict) -> list[tuple[str, str]]:
-    """``(kid, key)`` pairs to try for one presented request, current kid
-    first. The claims (``sub``/``sid``/``jti``) are unverified — used only
-    to select candidate keys, which is self-defeating to fake: claiming
-    someone else's ids just means verification runs against keys only
-    that user's sessions were issued. Auth dependencies still verify the
+def candidate_signing_keys(user_id: str, claims: dict,
+                           stored: list[tuple[str, str]] | None = None) -> list[tuple[str, str]]:
+    """``(kid, key)`` pairs to try for one presented request. Stored
+    random locks for this session (current generation, then previous)
+    come first — they are authoritative when present. The claims
+    (``sub``/``sid``/``jti``) are unverified — used only to select
+    candidate keys, which is self-defeating to fake: claiming someone
+    else's ids just means verification runs against keys only that
+    user's sessions were issued. Auth dependencies still verify the
     token properly downstream.
 
     v1 contributes its frozen per-user key. Later kids contribute the
-    token-bound key for the presented token first, then the per-user
+    token-bound derived key for the presented token, then the per-user
     fallback — so a lock issued under any still-configured master keeps
     verifying during rotation, and drops out the moment its kid leaves
     the map (clients then refresh, receive the new kid's lock, retry).
     """
     session_id = str(claims.get("sid") or "") or None
     token_id = str(claims.get("jti") or "") or None
-    out: list[tuple[str, str]] = []
+    out: list[tuple[str, str]] = list(stored or [])
     for kid in signing_kids():
         if kid == _LEGACY_KID:
             out.append((kid, derive_user_signing_key(user_id, kid)))
@@ -295,6 +360,36 @@ def verify_signature(
 # form robust across clients: '+' vs '%20', parameter order and duplicate
 # keys all collapse to one canonical string, while any added, removed or
 # altered pair changes the signature. An empty query is an empty line.
+
+async def _stored_signing_locks(request, session_id: str | None) -> list[tuple[str, str]]:
+    """Decrypted random locks stored on the presented token's session
+    (current generation, then previous). One indexed primary-key lookup;
+    any failure — no factory, no row, retired kid, tampered blob —
+    degrades to the derived candidates rather than breaking the checker.
+    """
+    if not session_id:
+        return []
+    try:
+        from app.modules.auth.models import UserSession
+
+        factory = getattr(request.app.state, "session_factory", None)
+        if factory is None:
+            return []
+        async with factory() as db:
+            row = await db.get(UserSession, session_id)
+            if row is None:
+                return []
+            out: list[tuple[str, str]] = []
+            for blob in (row.signing_key_enc, row.signing_key_prev_enc):
+                if blob:
+                    decrypted = decrypt_signing_lock(blob)
+                    if decrypted is not None:
+                        out.append(decrypted)
+            return out
+    except Exception as exc:  # noqa: BLE001 - checker must never crash on storage
+        log.warning("stored signing lock lookup failed: %s", exc)
+        return []
+
 
 def canonical_query(query_string: str) -> str:
     pairs = sorted(parse_qsl(query_string, keep_blank_values=True))
@@ -550,13 +645,14 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
         else:
             body = await request.body()
 
-        # Try every candidate lock (current kid first, token-bound key
-        # before the per-user fallback): during master rotation, devices
+        # Try every candidate lock: the session's stored random lock
+        # (current, then previous generation) first, then derived
+        # fallbacks per configured kid. During master rotation, devices
         # issued under a previous kid keep verifying until their next
-        # refresh brings the new lock; a lock bound to THIS access token
-        # is preferred, so yesterday's extracted key is useless already.
+        # refresh brings a lock under the new master.
+        stored = await _stored_signing_locks(request, str(claims.get("sid") or "") or None)
         matched_kid: str | None = None
-        for kid, signing_key in candidate_signing_keys(user_id, claims):
+        for kid, signing_key in candidate_signing_keys(user_id, claims, stored=stored):
             if canonical_version == "v2":
                 ok = verify_signature_v2(signing_key, request.method, path,
                                          request.url.query, timestamp, nonce, body, signature)

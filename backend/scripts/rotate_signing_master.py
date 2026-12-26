@@ -13,8 +13,8 @@ Rollout (zero downtime; see docs/ATTESTATION_AND_SIGNING.md):
   1. Deploy with the printed map, REQUEST_SIGNING_CURRENT_KID unchanged.
      Old locks keep verifying under their kid.
   2. Set REQUEST_SIGNING_CURRENT_KID=<new kid> and deploy/restart.
-     New logins and refreshes (≤30 min later) carry locks under the new
-     master; each refresh also re-binds the lock to the new access token.
+     New logins and refreshes (≤30 min later) carry fresh random locks
+     encrypted under the new master; each refresh rotates the lock.
   3. After the overlap window (≥ max refresh-token age if you want every
      device migrated by refresh alone), re-run with --drop <old kid> and
      deploy the result. Devices still holding an old-kid lock fail

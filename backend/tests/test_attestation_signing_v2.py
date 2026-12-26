@@ -74,8 +74,9 @@ def test_versioned_masters_derive_per_kid_and_order_current_first(monkeypatch) -
         derive_user_signing_key("user-1", "v9")
 
 
-async def test_login_issues_current_kid_and_reports_it(client, monkeypatch) -> None:
-    from app.core.request_signing import decode_unverified_claims
+async def test_login_issues_current_kid_and_reports_it(client, session_factory, monkeypatch) -> None:
+    from app.core.request_signing import decode_unverified_claims, decrypt_signing_lock
+    from app.modules.auth.models import UserSession
 
     monkeypatch.setattr(
         get_settings(), "REQUEST_SIGNING_MASTER_SECRETS",
@@ -84,12 +85,20 @@ async def test_login_issues_current_kid_and_reports_it(client, monkeypatch) -> N
     monkeypatch.setattr(get_settings(), "REQUEST_SIGNING_CURRENT_KID", "v2")
     owner = await register_verified(client, phone="08067000111", email="kid-v2@example.com")
     assert owner.get("signing_key_id") == "v2"
-    # v2 locks are bound to the issued access token (sid + jti), so they
-    # rotate at every refresh — see tests/test_signing_rotation.py.
+    assert len(owner["signing_key"]) == 64
+    # The issued lock is TRUE RANDOM now, not derived from the token
+    # claims — the derived candidate must NOT match it. The server keeps
+    # only an encrypted copy on the session row (see test_signing_rotation).
     claims = decode_unverified_claims(owner["access_token"])
-    assert owner["signing_key"] == derive_user_signing_key(
+    derived = derive_user_signing_key(
         owner["user"]["id"], "v2",
         session_id=claims.get("sid"), token_id=claims.get("jti"))
+    assert owner["signing_key"] != derived
+    async with session_factory() as db:
+        session = await db.get(UserSession, owner["session_id"])
+        assert session is not None and session.signing_kid == "v2"
+        assert decrypt_signing_lock(session.signing_key_enc) == ("v2", owner["signing_key"])
+        assert owner["signing_key"] not in session.signing_key_enc
 
 
 # ---------------------------------------------------- canonical v2 + time ----

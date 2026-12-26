@@ -129,22 +129,29 @@ neither ever ships in the app. What extraction from a device's SecureStore
 *can* expose is that one user's current lock. The design makes that copy
 worthless within minutes:
 
-- **Locks are token-bound (v2+ masters).** The lock issued with an access
-  token derives as `HMAC(master[kid], "tf-signing:<kid>:<user>:<sid>:<jti>")`
-  over that token's session id and token id. Every refresh mints a new
-  random `jti`, hence a **brand-new random-derived lock** — the client
-  replaces the stored lock with each token pair (`saveAuth` on login and
-  refresh). An extracted lock is usable only with its own token, i.e. for
-  at most one access-token lifetime (≤30 min), and cannot be stockpiled,
-  replayed into the next session, or used to mint locks for anyone else.
-- **Verification is stateless.** The checker derives candidates from the
-  *presented* token's claims (unverified `sub`/`sid`/`jti` only *select*
-  candidates — self-defeating to fake, exactly like `sub` before): the
-  token-bound lock first, then the per-user fallback for that kid. So the
-  old token+lock pair keeps verifying until the old token expires
-  (in-flight requests during a refresh round-trip are fine), while the
-  same lock against the *new* token fails. The server never stores locks,
-  so there is no key table to leak and no sync problem across replicas.
+- **Locks are true random secrets (v2+ masters).** At every login and
+  every refresh the server generates a fresh 256-bit lock with
+  `secrets.token_hex(32)` — not derived from the user id, session id,
+  token claims or anything else in the app, so there is nothing for a
+  decompiler to recompute or "create the key" from. The device receives
+  it once (with the token pair; `saveAuth` persists it) and replaces it
+  at each refresh. An extracted lock dies at the next-but-one refresh
+  (see grace below) and cannot be stockpiled, replayed into another
+  session, or used to mint locks for anyone else.
+- **The server keeps only an encrypted copy.** The lock is stored on the
+  session row as `kid:nonce:ciphertext` (AES-GCM under a key derived
+  from that kid's master) — the plaintext exists only on the device and
+  briefly in the checker. A database leak alone yields nothing signable;
+  a master leak alone cannot recreate locks (it would still need each
+  session's ciphertext). Verification: one indexed session lookup per
+  signed request decrypts the stored lock(s) as primary candidates,
+  with the derived forms (`HMAC(master, "tf-signing:<kid>:<user>:<sid>:<jti>")`
+  token-bound, then per-user) as fallbacks for pre-existing sessions.
+  The previous lock generation is retained for exactly one refresh, so
+  requests signed before rotation (including attachment downloads minted
+  at render time) still verify through the overlap; the generation
+  before that is gone. Unverified token claims only *select* candidates
+  — self-defeating to fake, exactly like `sub` before.
 - **v1 is frozen.** The legacy kid keeps its original per-user derivation
   (`tf-signing:v1:<user>`) byte-for-byte, so every device issued before
   versioning keeps verifying until it refreshes onto a v2+ lock.
@@ -152,7 +159,7 @@ worthless within minutes:
 ```mermaid
 flowchart LR
     subgraph "Lock lifecycle"
-      L[login] -->|lock bound to token A| A[access token A<br/>30 min]
+      L[login] -->|random lock A issued| A[access token A<br/>30 min]
       A -->|refresh: new jti| B[access token B<br/>NEW random lock]
       B -->|refresh again| C["... rotates every refresh ..."]
       X[extracted lock A] -.->|dead with token A| Z[useless]
