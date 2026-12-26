@@ -1,9 +1,12 @@
-"""Maze Step 2: adaptive data-decoy payloads.
+"""Maze Steps 2+4: adaptive data-decoy payloads in per-caller universes.
 
 Every data decoy regenerates its payload per request (never
-byte-identical twice), while shapes stay stable - same keys and types,
-fresh identifiers/values. Twin decoys are exempt by design and stay
-byte-identical to the live twin response (asserted in Stage 4).
+byte-identical twice), while shapes stay stable - same keys and types.
+Step 4 adds identity stability: within one caller's fake universe the
+entity ids/names are consistent across hits (representations still
+jitter); different callers inhabit different universes. Twin decoys
+are exempt by design and stay byte-identical to the live twin response
+(asserted in Stage 4).
 """
 
 import base64
@@ -47,7 +50,26 @@ async def test_regeneration_keeps_shapes_stable(client) -> None:
     users = (await client.get("/api/v1/admin/users")).json()
     again = (await client.get("/api/v1/admin/users")).json()
     assert set(users["items"][0]) == set(again["items"][0])
-    assert users["items"][0]["id"] != again["items"][0]["id"]
+    # Step 4: identities are STABLE within the caller's universe...
+    assert users["items"][0]["id"] == again["items"][0]["id"]
+    assert users["items"][0]["email"] == again["items"][0]["email"]
+    assert users["items"][0]["full_name"] == again["items"][0]["full_name"]
+
+
+async def test_fake_universes_differ_across_callers(client, client_at) -> None:
+    # ...but a different caller (different network subject) inhabits a
+    # different universe: no shared fake identities to leak across.
+    mine = (await client.get("/api/v1/admin/users")).json()["items"][0]
+    bizes_mine = (await client.get("/api/v1/admin/businesses")).json()["items"]
+    async with client_at("127.0.0.2") as other:
+        theirs = (await other.get("/api/v1/admin/users")).json()["items"][0]
+        bizes_theirs = (await other.get("/api/v1/admin/businesses")).json()["items"]
+    assert mine["id"] != theirs["id"]
+    assert {b["id"] for b in bizes_mine} != {b["id"] for b in bizes_theirs}
+    # Hitting the decoys again from the second network stays in ITS universe.
+    async with client_at("127.0.0.2") as other:
+        again = (await other.get("/api/v1/admin/users")).json()["items"][0]
+    assert again["id"] == theirs["id"]
 
 
 async def test_metrics_drift_like_a_live_service(client) -> None:

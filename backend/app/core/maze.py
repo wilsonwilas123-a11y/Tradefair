@@ -36,8 +36,9 @@ unauthenticated scanners - is refused real routes from a persistent
 First trip auto-expires after 24h so a false positive self-heals; a
 repeat trip after expiry (or after an admin unblock) escalates to
 held-until-admin-unblocks, cleared via the admin surface. Decoys keep
-responding to a blocked caller - only real routes refuse. A parallel
-fake universe remains a deliberate later step (Step 4, optional);
+responding to a blocked caller - only real routes refuse. Each caller's decoy
+world is a seeded fake universe (Step 4): identities consistent per
+caller, representations still varying per hit (Step 2);
 security events alert to Telegram when configured (Step 5,
 app/core/alerts.py); no non-honey decoy traffic ever blocks anyone.
 
@@ -51,6 +52,7 @@ and device attestation; it does not replace them.
 import asyncio
 import base64
 import gzip
+import hashlib
 import json
 import logging
 import random
@@ -80,43 +82,85 @@ _TWIN_LISTINGS = ("GET", "/api/v1/marketplace/listings")
 _TWIN_ME = ("GET", "/api/v1/auth/me")
 
 
-def _fake_user() -> dict[str, Any]:
-    return {
-        "id": str(uuid.uuid4()),
-        "full_name": random.choice(
-            ["Chinedu Okafor", "Aisha Bello", "Tunde Adeyemi", "Funmi Eze", "Ibrahim Musa"]),
-        "email": f"user{random.randint(100, 999)}@example.ng",
-        "phone": f"+23480{random.randint(10000000, 99999999)}",
-        "role": random.choice(["seller", "buyer", "admin"]),
-        "is_active": True,
-        "balance_kobo": random.randint(0, 5_000_000),
-    }
+# Step 4 (fake universe): identities are seeded per caller-subject, so
+# one caller's decoy world is internally consistent across hits - the
+# same fake users/businesses/transactions every time - while different
+# callers see different worlds. Representations still vary per hit
+# (Step 2): volatile fields draw from the universe's own RNG stream,
+# whose state advances on every hit, so no two hits serialize alike.
+_NAMES = ("Chinedu Okafor", "Aisha Bello", "Tunde Adeyemi", "Funmi Eze", "Ibrahim Musa")
+_BIZ_NAMES = ("Mama Put Ventures", "Adaeze Foods Ltd", "Kelechi Stores",
+              "Northgate Outfits", "Bola Ventures", "Sahara Supplies")
+_EPOCH = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+#: Bound on remembered caller universes (oldest evicted first).
+MAX_UNIVERSES = 512
+_UNIVERSES: dict[str, "FakeUniverse"] = {}
 
 
-def _fake_txn() -> dict[str, Any]:
-    return {
-        "id": str(uuid.uuid4()),
-        "amount_kobo": random.randint(1_000, 900_000),
-        "currency": "NGN",
-        "status": random.choice(["settled", "pending", "failed"]),
-        "channel": random.choice(["paystack", "bank_transfer"]),
-    }
+class FakeUniverse:
+    """One caller's consistent fake world (Step 4). `rng` is seeded
+    from the subject key and advances per hit - it is the source of
+    per-hit representation jitter; entity identities never change."""
+
+    __slots__ = ("key", "rng", "users", "businesses", "txns")
+
+    def __init__(self, key: str):
+        self.key = key
+        seed = int.from_bytes(hashlib.sha256(key.encode()).digest()[:8], "big")
+        self.rng = random.Random(seed)
+        rng = self.rng
+        self.users = tuple({
+            "id": str(uuid.UUID(int=rng.getrandbits(128))),
+            "full_name": rng.choice(_NAMES),
+            "email": f"user{rng.randint(100, 999)}@example.ng",
+            "phone": f"+23480{rng.randint(10000000, 99999999)}",
+            "role": rng.choice(["seller", "buyer", "admin"]),
+            "balance_kobo": rng.randint(0, 5_000_000),
+        } for _ in range(8))
+        self.businesses = tuple(
+            {"id": str(uuid.UUID(int=rng.getrandbits(128))), "name": name}
+            for name in rng.sample(_BIZ_NAMES, 4))
+        self.txns = tuple({
+            "id": str(uuid.UUID(int=rng.getrandbits(128))),
+            "amount_kobo": rng.randint(1_000, 900_000),
+            "currency": "NGN",
+            "status": rng.choice(["settled", "pending", "failed"]),
+            "channel": rng.choice(["paystack", "bank_transfer"]),
+        } for _ in range(8))
 
 
-def _users_page() -> dict[str, Any]:
-    return {"items": [_fake_user() for _ in range(3)], "total": 12847 + random.randint(0, 40), "limit": 20, "offset": 0}
+def _universe_for(key: str) -> FakeUniverse:
+    universe = _UNIVERSES.get(key)
+    if universe is not None:
+        return universe
+    universe = FakeUniverse(key)
+    if len(_UNIVERSES) >= MAX_UNIVERSES:  # bound memory: evict oldest caller
+        _UNIVERSES.pop(next(iter(_UNIVERSES)))
+    _UNIVERSES[key] = universe
+    return universe
 
 
-def _txns_page() -> dict[str, Any]:
-    return {"items": [_fake_txn() for _ in range(3)], "total": 90210 + random.randint(0, 120), "limit": 20, "offset": 0}
+def _users_page(universe: FakeUniverse) -> dict[str, Any]:
+    rng = universe.rng
+    items = [{**u, "is_active": True,
+              "balance_kobo": max(0, u["balance_kobo"] + rng.randint(-2_000, 2_000))}
+             for u in universe.users[:3]]
+    return {"items": items, "total": 12847 + rng.randint(0, 40), "limit": 20, "offset": 0}
 
 
-def _businesses_page() -> dict[str, Any]:
-    return {
-        "items": [{"id": str(uuid.uuid4()), "name": name} for name in
-                  ["Mama Put Ventures", "Adaeze Foods Ltd"]],
-        "total": 7331 + random.randint(0, 15), "limit": 20, "offset": 0,
-    }
+def _txns_page(universe: FakeUniverse) -> dict[str, Any]:
+    rng = universe.rng
+    items = [{**t, "amount_kobo": max(1, t["amount_kobo"] + rng.randint(-500, 500))}
+             for t in universe.txns[:3]]
+    return {"items": items, "total": 90210 + rng.randint(0, 120), "limit": 20, "offset": 0}
+
+
+def _businesses_page(universe: FakeUniverse) -> dict[str, Any]:
+    rng = universe.rng
+    items = [{**b, "updated_at": (_EPOCH + timedelta(seconds=rng.randint(0, 31_536_000))).isoformat()}
+             for b in universe.businesses]
+    return {"items": items, "total": 7331 + rng.randint(0, 15), "limit": 20, "offset": 0}
 
 
 # Step 2 (adaptive decoys): data-decoy payloads are regenerated per
@@ -129,7 +173,7 @@ _PROCESS_START = time.monotonic()
 _PROCESS_START_OFFSET = float(random.randint(86400 * 30, 86400 * 60))
 
 
-def _metrics_body() -> dict[str, Any]:
+def _metrics_body(universe: FakeUniverse) -> dict[str, Any]:
     return {
         # Float tail on a monotonic uptime: two hits can never serialize
         # the same, and the shape stays a believable metrics payload.
@@ -139,11 +183,11 @@ def _metrics_body() -> dict[str, Any]:
     }
 
 
-def _export_processing_body() -> dict[str, Any]:
+def _export_processing_body(universe: FakeUniverse) -> dict[str, Any]:
     return {"export_id": str(uuid.uuid4()), "status": "processing"}
 
 
-def _admin_login_body() -> dict[str, Any]:
+def _admin_login_body(universe: FakeUniverse) -> dict[str, Any]:
     """A fresh fake admin token per hit: real header/payload shape,
     per-hit jti/iat and a right-sized random signature segment, so a
     scanner replaying the 'token' never reuses yesterday's."""
@@ -161,7 +205,7 @@ def _admin_login_body() -> dict[str, Any]:
             "token_type": "bearer", "expires_in": 3600, "role": "admin"}
 
 
-def _users_export_body() -> dict[str, Any]:
+def _users_export_body(universe: FakeUniverse) -> dict[str, Any]:
     return {"download_url": f"https://api.tradefair.ng/exports/{uuid.uuid4()}.csv",
             "expires_in": random.randint(240, 420)}
 
@@ -172,7 +216,7 @@ class Decoy:
     path: str
     twin: tuple[str, str]  # real route whose response headers are cloned
     kind: str  # "data" (fake payload, twin status/headers) | "twin" (clone everything)
-    make_body: Callable[[], dict[str, Any]] | None = None
+    make_body: Callable[[FakeUniverse], dict[str, Any]] | None = None  # receives the caller universe (Step 4)
     honey: bool = False  # tripwire: touching it is recorded in the security feed
 
 
@@ -425,8 +469,9 @@ _HITS: dict[str, int] = {}
 
 
 def reset_maze_state() -> None:
-    """Clear tarpit counters. For tests."""
+    """Clear tarpit counters and fake universes. For tests."""
     _HITS.clear()
+    _UNIVERSES.clear()
 
 
 class MazeMiddleware:
@@ -462,6 +507,11 @@ class MazeMiddleware:
         ip = str(client[0])
         hits = _HITS[ip] = _HITS.get(ip, 0) + 1
 
+        # The caller's fake universe (Step 4): seeded by strongest
+        # subject (account, else network) so decoy identities are stable
+        # per caller while representations jitter per hit.
+        universe = _universe_for(_request_subjects(scope, ip)[0][1])
+
         if decoy.honey:
             await _record_trip(scope, decoy, ip)
 
@@ -472,7 +522,7 @@ class MazeMiddleware:
         cloned = await _clone_twin(self.app, decoy.twin)
         if cloned is None:  # twin unreachable: minimal but valid fallback
             body = b'{"detail":"Not Found"}' if decoy.kind == "twin" else json.dumps(
-                decoy.make_body() if decoy.make_body else {}).encode()
+                decoy.make_body(universe) if decoy.make_body else {}).encode()
             headers = [(b"content-type", b"application/json"),
                        (b"content-length", str(len(body)).encode())]
             await send({"type": "http.response.start", "status": 404 if decoy.kind == "twin" else 200,
@@ -486,7 +536,7 @@ class MazeMiddleware:
         if decoy.kind == "twin":
             body = twin_body  # already framed exactly as the twin framed it
         else:
-            body = json.dumps(decoy.make_body() if decoy.make_body else {}).encode()
+            body = json.dumps(decoy.make_body(universe) if decoy.make_body else {}).encode()
             if gzipped:
                 body = gzip.compress(body)
         if gzipped:
