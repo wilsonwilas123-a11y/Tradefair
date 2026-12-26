@@ -10,9 +10,10 @@ account's recent signals, computed at decision time:
   timers, no background jobs, and a quiet month fully rehabilitates.
 * **Weights per reason** (`WEIGHTS`): a fingerprint-matched injection
   attempt is worth 20, a model answer that actually leaked (and was
-  filtered) 35. New detectors (behavioral scraping, maze blocks) add
-  their reason here and immediately join the same score — that is the
-  point of keeping one store.
+  filtered) 35, a confirmed scraping episode (behavioral.py) 50.
+  New detectors (maze blocks next) add their reason here and
+  immediately join the same score — that is the point of keeping one
+  store.
 * **Decisions are three-staged**: allow → degraded (step-up) → block.
   Callers map the decision to their surface: the AI chat degrades to
   public-only context at step-up and refuses at block; other routes
@@ -40,6 +41,9 @@ log = logging.getLogger("tradefair.risk")
 WEIGHTS: dict[str, int] = {
     "ai_injection_attempt": 20,
     "ai_output_filtered": 35,
+    # One confirmed enumeration episode (behavioral.py) is worth an
+    # immediate step-up; a second inside the window blocks.
+    "behavioral_scraping": 50,
 }
 
 #: Rolling window the score looks back over.

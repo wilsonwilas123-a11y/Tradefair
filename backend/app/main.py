@@ -10,6 +10,7 @@ import time
 
 from app.core.config import LOCAL_ENVIRONMENTS, get_settings, secret_is_dev_default
 from app.core.keys import KeySetError, get_keyset, refresh_remote_jwks
+from app.core.behavioral import BehavioralMiddleware
 from app.core.maze import MazeMiddleware
 from app.core.request_signing import RequestSigningMiddleware
 from app.core.security_middleware import SecurityMiddleware, rate_limit_middleware
@@ -237,6 +238,13 @@ def create_app() -> FastAPI:
     # traffic until REQUEST_SIGNING_REQUIRED is flipped (see
     # app/core/request_signing.py for the rollout contract).
     app.add_middleware(RequestSigningMiddleware)
+
+    # Behavioral detection: added before the maze so it sits INSIDE it —
+    # an account enumerating distinct unseen resources (authenticated
+    # 404 probing) is flagged into the risk feed, while decoy responses
+    # the maze serves itself never reach this layer. Flag-only: it never
+    # alters a response (see app/core/behavioral.py).
+    app.add_middleware(BehavioralMiddleware)
 
     # The maze (decoy endpoints): added after the signing checker so it is
     # the outermost layer — decoy paths terminate here with responses whose

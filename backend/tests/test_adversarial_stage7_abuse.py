@@ -12,9 +12,9 @@ Brute-force economics, measured exactly:
   3-per-15-min window.
 
 The valid-credential scraping scenario (every request legitimate, the
-*pattern* abusive) has no detector to assert against — no behavioral
-anomaly detection exists in this repo — so it is pinned as a strict
-xfail tripwire for that future stage.
+*pattern* abusive) is detected by app/core/behavioral.py: distinct-404
+enumeration past a threshold lands in the risk feed as a
+`behavioral_scraping` signal (weight 50, one flag = step-up).
 """
 
 import asyncio
@@ -175,24 +175,23 @@ async def test_otp_requests_cooldown_then_window_limit(client, monkeypatch) -> N
 # --------------------------------------------------- behavioral scraping ----
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="No behavioral anomaly detection exists in this repo (no risk "
-           "store/PDP): a valid-credential scraping pattern produces no "
-           "signal. Tripwire for the future detection stage."
-)
 async def test_valid_credential_scraping_is_flagged(client, session_factory) -> None:
     user = await register_verified(client, phone=_phone(7), email="s7-scrape@e.ng")
     tok = headers(user["access_token"])
+    scraper_id = user["user"]["id"]
 
     # Scripted sequential probing with fully valid credentials: every
     # request individually legitimate (404s for other people's orders),
-    # the pattern unmistakably a scrape.
+    # the pattern unmistakably a scrape. Detection is flag-only -
+    # every response still arrives as the same 404.
     for _ in range(40):
         resp = await client.get(f"/api/v1/marketplace/orders/{uuid.uuid4()}", headers=tok)
         assert resp.status_code == 404
 
     async with session_factory() as db:
         rows = (await db.scalars(select(SecurityEvent).where(
-            SecurityEvent.reason.like("%scrap%") | SecurityEvent.reason.like("%anomal%")))).all()
-    assert rows, "sequential scraping session produced no behavioral signal"
+            SecurityEvent.user_id == scraper_id,
+            SecurityEvent.reason == "behavioral_scraping"))).all()
+    # Exactly one signal for the episode (cooldown), attributed to the
+    # scraper - the detector firing is the assertion.
+    assert len(rows) == 1
