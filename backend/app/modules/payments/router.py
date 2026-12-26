@@ -60,13 +60,15 @@ async def my_payments(ctx: BusinessContext = Depends(require_business_access("fi
 
 
 @router.get("/marketplace/orders/{order_id}/payment-channels")
-async def payment_channels(order_id: str, _: User = Depends(get_current_user)) -> dict[str, Any]:
+async def payment_channels(order_id: str, user: User = Depends(get_current_user),
+                           db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """What this buyer can actually pay with right now, and where the money goes on each option.
 
     Unconfigured rails are absent rather than listed-and-broken, and `settlement` is part of the
     answer because "paid into your bank" and "paid to TradeFair, to be paid out" are not the same
     promise to a trader waiting for cash.
     """
+    await service.require_buyer_order(db, user, order_id)
     return {"items": [c.public() for c in channels.available()]}
 
 

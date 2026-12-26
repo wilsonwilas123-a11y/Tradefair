@@ -78,7 +78,6 @@ def _payment_out(p: Payment) -> dict[str, Any]:
 async def start_payment(db: AsyncSession, buyer: User, order_id: str,
                         channel_id: str = "paystack") -> dict[str, Any]:
     """Begin an online payment. `channel_id` decides who takes the money and where it lands."""
-    channel = channels.resolve(channel_id)
     order = await db.scalar(
         select(Order)
         .where(Order.id == order_id, Order.buyer_id == buyer.id)
@@ -86,6 +85,10 @@ async def start_payment(db: AsyncSession, buyer: User, order_id: str,
     )
     if order is None:
         raise HTTPException(404, "Order not found.")
+    # Channel health is reported only to the buyer of this order: a
+    # stranger probing ids gets the same 404 as for a nonexistent order,
+    # never a 503 that confirms the order (or its owner's rail) exists.
+    channel = channels.resolve(channel_id)
     if order.status not in (OrderStatus.APPROVED, OrderStatus.SHIPPED, OrderStatus.COMPLETED):
         raise HTTPException(409, "You can pay once the seller has approved the order.")
     due = order.total_minor - await _paid(db, order.id)
@@ -249,7 +252,17 @@ async def verify(db: AsyncSession, buyer: User, reference: str) -> dict[str, Any
     return _payment_out(payment)
 
 
+async def require_buyer_order(db: AsyncSession, buyer: User, order_id: str) -> None:
+    """404 unless this order is the caller's purchase — the uniform
+    not-found contract every sibling order route already honours."""
+    found = await db.scalar(
+        select(Order.id).where(Order.id == order_id, Order.buyer_id == buyer.id))
+    if found is None:
+        raise HTTPException(404, "Order not found.")
+
+
 async def buyer_payments(db: AsyncSession, buyer: User, order_id: str) -> list[dict[str, Any]]:
+    await require_buyer_order(db, buyer, order_id)
     rows = await db.scalars(select(Payment).where(Payment.order_id == order_id, Payment.buyer_id == buyer.id)
                             .order_by(Payment.created_at.desc()))
     return [_payment_out(p) for p in rows]

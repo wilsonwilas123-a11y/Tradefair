@@ -340,8 +340,11 @@ async def test_a_person_whose_verified_number_differs_cannot_accept(
     res = await client.post(
         f"/api/v1/me/invitations/{invite['id']}/accept", headers=headers(wrong["access_token"])
     )
-    assert res.status_code == 403, res.text
-    assert "different phone number" in res.json()["detail"]
+    # Not the addressee at all: indistinguishable from a nonexistent
+    # invitation (uniform 404 contract). The helpful 403 remains only for
+    # the addressee whose contact is not yet verified.
+    assert res.status_code == 404, res.text
+    assert res.json()["detail"] == "Invitation not found."
 
     listed = await client.get("/api/v1/me/invitations", headers=headers(wrong["access_token"]))
     assert listed.json() == [], "the invitation leaked into someone else's list"
