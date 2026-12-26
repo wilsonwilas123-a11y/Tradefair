@@ -61,10 +61,15 @@ the bootstrap auth endpoints that run before any key exists
 limiting and account lockout). Guest reads (no Authorization, GET) stay open
 so marketplace browsing keeps working for signed-out visitors.
 
-Honest limit: a per-user key extracted from one device only compromises
-that user's signing — it cannot be used for anyone else, because the key is
-derived per user id. Rotating ``REQUEST_SIGNING_SECRET`` invalidates every
-derived key at once (users simply receive a fresh one at next login).
+Honest limit: a lock extracted from one device only ever compromises
+that user's signing, for that one access token's lifetime — keys are
+derived per user/session/token server-side and never ship in the app,
+so decompiling it yields no master secret and no other user's key.
+Under v2+ masters the lock is bound to a single access token and
+rotates at every refresh (an extracted copy dies within ~30 minutes);
+rotating the master (new kid) invalidates every lock issued under the
+old kid the moment the kid leaves the map, and clients self-heal by
+refreshing (bootstrap-exempt) to receive the new kid's lock.
 """
 
 import hashlib
@@ -166,23 +171,92 @@ def signing_kids() -> list[str]:
     return [current] + rest
 
 
-def derive_user_signing_key(user_id: str, kid: str | None = None) -> str:
-    """The HMAC key for one user's requests under one master-secret version.
+def derive_user_signing_key(user_id: str, kid: str | None = None, *,
+                            session_id: str | None = None, token_id: str | None = None) -> str:
+    """The HMAC key (“the lock”) for one user's requests under one
+    master-secret version (kid).
 
-    Returned to the user's own devices at login (current kid); recomputed
-    here per configured kid to verify. Nothing per-user is persisted, so
-    there is no key table to leak. v1's derivation is frozen byte-for-byte.
+    The lock a device holds is derived server-side and returned at
+    login/refresh; nothing per-user is persisted, so there is no key
+    table to leak — and decompiling the app reveals neither the master
+    nor anyone else's lock, because neither ever ships in the app.
+
+    Rotation model:
+    - Legacy kid ``v1``: frozen per-user derivation
+      (``tf-signing:v1:<user>``) — keys already issued to installed apps
+      keep verifying byte-for-byte.
+    - Every later kid: when ``session_id``/``token_id`` are supplied
+      (the presented access token's ``sid``/``jti``), the lock is bound
+      to that ONE access token
+      (``tf-signing:<kid>:<user>:<sid>:<jti>``). Every refresh mints a
+      new random ``jti``, hence a brand-new random lock — an extracted
+      key is useful for at most one access-token lifetime (≤30 min)
+      and cannot be stockpiled or replayed into the next session.
+    - Without session/token ids, later kids fall back to the per-user
+      derivation (verification fallback for any token minted before
+      binding existed, plus tooling/tests).
     """
     chosen = kid or current_signing_kid()
     master = signing_secrets().get(chosen)
     if master is None:
         raise ValueError(f"unknown signing key id: {chosen}")
-    digest = hmac.new(
-        master.encode(),
-        f"tf-signing:{chosen}:{user_id}".encode(),
-        hashlib.sha256,
-    )
+    if chosen != _LEGACY_KID and (session_id or token_id):
+        context = f"tf-signing:{chosen}:{user_id}:{session_id or '-'}:{token_id or '-'}"
+    else:
+        context = f"tf-signing:{chosen}:{user_id}"
+    digest = hmac.new(master.encode(), context.encode(), hashlib.sha256)
     return digest.hexdigest()
+
+
+def signing_key_for_token(access_token: str, user_id: str) -> tuple[str, str]:
+    """``(key, kid)`` to issue alongside a freshly minted access token:
+    the current master kid, with the lock bound to this exact token
+    (its ``sid``/``jti`` claims) for v2+ masters. The decode is
+    unverified but harmless — the token was minted by us microseconds
+    ago, and any parse failure falls back to the per-user derivation.
+    """
+    kid = current_signing_kid()
+    claims = decode_unverified_claims(access_token)
+    key = derive_user_signing_key(
+        user_id, kid,
+        session_id=str(claims.get("sid") or "") or None,
+        token_id=str(claims.get("jti") or "") or None,
+    )
+    return key, kid
+
+
+def candidate_signing_keys(user_id: str, claims: dict) -> list[tuple[str, str]]:
+    """``(kid, key)`` pairs to try for one presented request, current kid
+    first. The claims (``sub``/``sid``/``jti``) are unverified — used only
+    to select candidate keys, which is self-defeating to fake: claiming
+    someone else's ids just means verification runs against keys only
+    that user's sessions were issued. Auth dependencies still verify the
+    token properly downstream.
+
+    v1 contributes its frozen per-user key. Later kids contribute the
+    token-bound key for the presented token first, then the per-user
+    fallback — so a lock issued under any still-configured master keeps
+    verifying during rotation, and drops out the moment its kid leaves
+    the map (clients then refresh, receive the new kid's lock, retry).
+    """
+    session_id = str(claims.get("sid") or "") or None
+    token_id = str(claims.get("jti") or "") or None
+    out: list[tuple[str, str]] = []
+    for kid in signing_kids():
+        if kid == _LEGACY_KID:
+            out.append((kid, derive_user_signing_key(user_id, kid)))
+            continue
+        if session_id or token_id:
+            out.append((kid, derive_user_signing_key(
+                user_id, kid, session_id=session_id, token_id=token_id)))
+        out.append((kid, derive_user_signing_key(user_id, kid)))
+    seen: set[tuple[str, str]] = set()
+    deduped: list[tuple[str, str]] = []
+    for pair in out:
+        if pair not in seen:
+            seen.add(pair)
+            deduped.append(pair)
+    return deduped
 
 
 def body_hash(body: bytes) -> str:
@@ -246,6 +320,27 @@ def verify_signature_v2(signing_key_hex: str, method: str, path: str, query_stri
     return hmac.compare_digest(expected, signature_hex.strip().lower())
 
 
+def decode_unverified_claims(token: str) -> dict:
+    """JWT payload without signature verification ({} on any malformation).
+    Only ever used to select which derived key to check a signature
+    against — never as proof of identity."""
+    try:
+        claims = jwt.decode(token, options={"verify_signature": False})
+    except Exception:  # noqa: BLE001 - malformed input is simply no claims
+        return {}
+    return claims if isinstance(claims, dict) else {}
+
+
+def claims_from_authorization(authorization: str | None) -> dict:
+    """Unverified claims of a ``Bearer`` token ({} when absent/malformed)."""
+    if not authorization:
+        return {}
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return {}
+    return decode_unverified_claims(token.strip())
+
+
 def subject_from_authorization(authorization: str | None) -> str | None:
     """The ``sub`` claim of a bearer token, *unverified* — used only to pick
     which derived key to check the signature against.
@@ -255,16 +350,7 @@ def subject_from_authorization(authorization: str | None) -> str | None:
     verifies against that user's key, which only that user's devices hold.
     The auth dependencies still verify the token properly downstream.
     """
-    if not authorization:
-        return None
-    scheme, _, token = authorization.partition(" ")
-    if scheme.lower() != "bearer" or not token.strip():
-        return None
-    try:
-        claims = jwt.decode(token.strip(), options={"verify_signature": False})
-    except Exception:  # noqa: BLE001 - any malformed token is simply not a subject
-        return None
-    subject = claims.get("sub")
+    subject = claims_from_authorization(authorization).get("sub")
     return str(subject) if subject else None
 
 
@@ -453,7 +539,8 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
         if abs(int(time.time()) - timestamp) > skew:
             return await _flag(request, "stale_timestamp")
 
-        user_id = subject_from_authorization(request.headers.get("authorization"))
+        claims = claims_from_authorization(request.headers.get("authorization"))
+        user_id = str(claims.get("sub") or "") or None
         if not user_id:
             return await _flag(request, "missing_subject")
 
@@ -463,12 +550,13 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
         else:
             body = await request.body()
 
-        # Try every configured master-secret version (current kid first):
-        # during rotation, devices issued under the previous kid keep
-        # verifying until their next login/refresh brings the new one.
+        # Try every candidate lock (current kid first, token-bound key
+        # before the per-user fallback): during master rotation, devices
+        # issued under a previous kid keep verifying until their next
+        # refresh brings the new lock; a lock bound to THIS access token
+        # is preferred, so yesterday's extracted key is useless already.
         matched_kid: str | None = None
-        for kid in signing_kids():
-            signing_key = derive_user_signing_key(user_id, kid)
+        for kid, signing_key in candidate_signing_keys(user_id, claims):
             if canonical_version == "v2":
                 ok = verify_signature_v2(signing_key, request.method, path,
                                          request.url.query, timestamp, nonce, body, signature)
@@ -496,9 +584,5 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
 
 def decode_unverified_subject(token: str) -> str | None:
     """Small helper kept for tests/tools: subject of a JWT without verifying."""
-    try:
-        claims = jwt.decode(token, options={"verify_signature": False})
-    except Exception:  # noqa: BLE001
-        return None
-    subject = claims.get("sub")
+    subject = decode_unverified_claims(token).get("sub")
     return str(subject) if subject else None

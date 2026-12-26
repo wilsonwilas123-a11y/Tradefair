@@ -122,39 +122,72 @@ enforcement off, nothing changes for users.
 | Emulator-flagged client | refused before any platform call |
 | Expo Go / sideload / no native module | no grant; enforcement off ⇒ actions proceed; enforcement on ⇒ generic `403` with "update the app" |
 
-## 2. Versioned HMAC keys (rotation)
+## 2. Versioned HMAC keys: random per-token locks + master rotation
 
-Master secrets are addressed by key id (`v1`, `v2`, …). Per-user signing keys
-derive as `HMAC(master[kid], "tf-signing:<kid>:<user_id>")`; **v1's derivation
-is frozen byte-for-byte**, so every device issued before versioning keeps
-verifying. Login/register responses carry `signing_key_id`;
-`POST /auth/attestation/status` and login both reflect the current kid.
+Decompiling the app cannot reveal the server master or anyone else's lock —
+neither ever ships in the app. What extraction from a device's SecureStore
+*can* expose is that one user's current lock. The design makes that copy
+worthless within minutes:
+
+- **Locks are token-bound (v2+ masters).** The lock issued with an access
+  token derives as `HMAC(master[kid], "tf-signing:<kid>:<user>:<sid>:<jti>")`
+  over that token's session id and token id. Every refresh mints a new
+  random `jti`, hence a **brand-new random-derived lock** — the client
+  replaces the stored lock with each token pair (`saveAuth` on login and
+  refresh). An extracted lock is usable only with its own token, i.e. for
+  at most one access-token lifetime (≤30 min), and cannot be stockpiled,
+  replayed into the next session, or used to mint locks for anyone else.
+- **Verification is stateless.** The checker derives candidates from the
+  *presented* token's claims (unverified `sub`/`sid`/`jti` only *select*
+  candidates — self-defeating to fake, exactly like `sub` before): the
+  token-bound lock first, then the per-user fallback for that kid. So the
+  old token+lock pair keeps verifying until the old token expires
+  (in-flight requests during a refresh round-trip are fine), while the
+  same lock against the *new* token fails. The server never stores locks,
+  so there is no key table to leak and no sync problem across replicas.
+- **v1 is frozen.** The legacy kid keeps its original per-user derivation
+  (`tf-signing:v1:<user>`) byte-for-byte, so every device issued before
+  versioning keeps verifying until it refreshes onto a v2+ lock.
 
 ```mermaid
 flowchart LR
-    subgraph Rotation runbook
-      A[1. Add v2 to REQUEST_SIGNING_MASTER_SECRETS<br/>current stays v1] --> B[2. In-flight devices keep<br/>verifying under v1]
-      B --> C[3. Set REQUEST_SIGNING_CURRENT_KID=v2<br/>new logins issued v2 keys]
-      C --> D[4. Old devices pick BOTH kids<br/>on next login/token refresh]
-      D --> E[5. After max session age<br/>drop v1 from the map]
+    subgraph "Lock lifecycle"
+      L[login] -->|lock bound to token A| A[access token A<br/>30 min]
+      A -->|refresh: new jti| B[access token B<br/>NEW random lock]
+      B -->|refresh again| C["... rotates every refresh ..."]
+      X[extracted lock A] -.->|dead with token A| Z[useless]
     end
 ```
 
-- `REQUEST_SIGNING_MASTER_SECRETS` — JSON `{"v1": "…", "v2": "…"}`, highest
-  priority source. `REQUEST_SIGNING_CURRENT_KID` — kid issued at login
-  (defaults to the newest configured kid).
-- `REQUEST_SIGNING_SECRET_FILE` — a secrets-manager mount (e.g.
-  `/run/secrets/tf_signing`) for the legacy v1 master; contents are cached
-  per settings tuple, so **rotate the file + restart** (or change any signing
-  setting) to pick up new contents — a deliberate fail-safe against
-  half-written files, documented here because it surprises operators.
-- Verification tries every configured kid (current first); nonce keys are
-  namespaced by kid so a kid switch can't collide with in-flight nonces.
-- Old devices holding a v1-issued key verify under v1 until they re-login
-  (30-day refresh), then transparently move to the current kid. Revoking a
-  kid = removing it from the map; its devices fail signing verification
-  (generic `request_signature_invalid`) and recover via re-login. Rolling a
-  compromised v1 therefore only ever degrades to "log in again".
+### Rotating the server master
+
+Masters are addressed by kid (`v1`, `v2`, …) in
+`REQUEST_SIGNING_MASTER_SECRETS` (JSON); `REQUEST_SIGNING_CURRENT_KID`
+selects the kid issued at login/refresh (default: newest configured).
+Generate rotations with the tool — never hand-invent a master:
+
+```
+python scripts/rotate_signing_master.py            # prints map with fresh v(N+1)
+python scripts/rotate_signing_master.py --drop v1  # ...and retires v1 in the same deploy
+```
+
+Runbook: (1) deploy the printed map with current unchanged — old locks
+keep verifying under their kid; (2) set `REQUEST_SIGNING_CURRENT_KID` to
+the new kid and deploy — new logins/refreshes carry new-kid locks within
+one refresh cycle (≤30 min), no forced re-login; (3) after the overlap
+window, deploy a map without the old kid. Verification tries every
+configured kid (current first) and nonce keys are namespaced by kid, so
+the overlap is collision-free. `REQUEST_SIGNING_SECRET_FILE` (secrets-
+manager mount for the legacy v1 master) is cached per settings tuple —
+rotate the file **and restart** to pick up new contents.
+
+**Kill-switch (suspected master leak):** deploy the new map *without* the
+leaked kid and `CURRENT_KID=<new>` in one step. Every lock under the
+leaked master dies instantly; the client interceptor sees
+`request_signature_invalid`, refreshes once (bootstrap-exempt, RS256-
+authenticated), receives a fresh lock, and replays the failed request
+re-signed — self-healing with no user-visible logout. One retry only; a
+second refusal surfaces normally.
 
 ## 3. Canonical signing v2 + clock sync
 

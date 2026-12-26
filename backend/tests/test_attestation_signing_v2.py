@@ -75,6 +75,8 @@ def test_versioned_masters_derive_per_kid_and_order_current_first(monkeypatch) -
 
 
 async def test_login_issues_current_kid_and_reports_it(client, monkeypatch) -> None:
+    from app.core.request_signing import decode_unverified_claims
+
     monkeypatch.setattr(
         get_settings(), "REQUEST_SIGNING_MASTER_SECRETS",
         json.dumps({"v2": "new-master-secret-value-0123456789"}),
@@ -82,7 +84,12 @@ async def test_login_issues_current_kid_and_reports_it(client, monkeypatch) -> N
     monkeypatch.setattr(get_settings(), "REQUEST_SIGNING_CURRENT_KID", "v2")
     owner = await register_verified(client, phone="08067000111", email="kid-v2@example.com")
     assert owner.get("signing_key_id") == "v2"
-    assert owner["signing_key"] == derive_user_signing_key(owner["user"]["id"], "v2")
+    # v2 locks are bound to the issued access token (sid + jti), so they
+    # rotate at every refresh — see tests/test_signing_rotation.py.
+    claims = decode_unverified_claims(owner["access_token"])
+    assert owner["signing_key"] == derive_user_signing_key(
+        owner["user"]["id"], "v2",
+        session_id=claims.get("sid"), token_id=claims.get("jti"))
 
 
 # ---------------------------------------------------- canonical v2 + time ----

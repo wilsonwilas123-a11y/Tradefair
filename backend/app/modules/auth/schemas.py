@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
-from app.core.request_signing import current_signing_kid, derive_user_signing_key
+from app.core.request_signing import current_signing_kid, signing_key_for_token
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -336,10 +336,12 @@ class TokenResponse(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
     session_id: str
-    # Per-user request-signing key (derived server-side from the master
-    # secret; see app/core/request_signing.py). Filled from the user id below
+    # Per-token request-signing key (derived server-side from the master
+    # secret and bound to this access token under v2+ masters; see
+    # app/core/request_signing.py). Filled from the token + user id below
     # so every token-issuing path — register, login, OAuth, refresh, phone
-    # linking — hands the device its key without each call site repeating it.
+    # linking — hands the device a freshly rotated lock without each call
+    # site repeating it.
     signing_key: str = ""
     # Which master-secret version issued signing_key. The device stores it
     # alongside the key (diagnostics + rotation visibility); verification
@@ -353,9 +355,15 @@ class TokenResponse(BaseModel):
     user: UserOut
 
     def model_post_init(self, __context: Any) -> None:
+        # The lock is bound to THIS access token (v2+ masters): every
+        # login/refresh hands out a fresh, random-derived signing key,
+        # so an extracted key expires with the token it rode in on.
         if not self.signing_key:
-            self.signing_key = derive_user_signing_key(str(self.user.id))
-        if not self.signing_key_id:
+            key, kid = signing_key_for_token(self.access_token, str(self.user.id))
+            self.signing_key = key
+            if not self.signing_key_id:
+                self.signing_key_id = kid
+        elif not self.signing_key_id:
             self.signing_key_id = current_signing_kid()
 
 

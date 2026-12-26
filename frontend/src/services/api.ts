@@ -4,7 +4,7 @@
  * HTTP client for backend API communication
  */
 
-import axios, { AxiosInstance, AxiosError } from 'axios';
+import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig } from 'axios';
 import * as SecureStore from 'expo-secure-store';
 import type { BusinessSetupFormData } from '../types/design-system.types';
 import type {
@@ -1199,6 +1199,9 @@ class APIService {
   private accessToken: string | null = null;
   private signingKey: string | null = null;
   private signingKeyId: string | null = null;
+  /** In-flight token refresh, shared so concurrent callers (interceptor
+   *  retry + cold-start user fetch) refresh — and rotate the lock — once. */
+  private refreshInFlight: Promise<boolean> | null = null;
   /** Device-clock offset learned from X-TF-Server-Time/Date response headers,
    *  so signing timestamps stay inside the server's validity window even when
    *  the phone clock is skewed. */
@@ -1294,6 +1297,26 @@ class APIService {
         // nothing about a request or response (headers, signatures, bodies —
         // validation errors echo submitted input) is ever written to the
         // device log, in any build. The rejection itself is the signal.
+        const config = error.config as
+          | (InternalAxiosRequestConfig & { _tfSignRetry?: boolean })
+          | undefined;
+        const code = (error.response?.data as { code?: string } | undefined)?.code;
+        const url = config?.url ?? '';
+        const isBootstrap = [
+          '/auth/login', '/auth/register', '/auth/refresh', '/auth/oauth',
+          'request-otp', 'verify-otp', '/webhooks/',
+        ].some((p) => url.includes(p));
+        if (config && code === 'request_signature_invalid' && !config._tfSignRetry && !isBootstrap) {
+          // Our lock no longer matches the server's (master kid retired, or
+          // the token re-bound at a refresh we missed). Refresh is bootstrap-
+          // exempt and returns a fresh lock; replay the request once and let
+          // the request interceptor re-sign it. A second refusal is real —
+          // no loop.
+          config._tfSignRetry = true;
+          return this.refreshTokens().then((ok) =>
+            ok ? this.client.request(config) : Promise.reject(error),
+          );
+        }
         return Promise.reject(error);
       }
     );
@@ -1508,6 +1531,30 @@ class APIService {
   /** The outbox scope for this account's own purchases. */
   buyerScope(): string {
     return buyerScopeFor(this.actorId);
+  }
+
+  /** Refresh the token pair (and with it, the signing lock — every refresh
+   *  re-binds the lock to the new access token). Concurrent callers share
+   *  one in-flight refresh. Returns false when no refresh token exists or
+   *  the server refuses; never throws. */
+  async refreshTokens(): Promise<boolean> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+    this.refreshInFlight = (async () => {
+      try {
+        const refreshToken = await SecureStore.getItemAsync('tradefair_refresh_token');
+        if (!refreshToken) return false;
+        const response = await this.client.post<AuthResponse>('/auth/refresh', {
+          refresh_token: refreshToken,
+        });
+        await this.saveAuth(response.data);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        this.refreshInFlight = null;
+      }
+    })();
+    return this.refreshInFlight;
   }
 
   async restoreSession(): Promise<User | null> {

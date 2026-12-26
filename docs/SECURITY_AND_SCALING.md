@@ -104,11 +104,16 @@ X-TF-Signature  HMAC-SHA256(key, METHOD\nPATH\nTIMESTAMP\nNONCE\nSHA256(body))
   sign (curl/Postman/scripts) must either sign or explicitly opt out with
   `REQUEST_SIGNING_REQUIRED=false` on a non-production deployment.
 - **Rotate:** signing masters are versioned by key id
-  (`REQUEST_SIGNING_MASTER_SECRETS` JSON + `REQUEST_SIGNING_CURRENT_KID`);
-  adding a new kid and flipping current rotates with zero downtime —
-  in-flight devices keep verifying under their kid until next login. See
-  the runbook in `docs/ATTESTATION_AND_SIGNING.md`. Treat a master leak
-  exactly like a `SECRET_KEY` leak.
+  (`REQUEST_SIGNING_MASTER_SECRETS` JSON + `REQUEST_SIGNING_CURRENT_KID`;
+  `scripts/rotate_signing_master.py` generates the next random master).
+  Under v2+ masters each device's lock is bound to a single access token
+  and re-randomises at every refresh, so a lock extracted from a device
+  (the app binary itself contains no master and no other user's lock)
+  dies within ~30 minutes; the server verifies statelessly from the
+  presented token, so rotation never locks anyone out — and dropping a
+  kid (kill-switch) self-heals via one refresh-and-retry. See
+  `docs/ATTESTATION_AND_SIGNING.md` §2. Treat a master leak exactly like
+  a `SECRET_KEY` leak.
 - Honest limits: signing proves the request was assembled by a holder of
   that user's key and wasn't altered or replayed — it sits *inside* TLS,
   not instead of it. The chat WebSocket authenticates with the access token
