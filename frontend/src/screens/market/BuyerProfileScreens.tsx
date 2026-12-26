@@ -56,12 +56,9 @@ interface BuyerProfileProps {
   navigation: NavigationProp<any>;
   user?: User | null;
   onUserChange?: (user: User) => void;
-  onOpenAISettings?: () => void;
-  onOpenLanguage?: () => void;
-  onSignOut?: () => void;
 }
 
-export function BuyerProfileScreen({ navigation, user, onUserChange, onOpenAISettings, onOpenLanguage, onSignOut }: BuyerProfileProps) {
+export function BuyerProfileScreen({ navigation, user, onUserChange }: BuyerProfileProps) {
   const c = useTradeFairColors();
   const styles = useMemo(() => makeStyles(c), [c]);
   const { t } = useAppLocale();
@@ -112,22 +109,6 @@ export function BuyerProfileScreen({ navigation, user, onUserChange, onOpenAISet
 
   const contact = user?.phone ?? user?.email ?? null;
   const verified = !!user?.is_phone_verified || !!user?.is_email_verified;
-  const { preference, setPreference } = useThemePreference();
-  const themeOptions: { value: ThemePreference; label: string }[] = [
-    { value: 'light', label: t('themeLight') },
-    { value: 'dark', label: t('themeDark') },
-    { value: 'system', label: t('themeSystem') },
-  ];
-  const navRow = (icon: React.ComponentProps<typeof MaterialIcons>['name'], label: string, onPress?: () => void, danger = false) => (
-    <TouchableOpacity onPress={onPress} style={styles.row} accessibilityRole="button" accessibilityLabel={label}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-        <MaterialIcons name={icon} size={22} color={danger ? c.error : c.primary} />
-        <Text style={[typography.bodyLg, danger ? { color: c.error } : { color: c.onSurface }]}>{label}</Text>
-      </View>
-      {!danger && <MaterialIcons name="chevron-right" size={22} color={c.onSurfaceVariant} />}
-    </TouchableOpacity>
-  );
-
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.header}>
@@ -186,45 +167,113 @@ export function BuyerProfileScreen({ navigation, user, onUserChange, onOpenAISet
 
         <Text style={styles.sectionLabel}>Latest updates</Text>
         <NotificationsPanel navigation={navigation} limit={6} />
-
-        <Text style={styles.sectionLabel}>Plans & billing</Text>
-        <BillingPanel />
-
-        <Text style={styles.sectionLabel}>{t('preferences')}</Text>
-        <View style={styles.card}>
-          <Text style={[typography.titleMd, { color: c.onSurface }]}>{t('appearance')}</Text>
-          <Text style={[typography.bodySm, styles.muted]}>{t('themeDefaultNote')}</Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            {themeOptions.map(opt => {
-              const active = preference === opt.value;
-              return (
-                <TouchableOpacity
-                  key={opt.value}
-                  onPress={() => setPreference(opt.value)}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: active }}
-                  style={[styles.chip, { borderColor: active ? c.primary : c.divider, backgroundColor: active ? c.primaryContainer : c.surface }]}
-                >
-                  <Text style={[typography.labelMd, { color: active ? c.onPrimaryContainer : c.onSurface }]}>{opt.label}</Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </View>
-        <View style={styles.card}>
-          {navRow('smart-toy', t('aiSettingsTitle'), onOpenAISettings)}
-          {navRow('language', t('languageSettings'), onOpenLanguage)}
-          {user?.age_band === '13_15' || user?.age_band === '16_17'
-            ? navRow('verified-user', 'Parent consent', () => navigation.navigate('ParentConsent'))
-            : null}
-        </View>
-        {onSignOut ? (
-          <View style={styles.card}>
-            {navRow('logout', 'Sign out', onSignOut, true)}
-          </View>
-        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
+}
+
+export function BuyerAccountSettingsScreen({ navigation, user, onOpenAISettings, onOpenLanguage, onSignOut }: BuyerProfileProps & {
+  onOpenAISettings?: () => void;
+  onOpenLanguage?: () => void;
+  onSignOut?: () => void;
+}) {
+  const c = useTradeFairColors();
+  const { t } = useAppLocale();
+  const { preference, setPreference } = useThemePreference();
+  const themeOptions: { value: ThemePreference; label: string }[] = [
+    { value: 'light', label: t('themeLight') },
+    { value: 'dark', label: t('themeDark') },
+    { value: 'system', label: t('themeSystem') },
+  ];
+  const contact = user?.phone ?? user?.email ?? 'Not added';
+  const verified = !!user?.is_phone_verified || !!user?.is_email_verified;
+  const styles = StyleSheet.create({
+    safe: { flex: 1, backgroundColor: c.background },
+    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 16, minHeight: 58, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.divider },
+    body: { padding: 16, gap: 14, width: '100%', maxWidth: 680, alignSelf: 'center' },
+    card: { backgroundColor: c.subtle, borderWidth: 1, borderColor: c.divider, borderRadius: 14, padding: 14, gap: 12 },
+    row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, minHeight: 48 },
+    chip: { flexDirection: 'row', alignItems: 'center', gap: 4, borderWidth: 1, borderRadius: 18, paddingHorizontal: 12, paddingVertical: 7 },
+    label: { ...typography.labelLg, color: c.onSurfaceVariant, marginTop: 4 },
+  });
+  const settingRow = (icon: React.ComponentProps<typeof MaterialIcons>['name'], label: string, onPress?: () => void) => (
+    <TouchableOpacity onPress={onPress} style={styles.row} accessibilityRole="button" accessibilityLabel={label}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <MaterialIcons name={icon} size={22} color={c.primary} />
+        <Text style={[typography.bodyLg, { color: c.onSurface }]}>{label}</Text>
+      </View>
+      <MaterialIcons name="chevron-right" size={22} color={c.onSurfaceVariant} />
+    </TouchableOpacity>
+  );
+  return <SafeAreaView style={styles.safe}>
+    <View style={styles.header}>
+      <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back"><MaterialIcons name="arrow-back" size={24} color={c.onSurface} /></TouchableOpacity>
+      <Text style={[typography.titleLg, { color: c.onSurface }]}>Account & Settings</Text>
+      <View style={{ width: 24 }} />
+    </View>
+    <ScrollView contentContainerStyle={styles.body}>
+      <Text style={styles.label}>Account</Text>
+      <View style={styles.card}>
+        <View>
+          <Text style={[typography.labelMd, { color: c.onSurfaceVariant }]}>Phone or email</Text>
+          <Text style={[typography.bodyLg, { color: c.onSurface }]}>{contact}</Text>
+          <Text style={[typography.bodySm, { color: verified ? c.primary : c.onSurfaceVariant }]}>{verified ? 'Verified' : 'Not verified'}</Text>
+        </View>
+        <View style={[styles.row, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.divider, paddingTop: 8 }]}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <MaterialIcons name="currency-exchange" size={22} color={c.primary} />
+            <Text style={[typography.bodyLg, { color: c.onSurface }]}>Currency</Text>
+          </View>
+          <Text style={[typography.labelMd, { color: c.onSurfaceVariant }]}>NGN · ₦</Text>
+        </View>
+      </View>
+      <Text style={styles.label}>{t('preferences')}</Text>
+      <View style={styles.card}>
+        <Text style={[typography.titleMd, { color: c.onSurface }]}>{t('appearance')}</Text>
+        <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>{t('themeDefaultNote')}</Text>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+          {themeOptions.map(option => {
+            const active = preference === option.value;
+            return <TouchableOpacity key={option.value} onPress={() => setPreference(option.value)} accessibilityRole="button"
+              accessibilityState={{ selected: active }} style={[styles.chip, { borderColor: active ? c.primary : c.divider, backgroundColor: active ? c.primaryContainer : c.surface }]}>
+              <Text style={[typography.labelMd, { color: active ? c.onPrimaryContainer : c.onSurface }]}>{option.label}</Text>
+            </TouchableOpacity>;
+          })}
+        </View>
+        <View style={{ borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.divider }}>
+          {settingRow('lock-outline', 'Password & security', () => navigation.navigate('ForgotPassword'))}
+          {settingRow('language', t('languageSettings'), onOpenLanguage)}
+          {settingRow('smart-toy', t('aiSettingsTitle'), onOpenAISettings)}
+          {user?.age_band === '13_15' || user?.age_band === '16_17'
+            ? settingRow('verified-user', 'Parent consent', () => navigation.navigate('ParentConsent'))
+            : null}
+        </View>
+      </View>
+      <Text style={styles.label}>Alerts & updates</Text>
+      <View style={styles.card}><NotificationsPanel navigation={navigation} limit={6} /></View>
+      {onSignOut ? <View style={styles.card}>
+        <TouchableOpacity onPress={onSignOut} style={styles.row} accessibilityRole="button">
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <MaterialIcons name="logout" size={22} color={c.error} />
+            <Text style={[typography.bodyLg, { color: c.error }]}>Sign out</Text>
+          </View>
+        </TouchableOpacity>
+      </View> : null}
+    </ScrollView>
+  </SafeAreaView>;
+}
+
+export function BuyerBillingScreen({ navigation }: { navigation: NavigationProp<any> }) {
+  const c = useTradeFairColors();
+  return <SafeAreaView style={{ flex: 1, backgroundColor: c.background }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 16, minHeight: 58, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.divider }}>
+      <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back"><MaterialIcons name="arrow-back" size={24} color={c.onSurface} /></TouchableOpacity>
+      <Text style={[typography.titleLg, { color: c.onSurface }]}>Subscription</Text>
+      <View style={{ width: 24 }} />
+    </View>
+    <ScrollView contentContainerStyle={{ padding: 16, gap: 14, width: '100%', maxWidth: 680, alignSelf: 'center' }}>
+      <BillingPanel />
+    </ScrollView>
+  </SafeAreaView>;
 }
 

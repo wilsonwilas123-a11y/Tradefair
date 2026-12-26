@@ -36,7 +36,7 @@ import { useAppLocale } from '../../i18n';
  * `StackActions.replace` calls checked the same way `LoginScreen` types them.
  */
 interface QuickUnlockScreenProps {
-  onUnlocked: () => void;
+  onUnlocked: (password: string, locallyVerified: boolean) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked }) => {
@@ -106,14 +106,27 @@ export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked
     const at = Date.now();
     const result = await offlineUnlock(password, at);
     await refreshAttempts(at);
-    setChecking(false);
-    setPassword('');
-    if (result.outcome === 'unlocked') { onUnlocked(); return; }
-    if (result.outcome === 'needs-online') {
-      setOfflineHint(true);
-      setError(t('unlockNeedsOnlineError'));
+    if (result.outcome === 'unlocked' || result.outcome === 'needs-online') {
+      try {
+        const outcome = await onUnlocked(password, result.outcome === 'unlocked');
+        if (!outcome.ok) {
+          setError(outcome.error ?? 'Could not refresh your session. Try again.');
+          setPassword('');
+          setChecking(false);
+          return;
+        }
+      } catch {
+        setError('Could not refresh your session. Check your connection and try again.');
+        setPassword('');
+        setChecking(false);
+        return;
+      }
+      setPassword('');
+      setChecking(false);
       return;
     }
+    setChecking(false);
+    setPassword('');
     setOfflineHint(false);
     if (result.outcome === 'locked') {
       setError(t('unlockLockedError', { minutes: waitMinutes(result.waitMs) }));

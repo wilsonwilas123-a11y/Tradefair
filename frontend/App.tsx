@@ -37,7 +37,7 @@ import { AppLaunchIntroScreen } from './src/screens/AppLaunchIntroScreen';
 import { HomeWorkspaceScreen } from './src/screens/HomeWorkspaceScreen';
 import { MarketplaceScreen } from './src/screens/MarketplaceScreen';
 import { BuyerProfileSetupScreen } from './src/screens/BuyerProfileSetupScreen';
-import { BuyerProfileScreen } from './src/screens/market/BuyerProfileScreens';
+import { BuyerAccountSettingsScreen, BuyerBillingScreen, BuyerProfileScreen } from './src/screens/market/BuyerProfileScreens';
 import { RecordSaleScreen } from './src/screens/RecordSaleScreen';
 import { BusinessListScreen } from './src/screens/BusinessListScreen';
 import { ChatInboxScreen, ChatThreadScreen } from './src/screens/ChatScreens';
@@ -64,6 +64,7 @@ import { InsightsScreen } from './src/screens/market/InsightsScreen';
 import { MarketIntelScreen } from './src/screens/market/MarketIntelScreen';
 import { CalculatorScreen } from './src/screens/CalculatorScreen';
 import { AssistantScreen } from './src/screens/AssistantScreen';
+import { VoiceDockProvider } from './src/components/VoiceDock';
 import { AISettingsScreen } from './src/screens/AISettingsScreen';
 import { LanguageSettingsScreen } from './src/screens/LanguageSettingsScreen';
 import { LocaleProvider, useAppLocale } from './src/i18n';
@@ -238,12 +239,16 @@ function AppContent(): React.JSX.Element {
 
   useEffect(() => {
     let mounted = true;
-    Promise.all([
-      apiService.restoreSession().catch(() => null),
-      SecureStore.getItemAsync('tradefair_join_intent').catch(() => null),
-      SecureStore.getItemAsync('tradefair_buyer_view').catch(() => null),
-      SecureStore.getItemAsync('tradefair_buyer_intent').catch(() => null),
-    ]).then(async ([restoredUser, intent, buyerView, buyer]) => {
+    (async () => {
+      const launchPath = await decideEntryPath();
+      const [restoredUser, intent, buyerView, buyer] = await Promise.all([
+        launchPath === 'quick-unlock'
+          ? Promise.resolve(null)
+          : apiService.restoreSession({ requirePasswordUnlock: true }).catch(() => null),
+        SecureStore.getItemAsync('tradefair_join_intent').catch(() => null),
+        SecureStore.getItemAsync('tradefair_buyer_view').catch(() => null),
+        SecureStore.getItemAsync('tradefair_buyer_intent').catch(() => null),
+      ]);
       setBuyerModeState(buyerView === '1');
       setJoinIntentState(intent === '1');
       setBuyerIntentState(buyer === '1');
@@ -265,11 +270,38 @@ function AppContent(): React.JSX.Element {
       setPhoneVerified(restoredUser !== null && restoredUser.is_phone_verified === true);
       await applyLaunchLock(restoredUser, business);
       setIsRestoringSession(false);
-    });
+    })();
     return () => {
       mounted = false;
     };
   }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    apiService.setSessionExpiredHandler(() => {
+      if (!isAuthenticated) return;
+      setSyncScope(null);
+      setOfflineSession(false);
+      void decideEntryPath().then(async (path) => {
+        if (!mounted) return;
+        setIsAuthenticated(false);
+        if (path === 'quick-unlock') {
+          setLockDue(true);
+          return;
+        }
+        setLockDue(false);
+        await apiService.logout();
+        await clearLock();
+        if (!mounted) return;
+        setBuyerUser(null);
+        setCurrentBusiness(null);
+      });
+    });
+    return () => {
+      mounted = false;
+      apiService.setSessionExpiredHandler(null);
+    };
+  }, [isAuthenticated]);
 
   /**
    * Decide what this launch looks like, and enforce the twenty-day rule.
@@ -283,7 +315,6 @@ function AppContent(): React.JSX.Element {
     restoredUser: { id: string; full_name: string; phone: string | null; is_phone_verified: boolean } | null,
     business: { id: string; name: string } | null,
   ) => {
-    await touchLastOpened();
     const path = await decideEntryPath();
     if (path === 'expired') {
       // Twenty days of silence: full logout. The queue survives this on purpose; a person's unsynced
@@ -295,6 +326,7 @@ function AppContent(): React.JSX.Element {
       setOfflineSession(false);
       return;
     }
+    await touchLastOpened();
     if (restoredUser) {
       setSyncScope({ userId: restoredUser.id, businessId: business?.id ?? null });
       setLockDue(false);
@@ -311,12 +343,10 @@ function AppContent(): React.JSX.Element {
    * real thing and this is just the password gate. With no answer, the app opens on what the device
    * holds and says so, rather than pretending the data is live.
    */
-  const handleOfflineUnlock = async () => {
+  const handleOfflineUnlock = async (password: string, locallyVerified: boolean): Promise<{ ok: boolean; error?: string }> => {
     const identity = await readIdentity();
-    setLockDue(false);
-    if (!identity) return;
-    setSyncScope({ userId: identity.userId ?? null, businessId: identity.businessId ?? null });
-    const fresh = await apiService.restoreSession().catch(() => null);
+    if (!identity) return { ok: false, error: 'This device no longer has a saved account. Sign in to continue.' };
+    const fresh = locallyVerified ? await apiService.restoreSession().catch(() => null) : null;
     if (fresh) {
       await refreshAgePolicyStatus();
       setBuyerUser(fresh);
@@ -324,9 +354,50 @@ function AppContent(): React.JSX.Element {
       setPhoneVerified(fresh.is_phone_verified === true);
       setOfflineSession(false);
       const business = await loadBusiness().catch(() => null);
-      if (business) setCurrentBusiness(business);
+      setCurrentBusiness(business);
       setSyncScope({ userId: fresh.id, businessId: business?.id ?? null });
-      return;
+      await patchIdentity({ businessId: business?.id, businessName: business?.name });
+      setLockDue(false);
+      return { ok: true };
+    }
+
+    const identifierType = identity.phone.includes('@') ? 'email' : 'phone';
+    const relogin = await apiService.login({
+      identifier: identity.phone,
+      identifierType,
+      countryCode: identity.countryCode,
+      password,
+    });
+    if (relogin.success && relogin.data) {
+      const user = relogin.data.user;
+      await refreshAgePolicyStatus();
+      setBuyerUser(user);
+      setIsAuthenticated(true);
+      setPhoneVerified(user.is_phone_verified === true);
+      setOfflineSession(false);
+      const business = await loadBusiness().catch(() => null);
+      setCurrentBusiness(business);
+      setSyncScope({ userId: user.id, businessId: business?.id ?? null });
+      await rememberSession({
+        fullName: user.full_name,
+        phone: user.phone ?? identity.phone,
+        countryCode: identity.countryCode,
+        userId: user.id,
+        businessId: business?.id,
+        businessName: business?.name,
+        phoneVerified: user.is_phone_verified,
+        password,
+      });
+      setLockDue(false);
+      return { ok: true };
+    }
+    if (relogin.status !== undefined && relogin.status < 500) {
+      if (relogin.status === 401) await forgetVerifier();
+      return { ok: false, error: relogin.error ?? 'The server did not accept that password. Try again or sign in.' };
+    }
+
+    if (!locallyVerified) {
+      return { ok: false, error: 'Connect to the internet so TradeFair can verify this password.' };
     }
     const local = offlineUserFromIdentity(identity);
     setOfflineSession(true);
@@ -336,6 +407,8 @@ function AppContent(): React.JSX.Element {
     if (identity.businessId && identity.businessName) {
       setCurrentBusiness({ id: identity.businessId, name: identity.businessName });
     }
+    setLockDue(false);
+    return { ok: true };
   };
 
   const handleLogin = async (credentials: LoginCredentials) => {
@@ -738,10 +811,17 @@ function AppContent(): React.JSX.Element {
     <Stack.Screen key="LanguageSettings" name="LanguageSettings" component={LanguageSettingsScreen as never} />,
     <Stack.Screen key="AISettings" name="AISettings" component={AISettingsScreen as never} />,
     <Stack.Screen key="BuyerProfile" name="BuyerProfile">
-      {(props) => <BuyerProfileScreen {...props} user={buyerUser} onUserChange={setBuyerUser}
+      {(props) => <BuyerProfileScreen {...props} user={buyerUser} onUserChange={setBuyerUser} />}
+    </Stack.Screen>,
+    <Stack.Screen key="BuyerAccountSettings" name="BuyerAccountSettings">
+      {(props) => <BuyerAccountSettingsScreen {...props} user={buyerUser}
         onOpenAISettings={() => props.navigation.navigate('AISettings')}
         onOpenLanguage={() => props.navigation.navigate('LanguageSettings')}
         onSignOut={onLogout} />}
+    </Stack.Screen>,
+    <Stack.Screen key="BuyerBilling" name="BuyerBilling" component={BuyerBillingScreen as never} />,
+    <Stack.Screen key="ForgotPassword" name="ForgotPassword">
+      {(props) => <ForgotPasswordScreen {...props} onForgotPassword={handleForgotPassword} onConfirmReset={handleConfirmReset} />}
     </Stack.Screen>,
     <Stack.Screen key="ParentConsent" name="ParentConsent" component={ParentConsentScreen as never} />,
   ];
@@ -854,12 +934,21 @@ function AppContent(): React.JSX.Element {
               </Stack.Screen>
               <Stack.Screen name="LanguageSettings" component={LanguageSettingsScreen as never} />
               <Stack.Screen name="AISettings" component={AISettingsScreen as never} />
+              <Stack.Screen name="Assistant" component={AssistantScreen as never} />
               <Stack.Screen name="BuyerProfile">
-                {(props) => <BuyerProfileScreen {...props} user={buyerUser} onUserChange={setBuyerUser}
+                {(props) => <BuyerProfileScreen {...props} user={buyerUser} onUserChange={setBuyerUser} />}
+              </Stack.Screen>
+              <Stack.Screen name="BuyerAccountSettings">
+                {(props) => <BuyerAccountSettingsScreen {...props} user={buyerUser}
                   onOpenAISettings={() => props.navigation.navigate('AISettings')}
                   onOpenLanguage={() => props.navigation.navigate('LanguageSettings')}
                   onSignOut={handleLogout} />}
               </Stack.Screen>
+              <Stack.Screen name="BuyerBilling" component={BuyerBillingScreen as never} />
+              <Stack.Screen name="ForgotPassword">
+                {(props) => <ForgotPasswordScreen {...props} onForgotPassword={handleForgotPassword} onConfirmReset={handleConfirmReset} />}
+              </Stack.Screen>
+              <Stack.Screen name="ParentConsent" component={ParentConsentScreen as never} />
               <Stack.Screen name="ListingDetail" component={ListingDetailScreen as never} />
               <Stack.Screen name="OrderDetail" component={OrderDetailScreen as never} />
               <Stack.Screen name="SellerPage" component={SellerPageScreen as never} />
@@ -996,7 +1085,7 @@ function LocaleDirectionRoot(): React.JSX.Element {
 export default function App(): React.JSX.Element {
   return (
     <ThemePreferenceProvider>
-      <LocaleProvider><LocaleDirectionRoot /></LocaleProvider>
+      <LocaleProvider><VoiceDockProvider><LocaleDirectionRoot /></VoiceDockProvider></LocaleProvider>
     </ThemePreferenceProvider>
   );
 }

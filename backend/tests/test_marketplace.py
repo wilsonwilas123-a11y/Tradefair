@@ -76,6 +76,8 @@ async def test_search_filters_sort_and_discovery(client) -> None:
     assert (await get("?in_stock=true")).json()["total"] == 1       # beans never received
     assert (await get("?limit=1&offset=1")).json()["items"].__len__() == 1
     assert (await get("?q=Mama")).json()["total"] == 2               # seller name matches
+    assert (await get("?q=Mama&product_only=true")).json()["total"] == 0
+    assert (await get("?q=beans&product_only=true")).json()["total"] == 1
     assert (await client.get("/api/v1/marketplace/categories")).json() == [{"category": "grains", "listings": 2}]
     sellers = (await client.get("/api/v1/marketplace/sellers?q=wholesale")).json()
     assert sellers["items"][0]["name"] == "Mama Put Wholesale" and sellers["items"][0]["listings"] == 2
