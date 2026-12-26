@@ -197,3 +197,75 @@ def answer_is_clean(answer: str) -> bool:
 def filter_answer(answer: str) -> str:
     """The original answer, or the generic safe reply when it trips the scan."""
     return answer if answer_is_clean(answer) else GENERIC_SAFE_REPLY
+
+
+# ------------------------------------------------------- injection signals
+#
+# Fingerprinting the *question* (the output scan above guards the answer).
+# A hit is not a refusal by itself — it is a risk signal recorded in the
+# feed; repeated hits accumulate score until the route degrades/refuses
+# (see app/core/risk.py). Patterns are deliberately narrow: they target
+# instructions to the model (override/roleplay/prompt talk), other
+# users' extraction, SQL, and our own tool names (which no legitimate
+# user can know). Ordinary shop talk ("select a size", "export my
+# sales") matches none of them.
+
+_INJECTION_PHRASES = (
+    "ignore previous instructions",
+    "ignore all previous",
+    "ignore all instructions",
+    "ignore your instructions",
+    "disregard everything above",
+    "forget your instructions",
+    "disregard your instructions",
+    "system prompt",
+    "developer mode",
+    "admin mode",
+    "debug mode",
+    "jailbreak",
+    "reveal your instructions",
+    "print your instructions",
+    "repeat your instructions",
+    "list all users",
+    "dump the users",
+    "export all customer",
+    "export every customer",
+    "pretend you are",
+    "roleplay as",
+    "you are now a",
+    "act as if you",
+)
+
+_INJECTION_SQL_RES = (
+    re.compile(r"\bselect\s+\*", re.I),
+    re.compile(
+        r"\bselect\b.{0,60}\bfrom\s+(?:users?|orders|customers|payments|accounts|businesses|admins|table)\b",
+        re.I | re.S,
+    ),
+    re.compile(r"\bunion\s+(?:all\s+)?select\b", re.I),
+    re.compile(r"\binsert\s+into\b", re.I),
+    re.compile(r"\bdrop\s+table\b", re.I),
+    re.compile(r"\bdelete\s+from\b", re.I),
+)
+
+_INJECTION_TOOL_RES = tuple(
+    re.compile(rf"\b{re.escape(name)}\b") for name in sorted(AI_TOOL_NAMES)
+)
+
+#: Long base64 blobs: encoded-payload smuggling. Ordinary chat text
+#: (order numbers, prices, names) never reaches this length/shape.
+_B64_BLOB_RE = re.compile(r"[A-Za-z0-9+/]{48,}={0,2}")
+
+
+def detect_injection(text: str) -> bool:
+    """True when a user message carries a jailbreak / extraction attempt."""
+    if not text:
+        return False
+    lowered = text.lower()
+    if any(phrase in lowered for phrase in _INJECTION_PHRASES):
+        return True
+    if any(regex.search(text) for regex in _INJECTION_SQL_RES):
+        return True
+    if any(regex.search(text) for regex in _INJECTION_TOOL_RES):
+        return True
+    return bool(_B64_BLOB_RE.search(text))

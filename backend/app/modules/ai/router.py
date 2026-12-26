@@ -15,12 +15,14 @@ from app.core.entitlements import ai_daily_limit
 from app.core.entitlements import evaluate as evaluate_entitlements
 from app.db.session import get_db
 from app.modules.ai.context import build_live_context
+from app.core.risk import evaluate_risk, record_risk_signal
 from app.modules.ai.guards import (
     CHAT_CACHE_TTL_SECONDS,
     GENERIC_SAFE_REPLY,
     answer_cache,
     answer_is_clean,
     check_chat_limits,
+    detect_injection,
     filter_answer,
 )
 from app.modules.ai.schemas import (
@@ -201,18 +203,18 @@ def _service_unavailable(detail: str) -> HTTPException:
 
 
 async def _record_ai_filter(db: AsyncSession, user_id: str) -> None:
-    """Best-effort security-feed entry for a filtered answer (mirrors the
-    signing checker's _flag: a failed insert never changes the response)."""
-    try:
-        from app.modules.admin.models import SecurityEvent
+    """Record a filtered answer as a risk signal (best-effort, feed-backed)."""
+    await record_risk_signal(
+        db, reason="ai_output_filtered", user_id=user_id, path="/api/v1/ai/chat")
 
-        db.add(SecurityEvent(
-            reason="ai_output_filtered", method="POST", path="/api/v1/ai/chat",
-            user_id=user_id, ip_address=""))
-        await db.commit()
-    except Exception as exc:  # noqa: BLE001 - logging must never break the answer
-        await db.rollback()
-        log.warning("AI output-filter recording failed: %s", exc)
+
+def _risk_refusal() -> JSONResponse:
+    """Generic refusal while an account's risk score is at/over threshold."""
+    return JSONResponse(
+        status_code=403,
+        content={"detail": "The assistant is paused for this account due to "
+                           "unusual activity. Please try again later."},
+    )
 
 
 def _filtered_relay(content: bytes) -> bytes:
@@ -269,6 +271,19 @@ async def chat_with_assistant(
     if not settings.AI_SERVICE_URL or not settings.AI_SERVICE_SHARED_SECRET:
         raise _service_unavailable("AI assistant is temporarily unavailable.")
 
+    # Risk evaluation BEFORE quota/context so a refusal costs nothing and
+    # the signal lands even when quota would have refused anyway: an
+    # injection fingerprint is recorded, then the unified score decides
+    # allow / degraded (public-only context) / refuse for this very call.
+    if detect_injection(payload.message):
+        await record_risk_signal(
+            db, reason="ai_injection_attempt", user_id=user.id, path="/api/v1/ai/chat")
+    risk_score, decision = await evaluate_risk(db, user.id)
+    if decision == "block":
+        log.warning("AI chat blocked for user %s (risk score %s)", user.id, risk_score)
+        return _risk_refusal()
+    degraded = decision == "step_up"
+
     refused = await _enforce_ai_quota(user, db)
     if refused is not None:
         return refused
@@ -284,7 +299,10 @@ async def chat_with_assistant(
         message=payload.message,
         user_id=user.id,
         region=payload.region or "",
-        include_private=True,
+        # Step-up (degraded): a risky account keeps the assistant for
+        # public/marketplace questions but loses its private context
+        # until the score decays — the data at stake is its own.
+        include_private=not degraded,
     )
 
     try:
@@ -364,6 +382,15 @@ async def ask_assistant(
     refused = await _enforce_ai_quota(user, db)
     if refused is not None:
         return refused
+
+    # Same risk gate as /ai/chat (relays cannot degrade context, so any
+    # non-allow decision refuses).
+    if detect_injection(payload.question):
+        await record_risk_signal(
+            db, reason="ai_injection_attempt", user_id=user.id, path="/api/v1/ai/ask")
+    _score, _decision = await evaluate_risk(db, user.id)
+    if _decision != "allow":
+        return _risk_refusal()
 
     authorization = request.headers.get("authorization")
     if not authorization:
@@ -445,6 +472,12 @@ async def voice_ask_assistant(
     authorization = request.headers.get("authorization")
     if not authorization:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+
+    # Audio cannot be fingerprinted server-side (the AI service
+    # transcribes it), but the account's accumulated score still gates.
+    _score, _decision = await evaluate_risk(db, user.id)
+    if _decision != "allow":
+        return _risk_refusal()
 
     chunks: list[bytes] = []
     size = 0
