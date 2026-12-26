@@ -33,7 +33,7 @@ from app.core.deps import (
 from app.core.time import LAGOS_TZ
 from app.db.session import get_db
 from app.modules.auth.models import User
-from app.modules.trade import catalogue, counterparties, dashboard, insights, ledger, reports, sales
+from app.modules.trade import catalogue, counterparties, dashboard, insights, ledger, reports, sales, sync
 from app.modules.trade.dashboard import window_bounds
 from app.modules.trade.models import AuditEvent, BillStatus, MovementKind, SaleStatus
 from app.modules.trade.schemas import (
@@ -61,6 +61,8 @@ from app.modules.trade.schemas import (
     SaleVoid,
     StockAdjust,
     StockReceive,
+    SyncChangesOut,
+    SyncMovementOut,
     SupplierCreate,
     SupplierOut,
     SupplierUpdate,
@@ -555,6 +557,37 @@ async def list_audit_events(
         stmt = stmt.where(AuditEvent.entity_id == entity_id)
     rows = await db.scalars(stmt.order_by(AuditEvent.created_at.desc()).limit(limit))
     return [AuditEventOut.model_validate(row) for row in rows]
+
+
+@router.get("/sync/changes", response_model=SyncChangesOut)
+async def list_sync_changes(
+    cursor: str | None = Query(default=None, max_length=512),
+    limit: int = Query(default=100, ge=1, le=500),
+    ctx: BusinessContext = Depends(require_business_access("financials:read")),
+    db: AsyncSession = Depends(get_db),
+) -> SyncChangesOut:
+    """What changed since the device last synced (Stage 6, the pull half).
+
+    One cursor-paginated page over both append-only ledgers — audit
+    events and stock movements — oldest first. Hand `next_cursor`
+    back on the next call; pull until `has_more` is false. Movements
+    honour the caller's branch pin; the audit stream is
+    business-wide, like `/audit-events`. A malformed cursor is a 422:
+    re-sync from no cursor rather than guess a position and lose rows.
+    """
+    changes = await sync.list_changes(
+        db,
+        business_id=ctx.business.id,
+        cursor=cursor,
+        limit=limit,
+        branch_id=ctx.scope_branch(None),
+    )
+    return SyncChangesOut(
+        audit_events=[AuditEventOut.model_validate(row) for row in changes["audit_events"]],
+        stock_movements=[SyncMovementOut.model_validate(row) for row in changes["stock_movements"]],
+        next_cursor=changes["next_cursor"],
+        has_more=changes["has_more"],
+    )
 
 
 # ------------------------------------------------- invoices and reports ----

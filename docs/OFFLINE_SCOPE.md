@@ -317,3 +317,16 @@ Checked and found **not** to be bugs, recorded so the next reader does not re-li
   checked against the live OpenAPI table (172 routes), not from memory.
 - Every `navigation.navigate('X')` target in the app exists in the navigator tree, including the
   `MyOrders` redirect added for queued orders.
+
+## Addendum — the server-side sync cursor (Stage 6, 2026-12-24)
+
+The "per-business sync cursor" called for under open question 4 above now exists
+server-side: `GET /businesses/{id}/sync/changes` (`trade/sync.py`), an opaque
+`(created_at, id)`-per-stream cursor over `audit_events` + `stock_movements`,
+gated on `financials:read` with branch-pinned movements. Protocol, applying
+guidance and error table: `docs/OFFLINE_SYNC.md`. Two-device visibility is
+therefore handled; two-device *oversell* is not — the second device's replayed
+sale still 409s on stock and is held for a person, per the conflict table.
+Not built, deliberately: frontend consumption of the feed, and the v2 widening
+(`client_reference` on stock/products/customers/suppliers) — both recorded as
+open items in `docs/OFFLINE_SYNC.md`.

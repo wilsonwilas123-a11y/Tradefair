@@ -396,6 +396,45 @@ class AuditEventOut(BaseModel):
     created_at: datetime
 
 
+class SyncMovementOut(BaseModel):
+    """A stock movement as the sync feed carries it.
+
+    `MovementOut` is the movements-page shape; the feed additionally
+    publishes `created_at` — the instant the server learned of the
+    movement — because that, not `occurred_at`, is the order the
+    device must apply changes in.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    product_id: str
+    branch_id: str
+    kind: str
+    quantity: float
+    unit_cost_minor: int | None = None
+    reference_type: str | None = None
+    reference_id: str | None = None
+    note: str | None = None
+    actor_id: str | None = None
+    occurred_at: datetime
+    created_at: datetime
+
+
+class SyncChangesOut(BaseModel):
+    """One page of `GET /sync/changes` (offline-sync Stage 6).
+
+    `next_cursor` is opaque: store it verbatim and hand it back next
+    time. `has_more` means at least one stream filled its page —
+    keep pulling until it is false.
+    """
+
+    audit_events: list[AuditEventOut]
+    stock_movements: list[SyncMovementOut]
+    next_cursor: str
+    has_more: bool
+
+
 class DashboardOut(BaseModel):
     """The whole summary, because every field on it is a different question.
 
