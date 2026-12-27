@@ -24,6 +24,43 @@ export interface DeviceSignals {
   unknown: boolean;
   /** Platform name as the JS runtime reports it. */
   platform: string;
+  /** Individual strong detections (each counts once toward the claim). */
+  emulatorDetected: boolean;
+  hookedDetected: boolean;
+  debuggerDetected: boolean;
+  /** How many strong signals fired: 0 on a stock device. */
+  strongSignalCount: number;
+}
+
+/** Pure count, exported for tests: one per strong detection. */
+export function countStrongSignals(signals: {
+  emulatorDetected: boolean;
+  hookedDetected: boolean;
+  debuggerDetected: boolean;
+}): number {
+  return (
+    (signals.emulatorDetected ? 1 : 0) +
+    (signals.hookedDetected ? 1 : 0) +
+    (signals.debuggerDetected ? 1 : 0)
+  );
+}
+
+/**
+ * The wire device claim: `v1.<strong-count>` (capped at 9), folded into
+ * the request signature on sensitive writes after the motion claim.
+ * The server refuses a sensitive write at >= 2 strong signals with the
+ * same generic surface as every other refusal — the detection is never
+ * announced to the device (no fake UI, no crash, D3). A single signal
+ * only accrues weak risk weight. Never throws: any internal failure
+ * claims v1.0 rather than malformed bytes.
+ */
+export function computeDeviceClaim(signals?: DeviceSignals): string {
+  try {
+    const s = signals ?? collectDeviceSignals();
+    return `v1.${Math.min(s.strongSignalCount, 9)}`;
+  } catch {
+    return 'v1.0';
+  }
 }
 
 const EMULATOR_MODEL_HINTS = [
@@ -126,9 +163,14 @@ export function collectDeviceSignals(): DeviceSignals {
       return false;
     }
   })();
+  const emulatorDetected = emulator === true;
+  const hookedDetected = hooked === true;
+  const strong = { emulatorDetected, hookedDetected, debuggerDetected: debugged };
   return {
-    isEmulator: emulator === true || hooked === true || debugged,
+    isEmulator: emulatorDetected || hookedDetected || debugged,
     unknown,
     platform,
+    ...strong,
+    strongSignalCount: countStrongSignals(strong),
   };
 }

@@ -73,6 +73,21 @@ describe('request signing', () => {
     expect(withMotion).toBe(bytesToHex(hmac(sha256, hexToBytes(KEY_HEX), utf8ToBytes(canonical))));
   });
 
+  it('folds a device claim after motion, and only then', () => {
+    const motion = 'v2.0123456789abcdef.37.1.0.0';
+    const device = 'v1.2';
+    const withBoth = computeSignature(KEY_HEX, { ...PARTS, motion, device });
+    expect(verifySignature(KEY_HEX, { ...PARTS, motion, device }, withBoth)).toBe(true);
+    // Claim order matters: device before motion is a different canonical.
+    expect(verifySignature(KEY_HEX, { ...PARTS, motion: device, device: motion }, withBoth)).toBe(false);
+    // Absent device claim = byte-identical legacy signature.
+    const legacy = computeSignature(KEY_HEX, { ...PARTS, motion });
+    expect(legacy).not.toBe(withBoth);
+    expect(
+      verifySignature(KEY_HEX, { ...PARTS, motion, device: '' }, legacy),
+    ).toBe(true);
+  });
+
   it('signRequest carries a motion claim into the signature', () => {
     const motion = 'v1.0123456789abcdef.12.1';
     const signed = signRequest(KEY_HEX, 'POST', '/api/v1/businesses/b1/sales', '{}', { motion });

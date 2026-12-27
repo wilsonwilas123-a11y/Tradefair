@@ -3,6 +3,7 @@ import {
   computeMotionClaim,
   isMotionSensitive,
   motionBucket,
+  spectralBucket,
   type MotionSample,
 } from '../motion';
 
@@ -86,5 +87,79 @@ describe('captureMotionClaim', () => {
       timeoutMs: 40,
     });
     expect(claim).toBe(null);
+  });
+});
+
+// --- Motion v2: spectral bucket + gyroscope claim ---------------------------
+
+function sineSamples(freqHz: number, count = 36, rateHz = 60, amp = 1.5): MotionSample[] {
+  return Array.from({ length: count }, (_, i) => ({
+    x: 0,
+    y: 9.8 + amp * Math.sin((2 * Math.PI * freqHz * i) / rateHz),
+    z: 0,
+  }));
+}
+
+function gaitSamples(count = 36, rateHz = 60): MotionSample[] {
+  // ~2Hz steps with wobbling phase/amplitude: periodic, but human-jittered.
+  return Array.from({ length: count }, (_, i) => {
+    const t = i / rateHz;
+    const phase = 2 * Math.PI * 2 * t + 0.9 * Math.sin(2 * Math.PI * 0.9 * t);
+    const amp = 1.2 + 0.35 * Math.sin(2 * Math.PI * 1.7 * t);
+    return { x: 0.2 * Math.sin(phase * 0.5), y: 9.8 + amp * Math.sin(phase), z: 0 };
+  });
+}
+
+function noiseSamples(count = 36): MotionSample[] {
+  let seed = 42;
+  const next = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648 - 0.5;
+  };
+  return Array.from({ length: count }, () => ({
+    x: next() * 3,
+    y: 9.8 + next() * 3,
+    z: next() * 3,
+  }));
+}
+
+describe('spectralBucket', () => {
+  it('flags a pure synthetic sine as strongly periodic (2)', () => {
+    expect(spectralBucket(sineSamples(10))).toBe(2);
+    expect(spectralBucket(sineSamples(2))).toBe(2);
+  });
+
+  it('rates jittered gait-like motion as periodic-human (1)', () => {
+    expect(spectralBucket(gaitSamples())).toBe(1);
+  });
+
+  it('rates still and chaotic motion as irregular (0)', () => {
+    expect(spectralBucket(still)).toBe(0);
+    expect(spectralBucket(noiseSamples())).toBe(0);
+    expect(spectralBucket(sineSamples(10).slice(0, 5))).toBe(0);
+  });
+});
+
+describe('computeMotionClaim v2', () => {
+  it('emits v2 with accel, gyro and spectral buckets when gyro is present', () => {
+    const gyro = sineSamples(10).map((s) => ({ x: s.y - 9.8, y: 0, z: 0 }));
+    const claim = computeMotionClaim(sineSamples(10), gyro);
+    expect(typeof claim).toBe('string');
+    expect(/^v2\.[0-9a-f]{16}\.36\.[0-3]\.[0-3]\.2$/.test(claim as string)).toBe(true);
+  });
+
+  it('falls back to v1 when no gyroscope samples arrive', () => {
+    const claim = computeMotionClaim(sineSamples(10), []);
+    expect(/^v1\.[0-9a-f]{16}\.36\.[0-3]$/.test(claim as string)).toBe(true);
+    const noGyroArg = computeMotionClaim(sineSamples(10));
+    expect(noGyroArg).toBe(claim);
+  });
+
+  it('captureMotionClaim runs both samplers and emits v2', async () => {
+    const claim = await captureMotionClaim({
+      sampler: async () => sineSamples(10),
+      gyroSampler: async () => sineSamples(10),
+    });
+    expect(/^v2\./.test(claim as string)).toBe(true);
   });
 });

@@ -36,6 +36,8 @@ export interface SignedHeaders {
   canonicalVersion?: 1 | 2;
   /** The motion claim folded into the signature, when one was captured. */
   motion?: string;
+  /** The device claim folded in after motion, when asserted. */
+  device?: string;
 }
 
 export interface SignRequestOptions {
@@ -44,8 +46,10 @@ export interface SignRequestOptions {
   canonicalVersion?: 1 | 2;
   /** Milliseconds added to the device clock before signing (server-time sync). */
   offsetMs?: number;
-  /** Motion claim (utils/motion.ts) to fold in as the final canonical line. */
+  /** Motion claim (utils/motion.ts) to fold in after the body hash. */
   motion?: string;
+  /** Device claim (utils/deviceSignals.ts), folded in after motion. */
+  device?: string;
   /** Injectable clock, for tests. */
   nowMs?: number;
 }
@@ -103,7 +107,7 @@ export function estimateServerOffsetMs(serverTime: string | null | undefined, no
 
 export function computeSignatureV2(
   signingKeyHex: string,
-  parts: { method: string; path: string; query: string; timestamp: number | string; nonce: string; body: string; motion?: string },
+  parts: { method: string; path: string; query: string; timestamp: number | string; nonce: string; body: string; motion?: string; device?: string },
 ): string {
   const lines = [
     parts.method.toUpperCase(),
@@ -114,13 +118,14 @@ export function computeSignatureV2(
     bodyHashHex(parts.body),
   ];
   if (parts.motion) lines.push(parts.motion);
+  if (parts.device) lines.push(parts.device);
   const canonical = lines.join('\n');
   return bytesToHex(hmac(sha256, hexToBytes(signingKeyHex), utf8ToBytes(canonical)));
 }
 
 export function verifySignatureV2(
   signingKeyHex: string,
-  parts: { method: string; path: string; query: string; timestamp: number | string; nonce: string; body: string; motion?: string },
+  parts: { method: string; path: string; query: string; timestamp: number | string; nonce: string; body: string; motion?: string; device?: string },
   signature: string,
 ): boolean {
   return computeSignatureV2(signingKeyHex, parts) === signature.trim().toLowerCase();
@@ -150,7 +155,7 @@ export function createNonce(): string {
 
 export function computeSignature(
   signingKeyHex: string,
-  parts: { method: string; path: string; timestamp: number | string; nonce: string; body: string; motion?: string },
+  parts: { method: string; path: string; timestamp: number | string; nonce: string; body: string; motion?: string; device?: string },
 ): string {
   const lines = [
     parts.method.toUpperCase(),
@@ -160,6 +165,7 @@ export function computeSignature(
     bodyHashHex(parts.body),
   ];
   if (parts.motion) lines.push(parts.motion);
+  if (parts.device) lines.push(parts.device);
   const canonical = lines.join('\n');
   return bytesToHex(hmac(sha256, hexToBytes(signingKeyHex), utf8ToBytes(canonical)));
 }
@@ -185,21 +191,23 @@ export function signRequest(
           nonce,
           body,
           motion: options.motion,
+          device: options.device,
         })
-      : computeSignature(signingKeyHex, { method, path, timestamp, nonce, body, motion: options.motion });
+      : computeSignature(signingKeyHex, { method, path, timestamp, nonce, body, motion: options.motion, device: options.device });
   return {
     timestamp: String(timestamp),
     nonce,
     signature,
     canonicalVersion,
     ...(options.motion ? { motion: options.motion } : {}),
+    ...(options.device ? { device: options.device } : {}),
   };
 }
 
 /** Constant-time-ish comparison for tests/callers that verify a signature. */
 export function verifySignature(
   signingKeyHex: string,
-  parts: { method: string; path: string; timestamp: number | string; nonce: string; body: string; motion?: string },
+  parts: { method: string; path: string; timestamp: number | string; nonce: string; body: string; motion?: string; device?: string },
   signature: string,
 ): boolean {
   const expected = computeSignature(signingKeyHex, parts);

@@ -33,6 +33,7 @@ import {
   signRequest,
 } from '../utils/signing';
 import { captureMotionClaim, isMotionSensitive } from '../utils/motion';
+import { computeDeviceClaim } from '../utils/deviceSignals';
 import { buildPowHeader, POW_HEADER, solvePowChallenge, type PowChallenge } from '../utils/proofOfWork';
 import { clampOccurredAt, existingRecordId, type OpKind, type OutboxOp } from '../utils/outbox';
 import type { SavedLocation } from '../maps/html';
@@ -1273,21 +1274,27 @@ class APIService {
             // best-effort and time-boxed: any failure signs without a claim and
             // the server records the absence as a weak risk signal, never a
             // refusal, so a resting phone or a sensor-less device still checks out.
-            const motion = isMotionSensitive(config.method ?? 'GET', path)
-              ? await captureMotionClaim()
-              : null;
+            const sensitive = isMotionSensitive(config.method ?? 'GET', path);
+            const motion = sensitive ? await captureMotionClaim() : null;
+            // Device-compromise claim: cheap synchronous JS heuristics
+            // (emulator model, hook traces, debugger), folded in after
+            // motion. >= 2 strong signals makes the server refuse this
+            // sensitive write with its generic surface — the detection
+            // is never announced to the device (D3).
+            const device = sensitive ? computeDeviceClaim() : null;
             const signed = signRequest(
               signingKey,
               config.method ?? 'GET',
               path,
               requestSigningBody(config.data),
-              { query, canonicalVersion: 2, offsetMs: this.serverTimeOffsetMs, ...(motion ? { motion } : {}) },
+              { query, canonicalVersion: 2, offsetMs: this.serverTimeOffsetMs, ...(motion ? { motion } : {}), ...(device ? { device } : {}) },
             );
             config.headers['X-TF-Timestamp'] = signed.timestamp;
             config.headers['X-TF-Nonce'] = signed.nonce;
             config.headers['X-TF-Signature'] = signed.signature;
             config.headers['X-TF-Canonical'] = 'v2';
             if (motion) config.headers['X-TF-Motion'] = motion;
+            if (device) config.headers['X-TF-Device'] = device;
           }
         }
         return config;
