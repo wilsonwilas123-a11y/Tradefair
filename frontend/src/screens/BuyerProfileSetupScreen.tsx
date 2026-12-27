@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MaterialIcons } from '@expo/vector-icons';
@@ -58,10 +58,11 @@ export function BuyerProfileSetupScreen({ user, onComplete, onBusiness, onNameCh
   const toggle = (v: string) => setChosen(old => old.includes(v) ? old.filter(x => x !== v) : [...old, v]);
   return <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
     <View style={[s.header, { borderColor: c.divider }]}>
-      <TouchableOpacity onPress={ready ? () => setReady(false) : onComplete} accessibilityLabel="Go back">
+      <TouchableOpacity onPress={ready ? () => setReady(false) : onComplete} accessibilityRole="button" accessibilityLabel="Go back" style={s.iconButton}>
         <MaterialIcons name="arrow-back" size={24} color={c.onSurface} /></TouchableOpacity>
-      <Text style={[typography.labelLg, s.flex, { color: c.onSurface }]}>{ready ? 'Workspace ready' : 'Final step'}</Text>
-      {!ready && <TouchableOpacity onPress={() => setReady(true)}><Text style={[typography.labelMd, { color: c.primary }]}>Skip</Text></TouchableOpacity>}
+      <Text accessibilityRole="header" style={[typography.labelLg, s.flex, { color: c.onSurface }]}>{ready ? 'Workspace ready' : 'Final step'}</Text>
+      {!ready && <TouchableOpacity onPress={() => setReady(true)} accessibilityRole="button" accessibilityLabel="Skip profile setup" style={s.textButton}>
+        <Text style={[typography.labelMd, { color: c.primary }]}>Skip</Text></TouchableOpacity>}
     </View>
     {ready ? <View style={s.ready}>
       <MaterialIcons name="verified" size={54} color={c.primary} />
@@ -73,16 +74,18 @@ export function BuyerProfileSetupScreen({ user, onComplete, onBusiness, onNameCh
         <Text style={[typography.labelMd, { color: c.onSurfaceVariant }]}>Interests</Text>
         <Text style={[typography.bodyMd, { color: c.onSurface }]}>{chosen.join(' · ') || 'Not selected'}</Text>
       </View>
-      <TouchableOpacity onPress={onComplete} style={[s.cta, { backgroundColor: c.primaryContainer }]}>
-        <Text style={[typography.labelLg, { color: c.onPrimaryContainer }]}>Explore Marketplace  →</Text></TouchableOpacity>
-      <TouchableOpacity onPress={onBusiness} style={[s.cta, { borderColor: c.divider, borderWidth: 1 }]}>
+      <TouchableOpacity onPress={onComplete} accessibilityRole="button" style={[s.cta, s.row, { backgroundColor: c.primaryContainer }]}>
+        <Text style={[typography.labelLg, { color: c.onPrimaryContainer }]}>Explore Marketplace</Text>
+        <MaterialIcons name="arrow-forward" size={18} color={c.onPrimaryContainer} /></TouchableOpacity>
+      <TouchableOpacity onPress={onBusiness} accessibilityRole="button" style={[s.cta, { borderColor: c.divider, borderWidth: 1 }]}>
         <Text style={[typography.labelLg, { color: c.onSurface }]}>Open Business Hub</Text></TouchableOpacity>
     </View> : <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
       <Text style={[typography.headlineMd, { color: c.onSurface }]}>Set up your profile</Text>
       <Text style={[typography.bodyMd, { color: c.onSurfaceVariant }]}>Help local sellers know where to reach you.</Text>
       <View style={s.field}><Text style={[typography.labelLg, { color: c.onSurface }]}>Full name or business name</Text>
-        <TextInput value={name} onChangeText={setName} placeholder="Full name or business name"
-          placeholderTextColor={c.outline} style={[s.input, { color: c.onSurface, backgroundColor: c.field, borderColor: c.divider }]} /></View>
+        <TextInput value={name} onChangeText={(v) => { setName(v); if (error) setError(''); }} placeholder="Full name or business name"
+          accessibilityLabel="Full name or business name" autoComplete="name" textContentType="name" returnKeyType="done"
+          placeholderTextColor={c.outline} style={[s.input, typography.bodyLg, { color: c.onSurface, backgroundColor: c.field, borderColor: error && !name.trim() ? c.error : c.divider }]} /></View>
       <LocationPicker
         label="Default delivery address"
         value={pin}
@@ -94,20 +97,29 @@ export function BuyerProfileSetupScreen({ user, onComplete, onBusiness, onNameCh
         <Text style={[typography.bodyMd, { color: c.onSurfaceVariant }]}>{user.phone}</Text></View>}
       <Text style={[typography.labelLg, { color: c.onSurface }]}>Categories you care about</Text>
       <View style={s.chips}>{interests.map(v => <TouchableOpacity key={v} onPress={() => toggle(v)}
+        accessibilityRole="checkbox" accessibilityState={{ checked: chosen.includes(v) }}
         style={[s.chip, { borderColor: c.divider, backgroundColor: chosen.includes(v) ? c.primaryContainer : c.field }]}>
         <Text style={[typography.labelMd, { color: chosen.includes(v) ? c.onPrimaryContainer : c.onSurface }]}>{v}</Text></TouchableOpacity>)}</View>
       <Text style={[typography.bodySm, { color: c.onSurfaceVariant }]}>Market preferences are saved on this device.</Text>
-      {!!error && <Text style={{ color: c.error }}>{error}</Text>}
-      <TouchableOpacity disabled={busy} onPress={save} style={[s.cta, { backgroundColor: c.primaryContainer }]}>
+      {!!error && <View style={[s.row, s.errorBox, { backgroundColor: c.errorContainer }]} accessibilityLiveRegion="polite" accessibilityRole="alert">
+        <MaterialIcons name="error-outline" size={18} color={c.onErrorContainer} />
+        <Text style={[typography.bodySm, s.flex, { color: c.onErrorContainer }]}>{error}</Text></View>}
+      <TouchableOpacity disabled={busy} onPress={save} accessibilityRole="button" accessibilityState={{ disabled: busy, busy }}
+        style={[s.cta, s.row, { backgroundColor: c.primaryContainer, opacity: busy ? 0.7 : 1 }]}>
+        {busy && <ActivityIndicator size="small" color={c.onPrimaryContainer} />}
         <Text style={[typography.labelLg, { color: c.onPrimaryContainer }]}>{busy ? 'Saving…' : 'Save & Finish'}</Text></TouchableOpacity>
     </ScrollView>}
   </SafeAreaView>;
 }
 const s = StyleSheet.create({
-  safe: { flex: 1 }, flex: { flex: 1 }, header: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, borderBottomWidth: StyleSheet.hairlineWidth },
+  iconButton: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  textButton: { minHeight: 44, paddingHorizontal: 8, justifyContent: 'center' },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  errorBox: { padding: 12, borderRadius: 10 },
+  safe: { flex: 1 }, flex: { flex: 1 }, header: { minHeight: 58, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 8, borderBottomWidth: StyleSheet.hairlineWidth },
   body: { padding: 18, gap: 14, width: '100%', maxWidth: 620, alignSelf: 'center' }, field: { gap: 6 },
-  input: { borderWidth: 1, borderRadius: 10, padding: 12, fontSize: 15 }, chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { borderWidth: 1, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 20 },
-  cta: { minHeight: 48, borderRadius: 10, alignItems: 'center', justifyContent: 'center', padding: 12 },
+  input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 14, minHeight: 48 }, chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: { borderWidth: 1, paddingHorizontal: 14, minHeight: 40, justifyContent: 'center', borderRadius: 999 },
+  cta: { minHeight: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center', padding: 12 },
   ready: { flex: 1, justifyContent: 'center', gap: 14, padding: 24 }, info: { padding: 16, borderRadius: 10, gap: 6 },
 });

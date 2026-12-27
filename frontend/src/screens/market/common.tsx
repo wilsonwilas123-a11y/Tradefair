@@ -1,36 +1,38 @@
 import React, { useMemo } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View, type ViewStyle } from 'react-native';
+import { MaterialIcons } from '@expo/vector-icons';
 import { lightColors, typography, useTradeFairColors, type TradeFairColors } from '@theme';
 
 function makeStyles(colors: TradeFairColors) {
   return StyleSheet.create({
     safe: { flex: 1, backgroundColor: colors.background },
-    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 16, gap: 8 },
+    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12, minHeight: 58, gap: 8, backgroundColor: colors.surface },
     title: { flex: 1, textAlign: 'center', ...typography.titleLg, color: colors.onSurface },
-    right: { minWidth: 40, alignItems: 'flex-end' } as ViewStyle,
-    link: { color: colors.primary, fontWeight: '600' },
+    right: { minWidth: 44, alignItems: 'flex-end' } as ViewStyle,
+    iconButton: { width: 44, height: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+    link: { ...typography.labelMd, color: colors.primary, paddingHorizontal: 6, paddingVertical: 12 },
     body: { padding: 16, gap: 12 },
     row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     flex: { flex: 1 },
     center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
-    input: { borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 12, padding: 12, fontSize: 16, color: colors.onSurface },
+    input: { ...typography.bodyLg, borderWidth: 1, borderColor: colors.outlineVariant, backgroundColor: colors.field, borderRadius: 12, paddingHorizontal: 14, minHeight: 48, color: colors.onSurface },
     h1: { ...typography.titleLg, color: colors.onSurface },
     h2: { ...typography.titleMd, color: colors.onSurface, marginTop: 8 },
-    text: { fontSize: 14, color: colors.onSurface },
-    muted: { fontSize: 13, color: colors.onSurfaceVariant },
-    error: { color: colors.error, fontSize: 13 },
-    empty: { textAlign: 'center', color: colors.onSurfaceVariant, marginTop: 40 },
-    card: { borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 14, padding: 12, gap: 4 },
-    price: { ...typography.titleMd, color: colors.primary },
-    chip: { borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 18, paddingHorizontal: 12, paddingVertical: 7 },
+    text: { ...typography.bodyMd, color: colors.onSurface },
+    muted: { ...typography.bodySm, color: colors.onSurfaceVariant },
+    error: { ...typography.bodySm, color: colors.error },
+    empty: { ...typography.bodyMd, textAlign: 'center', color: colors.onSurfaceVariant, marginTop: 40 },
+    card: { borderWidth: 1, borderColor: colors.outlineVariant, backgroundColor: colors.surface, borderRadius: 14, padding: 12, gap: 4 },
+    price: { ...typography.titleMd, color: colors.primary, fontVariant: ['tabular-nums'] },
+    chip: { borderWidth: 1, borderColor: colors.outlineVariant, backgroundColor: colors.surface, borderRadius: 999, paddingHorizontal: 14, minHeight: 36, justifyContent: 'center' },
     chipOn: { backgroundColor: colors.primary, borderColor: colors.primary },
-    chipText: { color: colors.onSurface, fontSize: 13 },
-    chipOnText: { color: colors.onPrimary, fontSize: 13, fontWeight: '700' },
-    button: { backgroundColor: colors.primary, borderRadius: 12, padding: 14, alignItems: 'center' },
+    chipText: { ...typography.labelMd, color: colors.onSurface },
+    chipOnText: { ...typography.labelMd, color: colors.onPrimary },
+    button: { backgroundColor: colors.primary, borderRadius: 12, minHeight: 48, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
     buttonPlain: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.primary },
     buttonDanger: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.error },
-    buttonText: { color: colors.onPrimary, fontWeight: '700', fontSize: 15 },
+    buttonText: { ...typography.labelLg, color: colors.onPrimary },
     buttonPlainText: { color: colors.primary },
     buttonDangerText: { color: colors.error },
     dim: { opacity: 0.5 },
@@ -42,6 +44,12 @@ function makeStyles(colors: TradeFairColors) {
   });
 }
 
+/** Theme-aware market stylesheet. Prefer this over the legacy static `styles` export. */
+export function useMarketStyles() {
+  const colors = useTradeFairColors();
+  return useMemo(() => makeStyles(colors), [colors]);
+}
+
 export const Header: React.FC<{ title: string; onBack?: () => void; right?: React.ReactNode }> = ({
   title,
   onBack,
@@ -50,15 +58,21 @@ export const Header: React.FC<{ title: string; onBack?: () => void; right?: Reac
   const colors = useTradeFairColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   return (
-    <View style={styles.header}>
+    <View style={[styles.header, { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.outlineVariant }]}>
       {onBack ? (
-        <TouchableOpacity onPress={onBack} accessibilityRole="button">
-          <Text style={styles.link}>Back</Text>
+        <TouchableOpacity
+          onPress={onBack}
+          accessibilityRole="button"
+          accessibilityLabel="Go back"
+          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+          style={styles.iconButton}
+        >
+          <MaterialIcons name="arrow-back" size={22} color={colors.onSurface} />
         </TouchableOpacity>
       ) : (
-        <View style={{ width: 40 }} />
+        <View style={styles.iconButton} />
       )}
-      <Text style={styles.title} numberOfLines={1}>
+      <Text style={styles.title} numberOfLines={1} accessibilityRole="header">
         {title}
       </Text>
       <View style={styles.right}>{right}</View>
@@ -70,8 +84,14 @@ export const Chip: React.FC<{ label: string; on: boolean; onPress: () => void }>
   const colors = useTradeFairColors();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   return (
-    <TouchableOpacity style={[styles.chip, on && styles.chipOn]} onPress={onPress} accessibilityRole="button">
-      <Text style={on ? styles.chipOnText : styles.chipText}>{label}</Text>
+    <TouchableOpacity
+      style={[styles.chip, on && styles.chipOn]}
+      onPress={onPress}
+      accessibilityRole="button"
+      accessibilityState={{ selected: on }}
+      hitSlop={{ top: 6, bottom: 6 }}
+    >
+      <Text style={on ? styles.chipOnText : styles.chipText} maxFontSizeMultiplier={1.2}>{label}</Text>
     </TouchableOpacity>
   );
 };
@@ -90,6 +110,7 @@ export const Button: React.FC<{
       onPress={onPress}
       disabled={disabled}
       accessibilityRole="button"
+      accessibilityState={{ disabled: !!disabled }}
     >
       <Text style={[styles.buttonText, tone === 'plain' && styles.buttonPlainText, tone === 'danger' && styles.buttonDangerText]}>
         {label}

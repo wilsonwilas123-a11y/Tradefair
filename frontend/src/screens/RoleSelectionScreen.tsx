@@ -35,17 +35,17 @@ export default function RoleSelectionScreen({ navigation, onRoleSelected }: Prop
   };
   return <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
     <View style={[s.header, { borderColor: c.divider }]}>
-      <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel={t('goBackLabel')} style={s.iconButton}>
+      <TouchableOpacity onPress={() => navigation.goBack()} accessibilityRole="button" accessibilityLabel={t('goBackLabel')} style={[s.iconButton, { width: 44, alignItems: 'center' }]}>
         <MaterialIcons name="arrow-back" size={23} color={c.onSurface} />
       </TouchableOpacity>
       <TradeFairMark size={31} />
       <Text style={[typography.labelLg, s.flex, { color: c.onSurface }]}>{t('roleStepHeader')}</Text>
-      <TouchableOpacity onPress={() => { onRoleSelected?.('business'); navigation.navigate('Login'); }} style={s.iconButton}><Text style={[typography.labelMd, { color: c.primary }]}>{t('roleSignIn')}</Text></TouchableOpacity>
+      <TouchableOpacity onPress={() => { onRoleSelected?.('business'); navigation.navigate('Login'); }} accessibilityRole="button" style={[s.iconButton, { paddingHorizontal: 8 }]}><Text style={[typography.labelMd, { color: c.primary }]}>{t('roleSignIn')}</Text></TouchableOpacity>
     </View>
     <ScrollView contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>
       <Text accessibilityRole="header" style={[typography.headlineMd, { color: c.onSurface }]}>{t('roleTitle')}</Text>
       <Text style={[typography.bodyMd, { color: c.onSurfaceVariant }]}>{t('roleSubtitle')}</Text>
-      <View style={s.cards}>
+      <View style={s.cards} accessibilityRole="radiogroup">
         {roles.map(role => {
           const active = selected === role.id;
           return <TouchableOpacity key={role.id} accessibilityRole="radio" accessibilityState={{ checked: active }}
@@ -77,9 +77,9 @@ const s = StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, minHeight: 58, borderBottomWidth: StyleSheet.hairlineWidth },
   iconButton: { minHeight: 44, justifyContent: 'center' },
   content: { padding: 16, paddingTop: 24, gap: 8, width: '100%', maxWidth: 620, alignSelf: 'center' },
-  cards: { gap: 10, marginTop: 12 }, card: { flexDirection: 'row', alignItems: 'flex-start', gap: 11, borderWidth: 1, borderRadius: 12, padding: 14 },
+  cards: { gap: 10, marginTop: 12 },   card: { flexDirection: 'row', alignItems: 'flex-start', gap: 12, borderWidth: 1.5, borderRadius: 14, padding: 16 },
   picture: { width: 42, height: 42, borderRadius: 9, alignItems: 'center', justifyContent: 'center' },
-  row: { flexDirection: 'row' }, radio: { width: 20, height: 20, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  row: { flexDirection: 'row' }, radio: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   footer: { padding: 16, borderTopWidth: StyleSheet.hairlineWidth },
   button: { minHeight: 48, borderRadius: 12, justifyContent: 'center', alignItems: 'center' },
 });
