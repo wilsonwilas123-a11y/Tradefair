@@ -196,7 +196,10 @@ multi-service direction already prepared in the code).
 gitleaks over full history (a secret committed long ago still counts),
 pip-audit against the backend, `ai_service` and `translation_service`
 requirement sets (environment-mode: install what would deploy, audit what
-got installed), and `npm audit --audit-level=high` for the frontend.
+got installed; pip-audit has no severity flag, so `.github/scripts/
+pip_audit_gate.py` resolves each finding's severity via OSV — GHSA bucket
+or CVSS v3.1 — and gates on HIGH/CRITICAL only, listing unrated findings
+without failing), and `npm audit --audit-level=high` for the frontend.
 Dependabot (`.github/dependabot.yml`) opens weekly update PRs.
 
 Baseline findings from the first local audits (Dec 2026, sandbox advisory
