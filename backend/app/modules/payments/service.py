@@ -21,7 +21,7 @@ from app.modules.auth.models import User
 from app.modules.businesses.models import Business, BusinessMembership
 from app.modules.marketplace.models import Order, OrderStatus
 from app.modules.payments import channels, opay, paystack
-from app.modules.payments.models import Payment, PayoutAccount, PayoutStepUp
+from app.modules.payments.models import Payment, PayoutAccount, PayoutStepUp, Withdrawal
 from app.modules.trade import sales as trade_sales
 
 logger = logging.getLogger(__name__)
@@ -53,6 +53,9 @@ async def banks() -> list[dict[str, str]]:
 # (first account included), verified phone required for payout changes.
 
 _STEPUP_GENERIC = "Payout change confirmation failed. Request a new code and try again."
+STEPUP_PURPOSE_PAYOUT_CHANGE = "payout_change"
+STEPUP_PURPOSE_WITHDRAWAL = "withdrawal"
+_STEPUP_PURPOSES = (STEPUP_PURPOSE_PAYOUT_CHANGE, STEPUP_PURPOSE_WITHDRAWAL)
 
 
 def _iso(dt: datetime | None) -> str | None:
@@ -101,14 +104,20 @@ def _assert_verified_phone(user: User) -> None:
         raise HTTPException(403, "Verify your phone number before changing the payout account.")
 
 
-async def request_payout_stepup(db: AsyncSession, user: User, business: Business) -> dict[str, Any]:
-    """Issue a one-time SMS code authorizing a single payout-account change."""
+async def request_payout_stepup(db: AsyncSession, user: User, business: Business, *,
+                                purpose: str = STEPUP_PURPOSE_PAYOUT_CHANGE) -> dict[str, Any]:
+    """Issue a one-time SMS code authorizing a single sensitive money action
+    (payout-account change, or seller withdrawal). Codes are purpose-bound:
+    a payout-change code never authorizes a withdrawal and vice versa."""
+    if purpose not in _STEPUP_PURPOSES:
+        raise HTTPException(422, "Unknown confirmation purpose.")
     settings = get_settings()
     _assert_verified_phone(user)
     now = utc_now()
     latest = await db.scalar(
         select(PayoutStepUp.created_at)
-        .where(PayoutStepUp.user_id == user.id, PayoutStepUp.business_id == business.id)
+        .where(PayoutStepUp.user_id == user.id, PayoutStepUp.business_id == business.id,
+               PayoutStepUp.purpose == purpose)
         .order_by(PayoutStepUp.created_at.desc())
         .limit(1)
     )
@@ -118,32 +127,35 @@ async def request_payout_stepup(db: AsyncSession, user: User, business: Business
         if elapsed < settings.OTP_RESEND_SECONDS:
             wait = int(settings.OTP_RESEND_SECONDS - elapsed) + 1
             raise HTTPException(429, f"Please wait {wait} seconds before requesting another code.", headers={"Retry-After": str(wait)})
-    key = f"payout-stepup:{user.id}"
+    key = f"payout-stepup:{user.id}:{purpose}"
     if not await otp_request_limiter.allow(key, settings.OTP_REQUESTS_PER_WINDOW, settings.OTP_REQUEST_WINDOW_SECONDS):
         retry = await otp_request_limiter.retry_after(key, settings.OTP_REQUEST_WINDOW_SECONDS)
         raise HTTPException(429, "Too many confirmation requests. Please try again later.", headers={"Retry-After": str(retry)})
     code = f"{secrets.randbelow(1_000_000):06d}"
     try:
-        await send_sms(user.phone, f"TradeFair: use code {code} to confirm the payout account change for {business.name}. It expires in {settings.OTP_TTL_SECONDS // 60} minutes. If you did not request this, ignore this message and review your account security.")
+        label = "the payout account change" if purpose == STEPUP_PURPOSE_PAYOUT_CHANGE else "the withdrawal"
+        await send_sms(user.phone, f"TradeFair: use code {code} to confirm {label} for {business.name}. It expires in {settings.OTP_TTL_SECONDS // 60} minutes. If you did not request this, ignore this message and review your account security.")
     except SmsDeliveryError:
         raise HTTPException(503, "SMS verification is unavailable right now. Try again later.")
     prior = await db.scalars(select(PayoutStepUp).where(
         PayoutStepUp.user_id == user.id, PayoutStepUp.business_id == business.id,
+        PayoutStepUp.purpose == purpose,
         PayoutStepUp.consumed_at.is_(None)))
     for row in prior:
         row.consumed_at = now
     db.add(PayoutStepUp(
-        user_id=user.id, business_id=business.id,
+        user_id=user.id, business_id=business.id, purpose=purpose,
         code_hash=hashlib.sha256(code.encode()).hexdigest(),
         expires_at=now + timedelta(seconds=settings.OTP_TTL_SECONDS),
     ))
     await db.commit()
-    return {"sent": True, "extra_verification_required": _recent_sensitive(user),
+    return {"sent": True, "purpose": purpose, "extra_verification_required": _recent_sensitive(user),
             "expires_in_seconds": settings.OTP_TTL_SECONDS}
 
 
 async def _consume_payout_stepup(db: AsyncSession, user: User, business: Business,
-                                 code: str | None, password: str | None) -> None:
+                                 code: str | None, password: str | None, *,
+                                 purpose: str = STEPUP_PURPOSE_PAYOUT_CHANGE) -> None:
     """Verify (and burn) the step-up code. Every failure is the same generic
     403; wrong guesses increment attempts and burn the code at the cap."""
     settings = get_settings()
@@ -153,6 +165,7 @@ async def _consume_payout_stepup(db: AsyncSession, user: User, business: Busines
     row = await db.scalar(
         select(PayoutStepUp)
         .where(PayoutStepUp.user_id == user.id, PayoutStepUp.business_id == business.id,
+               PayoutStepUp.purpose == purpose,
                PayoutStepUp.consumed_at.is_(None))
         .order_by(PayoutStepUp.created_at.desc())
         .limit(1)
@@ -204,6 +217,7 @@ async def set_payout_account(db: AsyncSession, user: User, business: Business, b
     now = utc_now()
     row.pending_subaccount_code = data["subaccount_code"]
     row.pending_bank_name = data.get("settlement_bank") or bank_code
+    row.pending_bank_code = bank_code
     row.pending_account_last4 = account_number[-4:]
     row.pending_account_name = data.get("account_name")
     row.hold_until = now + timedelta(hours=settings.PAYOUT_CHANGE_HOLD_HOURS)
@@ -254,6 +268,8 @@ async def effective_payout(db: AsyncSession, business_id: str) -> tuple[str | No
         if hold_until <= now:
             row.subaccount_code = row.pending_subaccount_code
             row.bank_name = row.pending_bank_name or ""
+            row.bank_code = row.pending_bank_code
+            row.transfer_recipient_code = None  # previous destination's recipient must never be reused
             row.account_last4 = row.pending_account_last4 or ""
             row.account_name = row.pending_account_name
             row.pending_subaccount_code = None
@@ -341,6 +357,7 @@ async def _seller_actor(db: AsyncSession, business_id: str) -> User | None:
 def _clear_pending(row: PayoutAccount) -> None:
     row.pending_subaccount_code = None
     row.pending_bank_name = None
+    row.pending_bank_code = None
     row.pending_account_last4 = None
     row.pending_account_name = None
     row.hold_until = None
@@ -422,6 +439,8 @@ async def admin_unfreeze_payout(db: AsyncSession, actor: User, business_id: str,
             raise HTTPException(409, "A payout change is still inside its hold. Shortening it requires override_hold with an approved exception reference.")
         row.subaccount_code = row.pending_subaccount_code
         row.bank_name = row.pending_bank_name or ""
+        row.bank_code = row.pending_bank_code
+        row.transfer_recipient_code = None
         row.account_last4 = row.pending_account_last4 or ""
         row.account_name = row.pending_account_name
         _clear_pending(row)
@@ -437,6 +456,144 @@ async def admin_unfreeze_payout(db: AsyncSession, actor: User, business_id: str,
                                "was_frozen": was_frozen, "activated_pending": activated})
     await db.commit()
     return {"business_id": business_id, "frozen": False, "pending_activated": activated}
+
+
+# ---------------------------------------------------------- seller withdrawals ----
+# Money-out for remit_by_tradefair balances only: those are the payments where
+# TradeFair collected the seller's share (OPay rail) instead of Paystack
+# splitting it to the seller's subaccount at source. At-source payments are
+# already settled direct — counting them here would double-pay the seller.
+
+_RESERVING_WITHDRAWAL_STATUSES = ("requested", "processing", "succeeded")
+
+
+def _ngn(amount_minor: int) -> str:
+    return f"NGN {amount_minor / 100:,.2f}"
+
+
+def withdrawal_out(w: Withdrawal) -> dict[str, Any]:
+    return {"id": w.id, "amount_minor": w.amount_minor, "currency": w.currency,
+            "status": w.status, "reference": w.reference,
+            "destination_last4": w.destination_last4, "failure_reason": w.failure_reason,
+            "created_at": _iso(w.created_at), "completed_at": _iso(w.completed_at)}
+
+
+async def _withdrawal_totals(db: AsyncSession, business_id: str) -> tuple[int, int]:
+    """(credited, reserved): remit-rail seller net receipts vs withdrawals
+    already claiming them (requested/processing reserve immediately, so
+    concurrent withdrawals cannot double-spend the held balance)."""
+    credited = await db.scalar(
+        select(func.coalesce(func.sum(Payment.amount_minor - Payment.fee_minor), 0)).where(
+            Payment.business_id == business_id, Payment.status == "success",
+            Payment.settlement == "remit_by_tradefair")) or 0
+    reserved = await db.scalar(
+        select(func.coalesce(func.sum(Withdrawal.amount_minor), 0)).where(
+            Withdrawal.business_id == business_id,
+            Withdrawal.status.in_(_RESERVING_WITHDRAWAL_STATUSES))) or 0
+    return int(credited), int(reserved)
+
+
+async def withdrawal_balance_out(db: AsyncSession, business_id: str) -> dict[str, Any]:
+    code, frozen, row = await effective_payout(db, business_id)
+    credited, reserved = await _withdrawal_totals(db, business_id)
+    await db.commit()
+    live = row is not None and bool(code)
+    return {"credited_minor": credited, "reserved_minor": reserved,
+            "available_minor": credited - reserved, "currency": "NGN",
+            "min_withdrawal_minor": get_settings().WITHDRAWAL_MIN_MINOR,
+            "destination_last4": row.account_last4 if live else None,
+            "destination_bank_name": row.bank_name if live else None,
+            "frozen": frozen}
+
+
+async def list_withdrawals(db: AsyncSession, business_id: str) -> list[dict[str, Any]]:
+    rows = (await db.scalars(
+        select(Withdrawal).where(Withdrawal.business_id == business_id)
+        .order_by(Withdrawal.created_at.desc()).limit(50))).all()
+    return [withdrawal_out(w) for w in rows]
+
+
+async def create_withdrawal(db: AsyncSession, user: User, business: Business, *, amount_minor: int,
+                            account_number: str, step_up_code: str | None) -> dict[str, Any]:
+    """Pay a remit_by_tradefair balance out to the *effective* payout account
+    via Paystack Transfers. Step-up OTP (purpose=withdrawal) required; the
+    full account number is re-entered and must match the account on file by
+    last4 — the number itself is used only to create the transfer recipient
+    and is never stored. Foreseeable refusals happen before the code burns."""
+    settings = get_settings()
+    _assert_verified_phone(user)
+    code, frozen, row = await effective_payout(db, business.id)
+    if frozen:
+        raise HTTPException(409, "Payouts for this business are frozen. Contact support.")
+    if not code or row is None:
+        raise HTTPException(409, "Set up a payout account before withdrawing.")
+    if not row.bank_code:
+        raise HTTPException(409, "Your payout account predates withdrawals — please save it again so withdrawals can be enabled.")
+    if amount_minor < settings.WITHDRAWAL_MIN_MINOR:
+        raise HTTPException(400, f"Minimum withdrawal is {_ngn(settings.WITHDRAWAL_MIN_MINOR)}.")
+    if account_number[-4:] != row.account_last4:
+        raise HTTPException(400, "That account number does not match the payout account on file.")
+    await _consume_payout_stepup(db, user, business, step_up_code, None, purpose=STEPUP_PURPOSE_WITHDRAWAL)
+    credited, reserved = await _withdrawal_totals(db, business.id)
+    if amount_minor > credited - reserved:
+        raise HTTPException(409, "Insufficient withdrawable balance.")
+    reference = "TFW-" + "".join(secrets.choice(_ALPHABET) for _ in range(20))
+    withdrawal = Withdrawal(user_id=user.id, business_id=business.id, amount_minor=amount_minor,
+                            currency="NGN", status="processing", reference=reference,
+                            destination_last4=row.account_last4)
+    db.add(withdrawal)
+    await db.flush()
+    try:
+        if not row.transfer_recipient_code:
+            recipient = await paystack.call("POST", "/transferrecipient", json={
+                "type": "nuban", "name": row.account_name or business.name,
+                "account_number": account_number, "bank_code": row.bank_code, "currency": "NGN"})
+            row.transfer_recipient_code = recipient["recipient_code"]
+        withdrawal.recipient_code = row.transfer_recipient_code
+        transfer = await paystack.call("POST", "/transfer", json={
+            "source": "balance", "amount": amount_minor, "recipient": withdrawal.recipient_code,
+            "reference": reference, "reason": f"TradeFair withdrawal for {business.name}"})
+        withdrawal.transfer_code = transfer.get("transfer_code")
+    except HTTPException:
+        withdrawal.status = "failed"
+        withdrawal.failure_reason = "Payout provider could not start the transfer."
+        await db.commit()
+        raise HTTPException(502, "The payout provider could not start this withdrawal. No money was sent; your balance is unchanged.")
+    await db.commit()
+    await _notify_owner(db, user, "Withdrawal initiated",
+                        f"TradeFair: a withdrawal of {_ngn(amount_minor)} to your account ending {row.account_last4} has been initiated. We'll confirm once it completes.")
+    return withdrawal_out(withdrawal)
+
+
+async def apply_transfer_event(db: AsyncSession, event: str, data: dict[str, Any]) -> bool:
+    """Apply a Paystack transfer webhook exactly once (idempotent on replay;
+    terminal states never flip). True when this call did the transition."""
+    query = select(Withdrawal).with_for_update()
+    if data.get("transfer_code"):
+        query = query.where(Withdrawal.transfer_code == str(data["transfer_code"]))
+    elif data.get("reference"):
+        query = query.where(Withdrawal.reference == str(data["reference"]))
+    else:
+        return False
+    w = await db.scalar(query)
+    if w is None or w.status in ("succeeded", "failed"):
+        return False
+    if event == "transfer.success":
+        w.status = "succeeded"
+    else:
+        w.status = "failed"
+        w.failure_reason = str(data.get("reason") or data.get("message") or "Transfer failed")[:255]
+    w.completed_at = utc_now()
+    owner = await db.get(User, w.user_id)
+    await db.commit()
+    if owner is not None:
+        if w.status == "succeeded":
+            await _notify_owner(db, owner, "Withdrawal completed",
+                                f"TradeFair: your withdrawal of {_ngn(w.amount_minor)} has completed.")
+        else:
+            await _notify_owner(db, owner, "Withdrawal failed",
+                                f"TradeFair: your withdrawal of {_ngn(w.amount_minor)} could not be completed ({w.failure_reason}). The amount is back in your withdrawable balance.")
+    return True
 
 
 async def start_payment(db: AsyncSession, buyer: User, order_id: str,
@@ -481,7 +638,8 @@ async def start_payment(db: AsyncSession, buyer: User, order_id: str,
     fee = platform_fee(due)
     reference = "TFP-" + "".join(secrets.choice(_ALPHABET) for _ in range(14))
     payment = Payment(reference=reference, order_id=order.id, business_id=order.business_id, buyer_id=buyer.id,
-                      amount_minor=due, fee_minor=fee, currency=order.currency, provider=channel.id)
+                      amount_minor=due, fee_minor=fee, currency=order.currency, provider=channel.id,
+                      settlement=channel.settlement)
     db.add(payment)
     await db.commit()
     if channel.id == "opay":

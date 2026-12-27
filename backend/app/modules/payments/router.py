@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -39,6 +39,21 @@ class PayoutIn(BaseModel):
     password: str | None = Field(default=None, max_length=128)
 
 
+class StepUpIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # Which money action the code authorizes. Codes are purpose-bound.
+    purpose: str = Field(default="payout_change", pattern=r"^(payout_change|withdrawal)$")
+
+
+class WithdrawIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    amount_minor: int = Field(..., ge=1)
+    # Re-entered full account number (never stored); last4 must match the
+    # payout account on file.
+    account_number: str = Field(..., pattern=r"^\d{10}$")
+    step_up_code: str = Field(..., min_length=4, max_length=16)
+
+
 @router.get("/payments/banks")
 async def banks(_: User = Depends(get_current_user)) -> list[dict[str, str]]:
     return await service.banks()
@@ -66,14 +81,15 @@ async def put_payout(payload: PayoutIn, ctx: BusinessContext = Depends(require_b
 
 
 @router.post("/businesses/{business_id}/payout-account/step-up")
-async def request_payout_stepup(ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
+async def request_payout_stepup(payload: StepUpIn = Body(default_factory=StepUpIn),
+                                ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
                                 user: User = Depends(get_current_user),
                                 db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Send the one-time SMS code that authorizes a payout-account change.
     Requires a verified phone; the code itself is verified (and burned) by
     the PUT, not here."""
     await require_service_access(db, user, "payout_account")
-    return await service.request_payout_stepup(db, user, ctx.business)
+    return await service.request_payout_stepup(db, user, ctx.business, purpose=payload.purpose)
 
 
 @router.post("/businesses/{business_id}/payout-account/cancel-pending")
@@ -94,6 +110,38 @@ async def report_payout(ctx: BusinessContext = Depends(require_business_access(o
     Deliberately no attestation/age friction — the person reporting may be
     locked out of their own device."""
     return await service.report_payout_compromise(db, user, ctx.business, keep_session_id=session_id)
+
+
+@router.get("/businesses/{business_id}/withdrawals/balance")
+async def withdrawal_balance(ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
+                             user: User = Depends(get_current_user),
+                             db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Withdrawable remit_by_tradefair balance for this business."""
+    await require_service_access(db, user, "payout_account")
+    return await service.withdrawal_balance_out(db, ctx.business.id)
+
+
+@router.get("/businesses/{business_id}/withdrawals")
+async def list_withdrawals(ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
+                           user: User = Depends(get_current_user),
+                           db: AsyncSession = Depends(get_db)) -> list[dict[str, Any]]:
+    await require_service_access(db, user, "payout_account")
+    return await service.list_withdrawals(db, ctx.business.id)
+
+
+@router.post("/businesses/{business_id}/withdrawals")
+async def create_withdrawal(payload: WithdrawIn,
+                            ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
+                            user: User = Depends(get_current_user),
+                            db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Withdraw a remit_by_tradefair balance to the effective payout account.
+    Step-up OTP (purpose=withdrawal) and device attestation both gate it,
+    exactly like a payout-account change."""
+    await require_service_access(db, user, "payout_account")
+    await require_attestation(db, user, PAYOUT_ACCOUNT_ACTION)
+    return await service.create_withdrawal(db, user, ctx.business, amount_minor=payload.amount_minor,
+                                           account_number=payload.account_number,
+                                           step_up_code=payload.step_up_code)
 
 
 @router.get("/businesses/{business_id}/payments")
@@ -153,10 +201,14 @@ async def paystack_webhook(request: Request, x_paystack_signature: str = Header(
         event = json.loads(body)
     except ValueError as exc:
         raise HTTPException(422, "Invalid body.") from exc
-    # Acknowledge everything signed; only charge.success changes anything. Paystack retries on non-2xx.
-    if event.get("event") == "charge.success":
-        data = event.get("data") or {}
+    # Acknowledge everything signed; only charge.success and transfer
+    # outcomes change anything. Paystack retries on non-2xx.
+    name = event.get("event")
+    data = event.get("data") or {}
+    if name == "charge.success":
         await service.confirm(db, str(data.get("reference", "")), data)
+    elif name in ("transfer.success", "transfer.failed"):
+        await service.apply_transfer_event(db, name, data)
     return {"received": True}
 
 

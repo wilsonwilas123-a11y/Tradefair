@@ -22,6 +22,7 @@ class PayoutAccount(UUIDPrimaryKeyMixin, Base):
     business_id: Mapped[str] = mapped_column(String(36), ForeignKey("businesses.id", ondelete="CASCADE"), unique=True, nullable=False)
     subaccount_code: Mapped[str] = mapped_column(String(40), nullable=False)
     bank_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    bank_code: Mapped[str | None] = mapped_column(String(10), nullable=True)
     account_last4: Mapped[str] = mapped_column(String(4), nullable=False)
     account_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     # Pending destination after a step-up-authorized change: payouts keep
@@ -29,6 +30,7 @@ class PayoutAccount(UUIDPrimaryKeyMixin, Base):
     # pending fields promote (see payments.service.effective_payout).
     pending_subaccount_code: Mapped[str | None] = mapped_column(String(40), nullable=True)
     pending_bank_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    pending_bank_code: Mapped[str | None] = mapped_column(String(10), nullable=True)
     pending_account_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
     pending_account_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     hold_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
