@@ -59,6 +59,7 @@
     "@babel/core": "^7.23.6",
     "@babel/preset-env": "^7.23.6",
     "@babel/runtime": "^7.23.6",
+    "@expo/metro-runtime": "^58.0.19",
     "@react-native/eslint-config": "^0.88.2",
     "@react-native/metro-config": "^0.88.2",
     "@react-native/typescript-config": "^0.88.2",
