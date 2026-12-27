@@ -18,6 +18,7 @@ import json
 import math
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -141,9 +142,11 @@ def _pip_audit_binary() -> str:
 
 
 def main(argv: list[str]) -> int:
-    passthrough = [arg for arg in argv[1:] if arg == "--disable-pip"]
+    # --disable-pip is only valid with pip-audit -r mode; this gate audits
+    # the installed environment, so the flag (still passed by CI) is accepted
+    # and ignored. Forwarding it made pip-audit exit 2 (found locally).
     proc = subprocess.run(
-        [_pip_audit_binary(), "--format", "json", *passthrough],
+        [_pip_audit_binary(), "--format", "json"],
         capture_output=True,
         text=True,
         check=False,
@@ -155,7 +158,11 @@ def main(argv: list[str]) -> int:
         print(proc.stderr[-2000:], file=sys.stderr)
         return 2
 
-    failing, unrated = evaluate(deps)
+    try:
+        failing, unrated = evaluate(deps)
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        print(f"gate error: OSV severity lookup failed ({exc}); cannot grade findings", file=sys.stderr)
+        return 2
     total_vulns = sum(len(dep.get("vulns", [])) for dep in deps)
     vulnerable = sum(1 for dep in deps if dep.get("vulns"))
     print(f"pip-audit: {total_vulns} known vulnerabilities in {vulnerable} packages")

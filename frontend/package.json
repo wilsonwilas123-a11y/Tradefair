@@ -78,5 +78,20 @@
   "engines": {
     "node": ">=18",
     "npm": ">=9"
+  },
+  "overrides": {
+    "css-select": "^7.0.0",
+    "glob": {
+      "minimatch": "^11.0.28"
+    },
+    "javascript-obfuscator": {
+      "minimatch": "^11.0.28"
+    },
+    "@expo/fingerprint": {
+      "minimatch": "^11.0.28"
+    },
+    "test-exclude": {
+      "minimatch": "^11.0.28"
+    }
   }
 }

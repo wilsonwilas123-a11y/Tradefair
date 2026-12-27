@@ -257,6 +257,19 @@ remain plain pins by their own policies);
 one). Gitleaks findings need an allowlist policy once the first run shows
 what history contains (example keys in docs/tests are the usual noise).
 
+Local gate verification (2026-12-24, pre-landing): running the workflow's
+steps locally found and fixed two defects — the pip gate forwarded
+`--disable-pip` into env-mode pip-audit (exit 2; now ignored, and OSV lookup
+failures exit 2 cleanly instead of a traceback), and the npm tree carried 4
+highs (minimatch chains; css-select/domutils) fixed via targeted `overrides`
+in `frontend/package.json` (audit now exits 0 at `--audit-level=high`; 19
+moderates remain, below gate). A hardcoded Google Maps demo key was removed
+from `frontend/src/maps` (env-only now) with an exact-value allowlist in
+`/.gitleaks.toml` for the historical blob. The workflow file itself still
+needs a token with `workflows` permission to land, plus branch protection
+requiring the three checks on `main` — until then enforcement is local only,
+and no grade in `docs/SECURITY_AUDIT.md` moves on this basis.
+
 ## 6. Release JS obfuscation (`TF_OBFUSCATE=1`)
 
 Release bundles are obfuscated with `javascript-obfuscator` at the

@@ -1,0 +1,14 @@
+# gitleaks config — Tradefair repo.
+#
+# One scoped allowlist entry: Google's *published* Maps demo key, taken from
+# Google's official js-api-samples repo. It was previously hardcoded as a
+# fallback in frontend/src/maps/config.ts and removed from source on
+# 2026-12-24 (env-only EXPO_PUBLIC_GOOGLE_MAPS_API_KEY now), but the value
+# remains in git history, where full-history scans will always see it.
+# The regex is the exact key value — it exempts that one public demo string
+# and nothing else; any real/rotated key still flags. Independently, that
+# key should be restricted (or killed) in Google Cloud Console: public demo
+# keys are restricted by Google to sample contexts, but do not rely on it.
+[[allowlist]]
+description = "Google published Maps demo key (official samples repo); removed from source 2026-12-24, remains in history only"
+regexes = ['''AIzaSyA6myHzS10YXdcazAFalmXvDkrYCp5cLc8''']
