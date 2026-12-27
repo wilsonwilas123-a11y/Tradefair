@@ -33,6 +33,7 @@ import {
   signRequest,
 } from '../utils/signing';
 import { captureMotionClaim, isMotionSensitive } from '../utils/motion';
+import { buildPowHeader, POW_HEADER, solvePowChallenge, type PowChallenge } from '../utils/proofOfWork';
 import { clampOccurredAt, existingRecordId, type OpKind, type OutboxOp } from '../utils/outbox';
 import type { SavedLocation } from '../maps/html';
 export type { SavedLocation };
@@ -1354,14 +1355,44 @@ class APIService {
   /**
    * Authentication API
    */
+
+  /**
+   * Fetch + solve a proof-of-work challenge for a bootstrap auth call.
+   * Returns the X-TF-PoW header value, or undefined when anything fails —
+   * sign-in must never break because the solver did. In the server's
+   * optional rollout mode a missing claim is recorded as a weak
+   * pow_absent signal; a present-but-invalid claim is refused, so we
+   * only ever send a claim we actually solved.
+   */
+  async powHeaderFor(
+    identifier?: string,
+    identifierType?: string,
+    countryCode?: string,
+  ): Promise<Record<string, string> | undefined> {
+    try {
+      const { data } = await this.client.post<PowChallenge>('/auth/pow-challenge', {
+        ...(identifier ? { identifier } : {}),
+        ...(identifierType ? { identifier_type: identifierType } : {}),
+        ...(countryCode ? { country_code: countryCode } : {}),
+      });
+      const counter = await solvePowChallenge(data);
+      return counter ? { [POW_HEADER]: buildPowHeader(data, counter) } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async login(credentials: LoginCredentials): Promise<APIResponse<AuthResponse>> {
     try {
+      const powHeaders = await this.powHeaderFor(
+        credentials.identifier, credentials.identifierType, credentials.countryCode,
+      );
       const response = await this.client.post('/auth/login', {
         phone_or_email: credentials.identifier,
         password: credentials.password,
         identifier_type: credentials.identifierType,
         ...(credentials.countryCode ? { country_code: credentials.countryCode } : {}),
-      });
+      }, { headers: powHeaders });
 
       await this.saveAuth(response.data);
 
@@ -1376,6 +1407,7 @@ class APIService {
 
   async signup(data: SignupData): Promise<APIResponse<AuthResponse>> {
     try {
+      const powHeaders = await this.powHeaderFor(data.phone, 'phone', data.countryCode);
       const response = await this.client.post('/auth/register', {
         full_name: data.fullName,
         password: data.password,
@@ -1385,7 +1417,7 @@ class APIService {
         terms_accepted: data.terms_accepted,
         privacy_accepted: data.privacy_accepted,
         ...(data.countryCode ? { country_code: data.countryCode } : {}),
-      });
+      }, { headers: powHeaders });
 
       await this.saveAuth(response.data);
 
@@ -1759,11 +1791,12 @@ class APIService {
     countryCode?: string,
   ): Promise<APIResponse<{ message: string }>> {
     try {
+      const powHeaders = await this.powHeaderFor(identifier, identifierType, countryCode);
       const response = await this.client.post('/auth/password/reset', {
         identifier,
         identifier_type: identifierType,
         ...(countryCode ? { country_code: countryCode } : {}),
-      });
+      }, { headers: powHeaders });
       return {
         success: true,
         data: response.data,
