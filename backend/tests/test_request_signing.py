@@ -224,7 +224,11 @@ async def test_retention_sweep_clears_admin_logs_older_than_24h(client, session_
     async with session_factory() as db:
         flags = {r.path for r in await db.scalars(select(SecurityEvent))}
         audits = {r.action for r in await db.scalars(select(PlatformAdminAudit))}
-    assert flags == {"/fresh-flag"}
+    # Scoped to the rows this test created: unrelated signals recorded by
+    # other layers (e.g. pow_absent from the setup registration) live in
+    # the same table and are not this test's business.
+    assert "/fresh-flag" in flags
+    assert "/stale-flag" not in flags
     assert audits == {"fresh.action"}
 
 
@@ -242,7 +246,8 @@ async def test_retention_disabled_when_hours_are_zero(client, session_factory, m
 
     async with session_factory() as db:
         rows = list(await db.scalars(select(SecurityEvent)))
-    assert [r.path for r in rows] == ["/keep-me"]
+    paths = [r.path for r in rows]
+    assert "/keep-me" in paths  # retention off: nothing purged
 
 
 def test_signing_is_required_by_default(monkeypatch) -> None:

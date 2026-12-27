@@ -7,6 +7,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import attestation as att
+from app.core.proof_of_work import (
+    PowRefused,
+    enforce_pow,
+    issue_pow_challenge,
+    subject_for_identifier,
+)
 from app.core import throttle, uploads
 from app.core.config import get_settings
 from app.core.deps import get_current_session_id, get_current_user, require_full_access
@@ -19,6 +25,7 @@ from app.core.security_middleware import (
 from app.db.session import get_db
 from app.modules.auth.identifiers import login_rate_key, resolve_identifier_type
 from app.modules.auth.models import DeviceAttestation, User
+from app.modules.auth.schemas import PowChallengeRequest, PowChallengeResponse
 from app.modules.auth.schemas import (
     AgePolicyFields,
     AppAttestAssertIn,
@@ -136,6 +143,10 @@ async def register(
 ) -> TokenResponse:
     ip = request.client.host if request.client else None
 
+    refusal = await enforce_pow(request, db)
+    if refusal is not None:
+        return refusal
+
     # Validate password strength
     is_valid, errors = validate_password_strength(payload.password)
     if not is_valid:
@@ -193,6 +204,13 @@ async def login(
             detail="Too many failed attempts. Please try again later.",
         )
 
+    refusal = await enforce_pow(
+        request, db,
+        user_id=await subject_for_identifier(db, identifier, identifier_type, payload.country_code),
+    )
+    if refusal is not None:
+        return refusal
+
     try:
         result = await authenticate_user(db, payload, ip_address=ip)
     except HTTPException as exc:
@@ -218,6 +236,33 @@ async def login(
     if ip:
         await ip_blocker.record_success(db, ip)
     return result
+
+
+@router.post("/pow-challenge", response_model=PowChallengeResponse)
+async def pow_challenge(
+    payload: PowChallengeRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> PowChallengeResponse:
+    """Issue a proof-of-work challenge for a bootstrap auth attempt.
+
+    Bootstrap-exempt like login itself (no key exists yet). Difficulty
+    tiers by the identified account's risk score; a block-tier account
+    or a rate-limited IP is refused issuance with the same generic 429
+    shape as login lockout.
+    """
+    ip = request.client.host if request.client else ""
+    try:
+        issued = await issue_pow_challenge(
+            db, payload.identifier, payload.identifier_type, ip, payload.country_code
+        )
+    except PowRefused as refused:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed attempts. Please try again later.",
+            headers={"Retry-After": str(refused.retry_after or 60)},
+        ) from refused
+    return PowChallengeResponse(**issued)
 
 
 @router.post(
@@ -293,8 +338,17 @@ async def verify_phone_otp(
 @router.post("/password/reset", response_model=PasswordResetResponse, status_code=status.HTTP_202_ACCEPTED)
 async def password_reset_request(
     payload: PasswordResetRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> PasswordResetResponse:
+    refusal = await enforce_pow(
+        request, db,
+        user_id=await subject_for_identifier(
+            db, payload.identifier, payload.identifier_type, payload.country_code
+        ),
+    )
+    if refusal is not None:
+        return refusal
     return await request_password_reset(db, payload)
 
 

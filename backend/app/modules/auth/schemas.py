@@ -212,6 +212,26 @@ class LoginRequest(BaseModel):
     identifier_type: Literal["phone", "email", "business_name"] | None = None
 
 
+class PowChallengeRequest(BaseModel):
+    """Ask for a proof-of-work challenge for a bootstrap auth attempt.
+
+    `identifier` is optional: when present (and the account exists) the
+    difficulty tiers by that account's risk score; otherwise the base
+    tier is issued — the response shape is identical either way.
+    """
+
+    identifier: str | None = Field(default=None, max_length=255)
+    identifier_type: Literal["phone", "email", "business_name"] | None = None
+    country_code: str = Field(default="NG", pattern=r"^[A-Za-z]{2}$")
+
+
+class PowChallengeResponse(BaseModel):
+    nonce: str
+    difficulty: int
+    expires_at: int
+    mac: str
+
+
 class PhoneOtpRequest(BaseModel):
     phone: str = Field(..., min_length=7, max_length=20)
     country_code: str = Field(default="NG", pattern=r"^[A-Za-z]{2}$")

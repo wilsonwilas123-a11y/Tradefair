@@ -590,6 +590,7 @@ def _bootstrap_paths(prefix: str) -> frozenset[str]:
             f"{base}/auth/refresh",
             f"{base}/auth/password/reset",
             f"{base}/auth/password/reset/confirm",
+            f"{base}/auth/pow-challenge",
         }
     )
 

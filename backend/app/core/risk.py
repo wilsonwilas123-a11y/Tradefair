@@ -51,6 +51,11 @@ WEIGHTS: dict[str, int] = {
     # slowly (and today only ever degrades AI assistance).
     "motion_absent": 5,
     "motion_malformed": 5,
+    # Bootstrap attempt with no PoW claim while PoW is in optional mode:
+    # a client that never implemented the solver. Weak per attempt.
+    "pow_absent": 5,
+    # PoW claim presented but invalid/expired/replayed: refused either way.
+    "pow_failed": 10,
 }
 
 #: Rolling window the score looks back over.

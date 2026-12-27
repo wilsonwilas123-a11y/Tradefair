@@ -274,6 +274,21 @@ class Settings(BaseSettings):
     REQUEST_SIGNING_REQUIRED: bool = True
     REQUEST_SIGNING_MAX_SKEW_SECONDS: int = 300
 
+    # --- Proof-of-work on bootstrap auth (app/core/proof_of_work.py) -------
+    # Fast-verify challenge on login/register/password-reset, difficulty
+    # tiered by risk score and capped; issuance rate-limited per IP.
+    # False = optional mode (absent claim recorded as a weak pow_absent
+    # signal, present-but-invalid still refused); flip once the app
+    # version carrying the solver is fully rolled out.
+    POW_REQUIRED: bool = False
+    POW_TTL_SECONDS: int = 120
+    POW_BITS_LOW: int = 12
+    POW_BITS_MID: int = 15
+    POW_BITS_HIGH: int = 18
+    POW_ISSUE_LIMIT: int = 30
+    POW_ISSUE_WINDOW: int = 60
+    POW_ISSUE_BLOCK: int = 120
+
     # --- The maze (decoy endpoints) ----------------------------------------
     # app/core/maze.py: fake-but-plausible routes in front of the real ones.
     # Legit traffic never touches them (proven by tests); flip off only as an
