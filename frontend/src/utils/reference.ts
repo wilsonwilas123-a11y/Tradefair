@@ -9,7 +9,10 @@
 
 const ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
-export function newReference(prefix: 'sale' | 'order' | 'expense' | 'bill' = 'sale', now = Date.now()): string {
+export function newReference(
+  prefix: 'sale' | 'order' | 'expense' | 'bill' | 'product' | 'customer' | 'supplier' | 'stock' = 'sale',
+  now = Date.now(),
+): string {
   let random = '';
   for (let i = 0; i < 10; i += 1) random += ALPHABET[Math.floor(Math.random() * ALPHABET.length)];
   // Column max is 60 characters; this is ~30, leaving room for a future prefix.

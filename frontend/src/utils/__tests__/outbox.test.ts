@@ -58,6 +58,23 @@ describe('classifyAttempt', () => {
     expect(classifyAttempt({ success: false, status: 409, detail: { sale_id: 's1' } })).toBe('already-synced');
     expect(classifyAttempt({ success: false, status: 409, detail: { bill_id: 'b1' } })).toBe('already-synced');
     expect(classifyAttempt({ success: false, status: 409, detail: { order_id: 'o1' } })).toBe('already-synced');
+    // Stage 6b kinds name their rows the same way.
+    expect(classifyAttempt({ success: false, status: 409, detail: { product_id: 'p1' } })).toBe('already-synced');
+    expect(classifyAttempt({ success: false, status: 409, detail: { customer_id: 'c1' } })).toBe('already-synced');
+    expect(classifyAttempt({ success: false, status: 409, detail: { supplier_id: 's1' } })).toBe('already-synced');
+    expect(classifyAttempt({ success: false, status: 409, detail: { movement_id: 'm1' } })).toBe('already-synced');
+    // A receive writes one movement per line under one reference: the list names them all.
+    expect(classifyAttempt({ success: false, status: 409, detail: { movement_ids: ['m1', 'm2'] } })).toBe('already-synced');
+  });
+
+  it('holds a genuine SKU/phone clash instead of adopting it as our replay', () => {
+    // A different row of ours (same SKU under a new reference) is not a success: dropping the
+    // entry would lose the trader's write and tell them nothing. Both the current wording and
+    // an older build's "...already exists" must land here, never in already-synced.
+    expect(classifyAttempt({ success: false, status: 409, error: 'A product with this SKU exists.' })).toBe('held');
+    expect(classifyAttempt({ success: false, status: 409, error: 'A product with this SKU already exists.' })).toBe('held');
+    expect(classifyAttempt({ success: false, status: 409, error: 'A customer with this phone number already exists.' })).toBe('held');
+    expect(classifyAttempt({ success: false, status: 409, error: 'A supplier with this phone number exists.' })).toBe('held');
   });
 
   it('falls back to the wording when a build returns no structured detail', () => {
@@ -94,6 +111,11 @@ describe('existingRecordId', () => {
   it('finds the id whichever key the route chose', () => {
     expect(existingRecordId({ message: 'x', sale_id: 'abc' })).toBe('abc');
     expect(existingRecordId({ expense_id: 'def' })).toBe('def');
+    expect(existingRecordId({ product_id: 'p1' })).toBe('p1');
+    expect(existingRecordId({ movement_id: 'm1' })).toBe('m1');
+    // Receives name every movement they wrote; the first id is the adoption handle.
+    expect(existingRecordId({ movement_ids: ['m1', 'm2'] })).toBe('m1');
+    expect(existingRecordId({ movement_ids: [] })).toBe(null);
   });
 
   it('ignores junk', () => {

@@ -117,7 +117,7 @@ function notify(): void {
 function placeholder(id: string, raw: string | null): OutboxOp {
   // The id is `<kind>-<time>-<rand>`, created by enqueue below, so the kind can be recovered even
   // when the body cannot. The body cannot be guessed, so this stays held until a person sees it.
-  const kind = (['sale', 'order', 'expense', 'bill'] as OpKind[]).find((k) => id.startsWith(`${k}-`));
+  const kind = (['sale', 'order', 'expense', 'bill', 'product', 'customer', 'supplier', 'stock_receive', 'stock_adjust'] as OpKind[]).find((k) => id.startsWith(`${k}-`));
   // A truncated write loses the tail, not the head: `enqueue` stringifies in field order, so id,
   // kind, businessId and clientReference are all ahead of the (much larger) body. Reading them out
   // of the damaged text is what lets the strip still show this entry to the shop that made it,

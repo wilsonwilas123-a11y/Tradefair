@@ -32,7 +32,7 @@ import {
   queryPairsFromRaw,
   signRequest,
 } from '../utils/signing';
-import { clampOccurredAt, type OpKind, type OutboxOp } from '../utils/outbox';
+import { clampOccurredAt, existingRecordId, type OpKind, type OutboxOp } from '../utils/outbox';
 import type { SavedLocation } from '../maps/html';
 export type { SavedLocation };
 
@@ -2475,9 +2475,14 @@ class APIService {
     return this.call<Supplier[]>(() =>
       this.client.get(`/businesses/${businessId}/suppliers`));
   }
-  createSupplier(businessId: string, body: { name: string; phone?: string; contact_name?: string; category?: string }) {
+  createSupplier(businessId: string, body: { name: string; phone?: string; contact_name?: string; category?: string; client_reference?: string }) {
     return this.call<Supplier>(() =>
       this.client.post(`/businesses/${businessId}/suppliers`, body));
+  }
+  /** Add a supplier, offline-first (Stage 6b). See recordProduct. */
+  recordSupplier(businessId: string, body: { name: string; phone?: string; contact_name?: string; category?: string; client_reference: string }, label: string): Promise<RecordOutcome> {
+    return recordOfflineFirst('supplier', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+      this.createSupplier(businessId, body));
   }
   updateSupplier(businessId: string, supplierId: string, patch: {
     name?: string; phone?: string | null; email?: string | null;
@@ -2499,9 +2504,14 @@ class APIService {
     return this.call<Customer[]>(() =>
       this.client.get(`/businesses/${businessId}/customers`));
   }
-  createCustomer(businessId: string, body: { name: string; phone?: string }) {
+  createCustomer(businessId: string, body: { name: string; phone?: string; client_reference?: string }) {
     return this.call<Customer>(() =>
       this.client.post(`/businesses/${businessId}/customers`, body));
+  }
+  /** Add a customer, offline-first (Stage 6b). See recordProduct. */
+  recordCustomer(businessId: string, body: { name: string; phone?: string; client_reference: string }, label: string): Promise<RecordOutcome> {
+    return recordOfflineFirst('customer', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+      this.createCustomer(businessId, body));
   }
   updateCustomer(businessId: string, customerId: string, patch: {
     name?: string; phone?: string | null; email?: string | null;
@@ -2637,7 +2647,7 @@ class APIService {
   }
   receiveStock(
     businessId: string,
-    body: { lines: { product_id: string; quantity: number; unit_price_minor?: number | null }[]; note?: string },
+    body: { lines: { product_id: string; quantity: number; unit_price_minor?: number | null }[]; note?: string; client_reference?: string },
   ) {
     return this.call<unknown>(() =>
       this.client.post(`/businesses/${businessId}/stock/receive`, body));
@@ -2835,7 +2845,7 @@ class APIService {
 
   async createProduct(
     businessId: string,
-    body: { name: string; sale_price_minor: number; track_stock: boolean },
+    body: { name: string; sale_price_minor: number; track_stock: boolean; client_reference?: string },
   ): Promise<APIResponse<Product>> {
     try {
       const response = await this.client.post(`/businesses/${businessId}/products`, body);
@@ -2846,6 +2856,13 @@ class APIService {
   }
 
   /** `client_reference` makes a retried upload return 409 instead of a second invoice. */
+  /** Add a product, offline-first (Stage 6b): on no network it queues and replays
+   *  with the same client_reference, so a connectivity retry cannot double-create. */
+  recordProduct(businessId: string, body: { name: string; sale_price_minor: number; track_stock: boolean; client_reference: string }, label: string): Promise<RecordOutcome> {
+    return recordOfflineFirst('product', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+      this.createProduct(businessId, body));
+  }
+
   /** Record a sale. Queues on the device if the network cannot be reached. */
   recordSale(businessId: string, body: SaleBody, label: string): Promise<RecordOutcome> {
     return recordOfflineFirst('sale', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
@@ -3025,7 +3042,7 @@ class APIService {
   /** Physical stock count correction; the backend derives the delta from movements. */
   async adjustStock(
     businessId: string,
-    body: { product_id: string; counted_quantity: number; reason: string },
+    body: { product_id: string; counted_quantity: number; reason: string; client_reference?: string },
   ): Promise<APIResponse<unknown>> {
     try {
       const response = await this.client.post(`/businesses/${businessId}/stock/adjust`, body);
@@ -3033,6 +3050,21 @@ class APIService {
     } catch (error) {
       return this.handleError(error);
     }
+  }
+
+  /** Physical stock-count correction, offline-first (Stage 6b): the replay
+   *  check runs before any delta maths server-side, so a retried count adopts
+   *  the first movement instead of recomputing against the new figure. */
+  recordStockAdjust(businessId: string, body: { product_id: string; counted_quantity: number; reason: string; client_reference: string }, label: string): Promise<RecordOutcome> {
+    return recordOfflineFirst('stock_adjust', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+      this.adjustStock(businessId, body));
+  }
+
+  /** Stock receive, offline-first (Stage 6b): one reference covers all lines;
+   *  a replay adopts the first delivery's movements instead of booking twice. */
+  recordStockReceive(businessId: string, body: { lines: { product_id: string; quantity: number; unit_price_minor?: number | null }[]; note?: string; client_reference: string }, label: string): Promise<RecordOutcome> {
+    return recordOfflineFirst('stock_receive', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+      this.receiveStock(businessId, body));
   }
 
   private handleError(error: any): APIResponse {
@@ -3074,11 +3106,11 @@ class APIService {
  * safe on the device and will reach the ledger on its own.
  */
 export type RecordOutcome =
-  | { state: 'synced'; sale?: unknown; order?: unknown }
+  | { state: 'synced'; sale?: unknown; order?: unknown; data?: unknown }
   /** Held on the device with no network answer yet. */
   | { state: 'queued'; opId: string }
   /** The server already has this exact record (same client_reference). */
-  | { state: 'already' }
+  | { state: 'already'; id?: string }
   /** The server answered and refused. Not queued: retrying a live refusal just delays the same 409. */
   | { state: 'rejected'; error: string };
 
@@ -3145,7 +3177,7 @@ async function recordOfflineFirst(
   if (res.success) {
     await supersede(clientReference, businessId);
     if (kind === 'sale') noteLocalSale(body);
-    return { state: 'synced', ...(kind === 'sale' ? { sale: res.data } : { order: res.data }) };
+    return { state: 'synced', data: res.data, ...(kind === 'sale' ? { sale: res.data } : { order: res.data }) };
   }
 
   const gotAnswer = res.status !== undefined;
@@ -3168,11 +3200,13 @@ async function recordOfflineFirst(
   }
 
   // A live 409 whose detail carries an id means our row exists already: treat it as recorded.
-  const detail = res.detail as Record<string, unknown> | undefined;
-  const already = Boolean(detail && ['sale_id', 'expense_id', 'bill_id', 'order_id'].some((k) => typeof detail[k] === 'string'));
-  if (res.status === 409 && (already || /already|duplicate/i.test(res.error ?? ''))) {
+  // The SKU/phone guard: a clash with a *different* row under a new reference names no id, but an
+  // older build's wording ("...already exists") would match the regex below — never adopt that.
+  const existingId = res.status === 409 ? existingRecordId(res.detail) : null;
+  const clashWithAnotherRow = /sku|phone number/i.test(res.error ?? '');
+  if (res.status === 409 && !clashWithAnotherRow && (existingId || /already|duplicate/i.test(res.error ?? ''))) {
     await supersede(clientReference, businessId);
-    return { state: 'already' };
+    return { state: 'already', ...(existingId ? { id: existingId } : {}) };
   }
   return { state: 'rejected', error: res.error ?? 'The server refused this sale.' };
 }
@@ -3198,13 +3232,28 @@ function installSenders(): void {
           ? apiService.createExpense(op.businessId, op.body as unknown as ExpenseCreateBody)
           : op.kind === 'bill'
             ? apiService.createBill(op.businessId, op.body as unknown as BillCreateBody)
-            : apiService.createSale(op.businessId, op.body as unknown as SaleBody);
+            : op.kind === 'product'
+              ? apiService.createProduct(op.businessId, op.body as unknown as { name: string; sale_price_minor: number; track_stock: boolean; client_reference?: string })
+              : op.kind === 'customer'
+                ? apiService.createCustomer(op.businessId, op.body as unknown as { name: string; phone?: string; client_reference?: string })
+                : op.kind === 'supplier'
+                  ? apiService.createSupplier(op.businessId, op.body as unknown as { name: string; phone?: string; contact_name?: string; category?: string; client_reference?: string })
+                  : op.kind === 'stock_receive'
+                    ? apiService.receiveStock(op.businessId, op.body as unknown as { lines: { product_id: string; quantity: number; unit_price_minor?: number | null }[]; note?: string; client_reference?: string })
+                    : op.kind === 'stock_adjust'
+                      ? apiService.adjustStock(op.businessId, op.body as unknown as { product_id: string; counted_quantity: number; reason: string; client_reference?: string })
+                      : apiService.createSale(op.businessId, op.body as unknown as SaleBody);
     return res.then((r) => ({ success: r.success, status: r.status, error: r.error, detail: r.detail }));
   };
   registerSender('sale', attempt);
   registerSender('order', attempt);
   registerSender('expense', attempt);
   registerSender('bill', attempt);
+  registerSender('product', attempt);
+  registerSender('customer', attempt);
+  registerSender('supplier', attempt);
+  registerSender('stock_receive', attempt);
+  registerSender('stock_adjust', attempt);
 }
 
 // Coverage note: senders exist for every kind this build can make — sale, order, expense and bill.

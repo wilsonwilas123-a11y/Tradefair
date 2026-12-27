@@ -1,13 +1,13 @@
-# Offline sync protocol (Stage 6)
+# Offline sync protocol (Stages 6 and 6b)
 
-**Date:** 2026-12-24 · **Status:** server feed and frontend wiring shipped; Stage 6b widening remains the follow-up
+**Date:** 2026-12-24 · **Status:** shipped — server feed, frontend wiring, and the Stage 6b widening (nine queueable write kinds)
 **Companion:** `docs/OFFLINE_SCOPE.md` — the decision record for *what* may queue or read
 offline, and why. This document is the wire protocol both halves speak. Where they
 differ, OFFLINE_SCOPE's reasoning wins; this doc records what was built.
 
 ## The recommendation: what goes offline
 
-**Push (queued writes) — only the four reference-idempotent routes.** A write may sit in
+**Push (queued writes) — only the reference-idempotent routes.** A write may sit in
 the device outbox if and only if replaying it is safe, which today means exactly:
 
 | Write | Route | Idempotency key | Replay answer |
@@ -16,16 +16,32 @@ the device outbox if and only if replaying it is safe, which today means exactly
 | Record an expense | `POST /businesses/{id}/expenses` | `(business_id, client_reference)` | 409 + `{message, expense_id}` → adopt id, drop op |
 | Record a supplier bill | `POST /businesses/{id}/bills` | `(business_id, client_reference)` | 409 + `{message, bill_id, client_reference}` → adopt id, drop op |
 | Place a marketplace order | `POST /marketplace/orders` | `(buyer_id, client_reference)` | existing order returned → adopt id, drop op |
+| Add a product | `POST /businesses/{id}/products` | `(business_id, client_reference)` unique | 409 + `{message, product_id, client_reference}` → adopt id, drop op |
+| Add a customer | `POST /businesses/{id}/customers` | `(business_id, client_reference)` unique | 409 + `{message, customer_id, client_reference}` → adopt id, drop op |
+| Add a supplier | `POST /businesses/{id}/suppliers` | `(business_id, client_reference)` unique | 409 + `{message, supplier_id, client_reference}` → adopt id, drop op |
+| Receive stock | `POST /businesses/{id}/stock/receive` | `(business_id, client_reference)` **indexed, not unique** — one op writes one movement per line | 409 + `{message, movement_ids, client_reference}` → adopt ids, drop op |
+| Adjust stock | `POST /businesses/{id}/stock/adjust` | `(business_id, client_reference)` indexed, check-then-write | 409 + `{message, movement_id, client_reference}` → adopt id, drop op |
 
 Everything else stays **online-only**, for the reasons in OFFLINE_SCOPE Tier C
 (payments move third-party money, order-state actions are a multi-party state
 machine, consent/attribution are moment-bound, access grants must not replay).
-The named **Stage 6b widening** — `client_reference` + unique constraint on
-`stock/receive`, `stock/adjust`, `products`, `customers`, `suppliers` — is
-deliberately *not* in this stage: queueing those before the constraint exists
-double-books stock or duplicates master data. Absolute stock counts
-(`stock/adjust` with `counted_quantity`) stay online-only even after 6b; a
-count encodes a moment that has already passed.
+
+**Stage 6b widening (shipped).** Products, customers and suppliers carry the
+same unique `(business_id, client_reference)` guard as sales (migration
+`_28`), so a retried create answers 409 with the existing row's id — told
+apart from the table's *other* unique clash (SKU, phone), which stays a plain
+refusal (and is worded without "already" so the client classifier can never
+adopt a clash as our replay). Stock movements carry an *indexed* reference
+with no unique constraint — one receive writes many movements under one
+reference — so dedup there is check-then-write in the service, checked
+**before any delta maths**: a counted-quantity replay adopts the first
+movement instead of recomputing. Counted adjusts therefore do queue (the
+stock-take screen is the only adjust surface), with this recorded caveat:
+the *absolute* counted figure is enforced whenever the op applies, so a
+stale count still lands the shelf on the counted number, but intervening
+movements between counting and syncing are reclassified into the adjustment
+— shrinkage attribution blurs, the shelf total does not. Very stale counts
+remain a trader-judgement call, exactly as a late-booked relative adjust is.
 
 **Pull (reads)** — Tier B of OFFLINE_SCOPE (products, dashboard, debts, recent
 orders, chat history, delivery jobs, insights, profile/roles/entitlements/
@@ -112,11 +128,14 @@ person, never auto-drop.
 ## Open items (deliberately not this stage)
 
 1. ~~**Frontend wiring**~~ — **done**: `syncFeed.ts` consumes the feed from
-   SyncStrip's Sync now and Home pull-to-refresh (see "As built" above);
-   cursor scoped per business + account + branch pin on the storage seam.
-2. **Stage 6b widening** — `client_reference` on stock receive/adjust,
-   products, customers, suppliers (migration + 409 handling + tests), after
-   which OFFLINE_SCOPE Tier A grows by those rows.
+   SyncStrip's Sync now and Home pull-to-refresh; cursor scoped per business
+   + account + branch pin on the storage seam.
+2. ~~**Stage 6b widening**~~ — **done**: `client_reference` on products,
+   customers, suppliers (unique per business) and stock receive/adjust
+   (indexed, check-then-write dedup), migration `_28`, 409 contracts pinned
+   in `test_offline_refs.py`; frontend kinds `product`, `customer`,
+   `supplier`, `stock_receive`, `stock_adjust` queue from the inventory,
+   debt-ledger and quick-add-product surfaces.
 3. **Ledger growth** — audit/movement retention or archival policy is an
    operations decision; the feed is correct at any size but pages grow.
 4. **Two-device oversell** — the feed makes the second device *visible*; it

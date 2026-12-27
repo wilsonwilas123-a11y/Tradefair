@@ -124,6 +124,62 @@ describe('recordSale on a working network', () => {
   });
 });
 
+describe('recordProduct (Stage 6b: the widened write set)', () => {
+  const productBody = (client_reference: string) => ({
+    name: 'Yam Tubers',
+    sale_price_minor: 250000,
+    track_stock: true,
+    client_reference,
+  });
+
+  it('returns synced with the created row and queues nothing', async () => {
+    http.setHandler(() => Promise.resolve({ data: { id: 'p9', name: 'Yam Tubers' } }));
+    const outcome = await apiService.recordProduct('biz-1', productBody('prod-ok'), 'Yam Tubers');
+    expect(outcome.state).toBe('synced');
+    if (outcome.state === 'synced') expect((outcome.data as { id: string }).id).toBe('p9');
+    expect(http.requests.length).toBe(1);
+    expect(http.requests[0].url).toBe('/businesses/biz-1/products');
+    expect((await listOps()).length).toBe(0);
+  });
+
+  it('queues under the product kind when the network cannot be reached', async () => {
+    http.setHandler(noAnswer);
+    const outcome = await apiService.recordProduct('biz-1', productBody('prod-offline'), 'Yam Tubers');
+    expect(outcome.state).toBe('queued');
+    const ops = await listOps();
+    expect(ops.length).toBe(1);
+    expect(ops[0].kind).toBe('product');
+    expect(ops[0].clientReference).toBe('prod-offline');
+  });
+
+  it('treats a 409 naming the existing product as recorded, carrying its id', async () => {
+    http.setHandler(() => refused(409, { message: 'This product was already recorded.', product_id: 'p9' }));
+    const outcome = await apiService.recordProduct('biz-1', productBody('prod-409'), 'Yam Tubers');
+    expect(outcome.state).toBe('already');
+    if (outcome.state === 'already') expect(outcome.id).toBe('p9');
+    expect((await listOps()).length).toBe(0);
+  });
+
+  it('shows a genuine SKU clash instead of adopting it as a replay', async () => {
+    http.setHandler(() => refused(409, 'A product with this SKU exists.'));
+    const outcome = await apiService.recordProduct('biz-1', productBody('prod-sku'), 'Yam Tubers');
+    expect(outcome.state).toBe('rejected');
+    if (outcome.state === 'rejected') expect(outcome.error).toContain('SKU');
+    expect((await listOps()).length).toBe(0);
+  });
+
+  it('adopts a stock-receive replay by its first movement id', async () => {
+    http.setHandler(() => refused(409, { message: 'This stock receive was already recorded.', movement_ids: ['m1', 'm2'] }));
+    const outcome = await apiService.recordStockReceive('biz-1', {
+      lines: [{ product_id: 'p1', quantity: 5 }],
+      client_reference: 'recv-409',
+    }, 'Receive · Rice x5');
+    expect(outcome.state).toBe('already');
+    if (outcome.state === 'already') expect(outcome.id).toBe('m1');
+    expect((await listOps()).length).toBe(0);
+  });
+});
+
 describe('the in-app assistant API client', () => {
   it('sends the documented request through the backend API client', async () => {
     http.setHandler(() => Promise.resolve({
