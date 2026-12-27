@@ -373,3 +373,63 @@ Unverified: production SMS delivery (provider must be configured; step-up
 fails closed with 503 when unavailable in non-local envs), push/email
 channels (not built), reminder delivery timing beyond the lazy check,
 behaviour against a real Paystack account.
+
+---
+
+## Remaining-features addendum (2026-12-27): deletion, withdrawals, notifications, scheduler, admin MFA
+
+The five backend items identified as decided-but-unbuilt are now implemented
+(owner decisions taken in-session: remit-only withdrawals; deletion =
+transfer ownership / anonymized shell):
+
+- **Account deletion** (`DELETE /auth/me`, password-confirmed): personal data
+  hard-deleted (sessions, tokens, grants, OTPs, consents, ads, reads...);
+  payment records (payments, orders, withdrawals, sale ledger) and the
+  platform audit trail retained with user references moved to a shared
+  tombstone identity (`deleted@tradefair.invalid`) and buyer free-text notes
+  scrubbed. Owned businesses transfer to the longest-standing active member;
+  with no successor they become an anonymized, deactivated shell when they
+  have order/payment history, otherwise they are deleted with their subtree.
+  Administrator accounts refuse self-deletion (409). The sweep is driven by
+  live FK metadata, so it behaves identically on Postgres (FK-enforced) and
+  SQLite. Known limits: uploaded files on disk and data held by external
+  processors (e.g. the Stripe customer object) are not reached.
+- **Seller withdrawals** (remit_by_tradefair balances only): balance =
+  successful remit-rail payments net of fee, minus requested/processing/
+  succeeded withdrawals (reservations, so concurrent withdrawals cannot
+  double-spend). Purpose-bound step-up OTP (`purpose=withdrawal` — a
+  payout-change code does not authorize money-out), attestation-gated,
+  pays the *effective* payout account via Paystack Transfers with a cached
+  recipient; provider failure releases the reservation (502, nothing sent);
+  `transfer.success`/`transfer.failed` webhooks settle the row idempotently.
+  At-source Paystack settlements are already in the seller's bank and are
+  deliberately not withdrawable here. Legacy payout accounts without a
+  stored bank code (pre-`_31`) must be re-saved once. Migration backfill
+  marks historical OPay payments remit (by provider), everything else
+  at_source.
+- **Notifications**: `core/email.py` (SMTP, same dev/prod contract as SMS),
+  `core/push.py` (Expo push with DeviceNotRegistered pruning),
+  `core/notify.py` fan-out (SMS+email+push, each leg fail-soft; one-time
+  codes stay SMS-only). Push token registry endpoints
+  (`PUT`/`DELETE /auth/me/push-tokens`). All payout lifecycle notices now
+  ride every configured channel. The mobile client still needs the small
+  follow-up of registering its Expo token at sign-in.
+- **Scheduler**: payout-reminder sweep in the app lifespan loop
+  (`PAYOUT_REMINDER_SWEEP_INTERVAL_SECONDS`, default 300s) arms the
+  pre-expiry reminder on time; the lazy read-path check remains a backstop.
+- **Mandatory admin MFA by role**: `users.admin_role` (operator-set);
+  `superadmin`/`finance` holders are refused (403) until TOTP is enrolled —
+  the gate precedes the challenge shortcut, enrollment endpoints stay
+  reachable for the unenrolled (and still demand the second factor once
+  enrolled), and disabling MFA is refused for mandatory roles.
+
+Evidence: `test_account_deletion.py` (6), `test_withdrawals.py` (6),
+`test_notifications.py` (4), `test_admin_mfa_mandatory.py` (5), reminder
+sweep test (1). Full backend suite **769 passed, 6 skipped**; frontend Jest
+unchanged **370/370**; migrations `_30`/`_31` verified up/down/up on a
+scratch database; `docs/API_DOCUMENTATION.md` regenerated.
+
+Unverified: live SMTP delivery, live Expo push delivery (no device/emulator
+run here), a real Paystack transfer (sandbox-faked), reminder timing under
+production load, deletion against production data shapes (FK-graph tested,
+not rehearsed on a production copy).
