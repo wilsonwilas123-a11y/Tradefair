@@ -5,6 +5,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp } from '@react-navigation/native';
 import { useTradeFairColors } from '@theme';
 import { apiService } from '../../services/api';
+import { ATTESTATION_ACTIONS, attestForAction } from '../../utils/attestation';
 import { setBandwidthConsent } from '../../services/bandwidth';
 import type { Perk } from '../../services/api';
 import { Button, Header, styles } from './common';
@@ -112,6 +113,10 @@ export const PayoutAccountScreen: React.FC<{ navigation: NavigationProp<any>; bu
       return;
     }
     setBusy(true);
+    // Device attestation for the payout-destination change (server gates
+    // it while enforcement is on; best-effort here — the server decides,
+    // and a missing grant surfaces as the generic verification error).
+    await attestForAction(ATTESTATION_ACTIONS.payoutAccount).catch(() => false);
     const res = await apiService.setPayoutAccount(businessId, bank.code, number);
     setBusy(false);
     if (res.success && res.data) {
