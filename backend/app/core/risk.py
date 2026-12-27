@@ -56,6 +56,17 @@ WEIGHTS: dict[str, int] = {
     "pow_absent": 5,
     # PoW claim presented but invalid/expired/replayed: refused either way.
     "pow_failed": 10,
+    # Motion v2 spectral bucket 2 (strongly periodic/mechanical): weak —
+    # car mounts and engine vibration are legitimate commerce.
+    "motion_periodic": 5,
+    # Device claim present but unparseable: telemetry-grade suspicion.
+    "device_malformed": 5,
+    # Exactly one strong on-device compromise signal (emulator model,
+    # hook trace, debugger, tampered toString): weak, proceeds.
+    "device_signal": 5,
+    # >= 2 strong signals: sensitive writes are refused outright, and the
+    # signal carries real weight toward PDP decisions elsewhere.
+    "device_strong_signals": 20,
 }
 
 #: Rolling window the score looks back over.

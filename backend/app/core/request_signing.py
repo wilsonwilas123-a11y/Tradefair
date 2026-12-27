@@ -123,6 +123,7 @@ HEADER_SIGNATURE = "X-TF-Signature"
 HEADER_CANONICAL = "X-TF-Canonical"
 HEADER_SERVER_TIME = "X-TF-Server-Time"
 HEADER_MOTION = "X-TF-Motion"
+HEADER_DEVICE = "X-TF-Device"
 
 # Body-hash input for multipart uploads (see module docstring).
 MULTIPART_BODY_MARKER = b"multipart"
@@ -353,18 +354,20 @@ def body_hash(body: bytes) -> str:
 
 
 def canonical_request(method: str, path: str, timestamp: int, nonce: str, body: bytes,
-                        motion: str = "") -> str:
+                        motion: str = "", device: str = "") -> str:
     lines = [method.upper(), path, str(timestamp), nonce, body_hash(body)]
     if motion:
         lines.append(motion)
+    if device:
+        lines.append(device)
     return "\n".join(lines)
 
 
 def compute_signature(
     signing_key_hex: str, method: str, path: str, timestamp: int, nonce: str, body: bytes,
-    motion: str = "",
+    motion: str = "", device: str = "",
 ) -> str:
-    canonical = canonical_request(method, path, timestamp, nonce, body, motion=motion)
+    canonical = canonical_request(method, path, timestamp, nonce, body, motion=motion, device=device)
     return hmac.new(
         bytes.fromhex(signing_key_hex), canonical.encode(), hashlib.sha256
     ).hexdigest()
@@ -378,9 +381,9 @@ def verify_signature(
     nonce: str,
     body: bytes,
     signature_hex: str,
-    motion: str = "",
+    motion: str = "", device: str = "",
 ) -> bool:
-    expected = compute_signature(signing_key_hex, method, path, timestamp, nonce, body, motion=motion)
+    expected = compute_signature(signing_key_hex, method, path, timestamp, nonce, body, motion=motion, device=device)
     return hmac.compare_digest(expected, signature_hex.strip().lower())
 
 
@@ -427,25 +430,27 @@ def canonical_query(query_string: str) -> str:
 
 
 def canonical_request_v2(method: str, path: str, query_string: str, timestamp: int,
-                         nonce: str, body: bytes, motion: str = "") -> str:
+                         nonce: str, body: bytes, motion: str = "", device: str = "") -> str:
     lines = [method.upper(), path, canonical_query(query_string),
              str(timestamp), nonce, body_hash(body)]
     if motion:
         lines.append(motion)
+    if device:
+        lines.append(device)
     return "\n".join(lines)
 
 
 def compute_signature_v2(signing_key_hex: str, method: str, path: str, query_string: str,
-                         timestamp: int, nonce: str, body: bytes, motion: str = "") -> str:
-    canonical = canonical_request_v2(method, path, query_string, timestamp, nonce, body, motion=motion)
+                         timestamp: int, nonce: str, body: bytes, motion: str = "", device: str = "") -> str:
+    canonical = canonical_request_v2(method, path, query_string, timestamp, nonce, body, motion=motion, device=device)
     return hmac.new(bytes.fromhex(signing_key_hex), canonical.encode(), hashlib.sha256).hexdigest()
 
 
 def verify_signature_v2(signing_key_hex: str, method: str, path: str, query_string: str,
                         timestamp: int, nonce: str, body: bytes, signature_hex: str,
-                        motion: str = "") -> bool:
+                        motion: str = "", device: str = "") -> bool:
     expected = compute_signature_v2(signing_key_hex, method, path, query_string,
-                                    timestamp, nonce, body, motion=motion)
+                                    timestamp, nonce, body, motion=motion, device=device)
     return hmac.compare_digest(expected, signature_hex.strip().lower())
 
 
@@ -548,7 +553,24 @@ def get_nonce_store() -> NonceStore:
 # claim is the whole signal. Anything else on a sensitive write accrues a
 # weak risk signal (see risk.WEIGHTS) and the request still proceeds.
 _MOTION_RE = re.compile(r"^v1\.([0-9a-f]{16})\.(\d{1,3})\.([0-3])$")
+# Motion v2 (D5): + gyroscope bucket and an on-device spectral bucket
+# (0 irregular/human, 1 periodic-human-plausible, 2 strongly
+# periodic/mechanical). Raw traces never leave the device; only these
+# derived buckets cross the wire. Only bucket 2 records a (weak) risk
+# signal — genuine car mounts and engine vibration land there too.
+_MOTION_V2_RE = re.compile(r"^v2\.([0-9a-f]{16})\.(\d{1,3})\.([0-3])\.([0-3])\.([0-2])$")
 MOTION_CLAIM_MAX_LENGTH = 96
+
+# Device-compromise claim (D3): v1.<strong-signal count 0-9>, folded into
+# the canonical string after motion. The count is computed on-device from
+# JS heuristics (emulator model, Frida/Xposed traces, tampered
+# Function.toString, attached debugger). >= 2 strong signals on a
+# sensitive write is refused (generic 401, never announced as detection);
+# 1 records a weak signal and proceeds; absent claims nothing (old
+# clients), malformed records a weak signal and proceeds.
+_DEVICE_RE = re.compile(r"^v1\.(\d)$")
+DEVICE_CLAIM_MAX_LENGTH = 32
+DEVICE_REFUSE_AT = 2
 
 _SENSITIVE_WRITE_PATTERNS = (
     re.compile(r"/businesses/[^/]+/payout-account$"),
@@ -558,11 +580,43 @@ _SENSITIVE_WRITE_PATTERNS = (
 
 
 def parse_motion_claim(value: str) -> tuple[str, int, int] | None:
-    """(digest, sample_count, bucket) for a well-formed claim, else None."""
-    match = _MOTION_RE.match(value)
+    """(digest, sample_count, accel bucket) for a well-formed claim of
+    either version, else None."""
+    match = _MOTION_RE.match(value) or _MOTION_V2_RE.match(value)
     if not match:
         return None
     return match.group(1), int(match.group(2)), int(match.group(3))
+
+
+def motion_claim_details(value: str) -> dict | None:
+    """Structured view of a claim: v1 has gyro/spectral = None."""
+    match = _MOTION_V2_RE.match(value)
+    if match:
+        return {
+            "version": 2,
+            "digest": match.group(1),
+            "samples": int(match.group(2)),
+            "accel_bucket": int(match.group(3)),
+            "gyro_bucket": int(match.group(4)),
+            "spectral_bucket": int(match.group(5)),
+        }
+    match = _MOTION_RE.match(value)
+    if match:
+        return {
+            "version": 1,
+            "digest": match.group(1),
+            "samples": int(match.group(2)),
+            "accel_bucket": int(match.group(3)),
+            "gyro_bucket": None,
+            "spectral_bucket": None,
+        }
+    return None
+
+
+def parse_device_claim(value: str) -> int | None:
+    """Strong-signal count from a device claim, else None."""
+    match = _DEVICE_RE.match(value)
+    return int(match.group(1)) if match else None
 
 
 def _is_sensitive_write(method: str, path: str) -> bool:
@@ -716,6 +770,9 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
         motion = (request.headers.get(HEADER_MOTION) or "").strip()
         if len(motion) > MOTION_CLAIM_MAX_LENGTH:
             return await _flag(request, "malformed_motion_claim", user_id)
+        device = (request.headers.get(HEADER_DEVICE) or "").strip()
+        if len(device) > DEVICE_CLAIM_MAX_LENGTH:
+            return await _flag(request, "malformed_device_claim", user_id)
 
         content_type = request.headers.get("content-type", "")
         if content_type.startswith("multipart/form-data"):
@@ -734,10 +791,11 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
             if canonical_version == "v2":
                 ok = verify_signature_v2(signing_key, request.method, path,
                                          request.url.query, timestamp, nonce, body, signature,
-                                         motion=motion)
+                                         motion=motion, device=device)
             else:
                 ok = verify_signature(signing_key, request.method, path,
-                                      timestamp, nonce, body, signature, motion=motion)
+                                      timestamp, nonce, body, signature, motion=motion,
+                                      device=device)
             if ok:
                 matched_kid = kid
                 break
@@ -766,11 +824,34 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
         # the signature verified, so the request proceeds; a client that
         # repeatedly signs money-moving requests with no (or a malformed)
         # motion claim accrues risk weight per op until it steps up.
-        if _is_sensitive_write(request.method, path):
+        sensitive = _is_sensitive_write(request.method, path)
+        if sensitive:
             if not motion:
                 await _record_event(request, "motion_absent", user_id)
-            elif parse_motion_claim(motion) is None:
-                await _record_event(request, "motion_malformed", user_id)
+            else:
+                details = motion_claim_details(motion)
+                if details is None:
+                    await _record_event(request, "motion_malformed", user_id)
+                elif details["spectral_bucket"] == 2:
+                    # Strongly periodic/mechanical on-device spectrum:
+                    # synthetic waveforms and emulator injection land
+                    # here — so do car mounts. Weak signal only (D5).
+                    await _record_event(request, "motion_periodic", user_id)
+
+        # Device-compromise claim: >= 2 strong signals refuses a sensitive
+        # write with the same generic surface as every other refusal (the
+        # detection is never announced); a single signal or a malformed
+        # claim only accrues weak risk weight.
+        if device:
+            strong = parse_device_claim(device)
+            if strong is None:
+                await _record_event(request, "device_malformed", user_id)
+            elif strong >= DEVICE_REFUSE_AT:
+                if sensitive:
+                    return await _flag(request, "device_strong_signals", user_id)
+                await _record_event(request, "device_strong_signals", user_id)
+            elif strong == 1:
+                await _record_event(request, "device_signal", user_id)
 
         request.state.tf_signature_verified = True
         return await _pass()
