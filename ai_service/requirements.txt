@@ -2,7 +2,7 @@
 # dependency that changes behaviour overnight is a worse risk than a deliberately slow upgrade.
 # Regenerate with:  pip install --no-deps -r requirements.txt  (verify), then update by hand, one line at a time.
 
-fastapi==0.115.6
+fastapi==0.168.4
 uvicorn[standard]==0.34.0
 httpx==0.28.1
 pydantic==2.14.4
