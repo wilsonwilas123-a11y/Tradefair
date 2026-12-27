@@ -7,7 +7,7 @@ what Paystack confirmed, and whether it reached the seller's books.
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, String
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.time import utc_now
@@ -24,6 +24,39 @@ class PayoutAccount(UUIDPrimaryKeyMixin, Base):
     bank_name: Mapped[str] = mapped_column(String(80), nullable=False)
     account_last4: Mapped[str] = mapped_column(String(4), nullable=False)
     account_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    # Pending destination after a step-up-authorized change: payouts keep
+    # routing to the current subaccount until hold_until passes, then the
+    # pending fields promote (see payments.service.effective_payout).
+    pending_subaccount_code: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    pending_bank_name: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    pending_account_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    pending_account_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    hold_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pending_reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Owner-reported compromise kill switch: while set, no payment may route
+    # to this business's subaccount. Cleared only by an admin unfreeze.
+    payouts_frozen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    freeze_reason: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class PayoutStepUp(UUIDPrimaryKeyMixin, Base):
+    """One-time SMS code authorizing a single payout-account change.
+
+    Only the SHA-256 hash is stored; a new request supersedes (consumes) all
+    previous unconsumed codes for the same user+business. See
+    payments.service.request_payout_stepup / _consume_payout_stepup.
+    """
+
+    __tablename__ = "payout_stepups"
+    __table_args__ = (Index("ix_payout_stepups_user_business", "user_id", "business_id"),)
+
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    business_id: Mapped[str] = mapped_column(String(36), ForeignKey("businesses.id", ondelete="CASCADE"), nullable=False)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 

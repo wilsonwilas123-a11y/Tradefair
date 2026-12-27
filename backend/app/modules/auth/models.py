@@ -35,6 +35,14 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     phone_verified_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+    # Sensitive-change timestamps: a payout change shortly after a password
+    # reset or phone change demands extra step-up verification.
+    password_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    phone_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     # When this account accepted tracking (ads/analytics) consent. This, not
     # the phone number, is what unlocks full feature access — see
     # app/core/entitlements.py. NULL means consent was never given or was withdrawn.

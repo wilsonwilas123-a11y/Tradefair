@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import re
 from unittest.mock import ANY
 
 import httpx
@@ -70,10 +71,23 @@ async def _approved_order(client, phone="08040001101", quantity=4):
     return tok, base, th, bh, order
 
 
-async def _payout(client, base, th):
-    res = await client.put(f"{base}/payout-account", headers=th, json={"bank_code": "044", "account_number": "0123456789"})
+async def _payout(client, base, th, monkeypatch):
+    """Set a payout account the way the lifecycle now demands — verified-phone
+    step-up code, then (hold monkeypatched to 0) lazy promotion via GET."""
+    monkeypatch.setattr(get_settings(), "PAYOUT_CHANGE_HOLD_HOURS", 0)
+    sent: list[str] = []
+
+    async def fake_sms(phone: str, message: str) -> None:
+        sent.append(message)
+
+    monkeypatch.setattr("app.modules.payments.service.send_sms", fake_sms)
+    step = await client.post(f"{base}/payout-account/step-up", headers=th)
+    assert step.status_code == 200, step.text
+    code = re.search(r"use code (\d{6})", sent[-1]).group(1)
+    res = await client.put(f"{base}/payout-account", headers=th,
+                           json={"bank_code": "044", "account_number": "0123456789", "step_up_code": code})
     assert res.status_code == 200, res.text
-    return res.json()
+    return (await client.get(f"{base}/payout-account", headers=th)).json()
 
 
 async def test_payments_are_off_without_a_key_and_payout_account_never_keeps_the_number(client, fake, monkeypatch) -> None:
@@ -85,15 +99,19 @@ async def test_payments_are_off_without_a_key_and_payout_account_never_keeps_the
 
     assert (await client.put(f"{base}/payout-account", headers=th, json={"bank_code": "044", "account_number": "123"})).status_code == 422
     assert (await client.put(f"{base}/payout-account", headers=bh, json={"bank_code": "044", "account_number": "0123456789"})).status_code in (403, 404)
-    saved = await _payout(client, base, th)
-    assert saved == {"configured": True, "bank_name": "Access Bank", "account_last4": "6789", "account_name": "MAMA PUT"}
+    # A stolen session alone is no longer enough: no step-up code, no change.
+    assert (await client.put(f"{base}/payout-account", headers=th, json={"bank_code": "044", "account_number": "0123456789"})).status_code == 403
+    saved = await _payout(client, base, th, monkeypatch)
+    assert saved["configured"] is True and saved["bank_name"] == "Access Bank"
+    assert saved["account_last4"] == "6789" and saved["account_name"] == "MAMA PUT"
+    assert saved["pending"] is None and saved["frozen"] is False
     assert "0123456789" not in (await client.get(f"{base}/payout-account", headers=th)).text
     assert (await client.get("/api/v1/payments/banks", headers=bh)).json() == [{"code": "044", "name": "Access Bank"}]
 
 
-async def test_pay_before_completion_splits_the_fee_and_lands_on_the_invoice(client, fake) -> None:
+async def test_pay_before_completion_splits_the_fee_and_lands_on_the_invoice(client, fake, monkeypatch) -> None:
     tok, base, th, bh, order = await _approved_order(client)        # 4 x N50,000 = N200,000
-    await _payout(client, base, th)
+    await _payout(client, base, th, monkeypatch)
     started = await client.post(f"/api/v1/marketplace/orders/{order['id']}/pay", headers=bh)
     assert started.status_code == 201, started.text
     pay = started.json()
@@ -132,9 +150,9 @@ async def test_pay_before_completion_splits_the_fee_and_lands_on_the_invoice(cli
     assert seller_view[0]["ledger_status"] == "recorded"
 
 
-async def test_paying_after_completion_adds_to_the_existing_sale_and_verify_works(client, fake, session_factory) -> None:
+async def test_paying_after_completion_adds_to_the_existing_sale_and_verify_works(client, fake, monkeypatch, session_factory) -> None:
     tok, base, th, bh, order = await _approved_order(client, phone="08040002201", quantity=2)   # N100,000
-    await _payout(client, base, th)
+    await _payout(client, base, th, monkeypatch)
     await client.post(f"{base}/orders/{order['id']}/complete", headers=th, json={})
     assert (await client.get(f"{base}/debts", headers=th)).json()["receivables_total_minor"] == 10000000
 
@@ -161,7 +179,7 @@ async def test_paying_after_completion_adds_to_the_existing_sale_and_verify_work
     assert (await client.get("/api/v1/admin/payments/summary", headers=th)).status_code == 403
 
 
-async def test_cannot_pay_a_request_the_seller_has_not_approved(client, fake) -> None:
+async def test_cannot_pay_a_request_the_seller_has_not_approved(client, fake, monkeypatch) -> None:
     tok, biz, base, rice = await _seller(client, phone="08040003301")
     await _publish(client, tok, base, rice)
     await _go_public(client, tok, base)
@@ -169,7 +187,7 @@ async def test_cannot_pay_a_request_the_seller_has_not_approved(client, fake) ->
     buyer = await register_verified(client, phone="08040003302", email="e3@e.ng", full_name="Eager")
     bh = headers(buyer["access_token"])
     order = (await client.post("/api/v1/marketplace/orders", headers=bh, json={"lines": [{"listing_id": lid, "quantity": 2}]})).json()
-    await client.put(f"{base}/payout-account", headers=headers(tok), json={"bank_code": "044", "account_number": "0123456789"})
+    await _payout(client, base, headers(tok), monkeypatch)
     assert (await client.post(f"/api/v1/marketplace/orders/{order['id']}/pay", headers=bh)).status_code == 409
 
 

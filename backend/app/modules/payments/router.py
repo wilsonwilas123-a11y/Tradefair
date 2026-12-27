@@ -13,7 +13,7 @@ from app.core.attestation import (
     PAYOUT_ACCOUNT_ACTION,
     require_attestation,
 )
-from app.core.deps import BusinessContext, get_current_user, require_admin, require_business_access
+from app.core.deps import BusinessContext, get_current_session_id, get_current_user, require_admin, require_business_access
 from app.db.session import get_db
 from app.modules.auth.models import User
 from app.modules.payments import channels, opay, paystack, service
@@ -32,6 +32,11 @@ class PayoutIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     bank_code: str = Field(..., min_length=2, max_length=10, pattern=r"^[0-9A-Za-z-]+$")
     account_number: str = Field(..., pattern=r"^\d{10}$")  # NUBAN
+    # One-time SMS step-up code (payments.service.request_payout_stepup).
+    # Required in effect: the service refuses without a valid, unconsumed code.
+    step_up_code: str | None = Field(default=None, max_length=16)
+    # Re-confirmation demanded after a recent password reset / phone change.
+    password: str | None = Field(default=None, max_length=128)
 
 
 @router.get("/payments/banks")
@@ -42,8 +47,7 @@ async def banks(_: User = Depends(get_current_user)) -> list[dict[str, str]]:
 @router.get("/businesses/{business_id}/payout-account")
 async def get_payout(ctx: BusinessContext = Depends(require_business_access("financials:read")),
                      db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    row = await db.scalar(select(PayoutAccount).where(PayoutAccount.business_id == ctx.business.id))
-    return service.payout_out(row)
+    return await service.load_payout_out(db, ctx.business.id)
 
 
 @router.put("/businesses/{business_id}/payout-account")
@@ -57,7 +61,39 @@ async def put_payout(payload: PayoutIn, ctx: BusinessContext = Depends(require_b
     # under enforcement it demands its own fresh device-attestation grant
     # (a checkout grant does not transfer). No-op until ATTESTATION_REQUIRED.
     await require_attestation(db, user, PAYOUT_ACCOUNT_ACTION)
-    return await service.set_payout_account(db, ctx.business, payload.bank_code, payload.account_number)
+    return await service.set_payout_account(db, user, ctx.business, payload.bank_code, payload.account_number,
+                                                step_up_code=payload.step_up_code, password=payload.password)
+
+
+@router.post("/businesses/{business_id}/payout-account/step-up")
+async def request_payout_stepup(ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
+                                user: User = Depends(get_current_user),
+                                db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Send the one-time SMS code that authorizes a payout-account change.
+    Requires a verified phone; the code itself is verified (and burned) by
+    the PUT, not here."""
+    await require_service_access(db, user, "payout_account")
+    return await service.request_payout_stepup(db, user, ctx.business)
+
+
+@router.post("/businesses/{business_id}/payout-account/cancel-pending")
+async def cancel_pending_payout(ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
+                                user: User = Depends(get_current_user),
+                                db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await require_service_access(db, user, "payout_account")
+    return await service.cancel_pending_payout(db, user, ctx.business)
+
+
+@router.post("/businesses/{business_id}/payout-account/report-compromise")
+async def report_payout(ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
+                        user: User = Depends(get_current_user),
+                        session_id: str = Depends(get_current_session_id),
+                        db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """'This change wasn't me': freezes payouts, drops any pending change and
+    revokes every other session (the reporter's own device stays signed in).
+    Deliberately no attestation/age friction — the person reporting may be
+    locked out of their own device."""
+    return await service.report_payout_compromise(db, user, ctx.business, keep_session_id=session_id)
 
 
 @router.get("/businesses/{business_id}/payments")

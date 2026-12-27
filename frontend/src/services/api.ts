@@ -441,6 +441,21 @@ export interface PayoutAccount {
   bank_name?: string;
   account_last4?: string;
   account_name?: string | null;
+  // A step-up-authorized change inside its 48h hold: payouts still route to
+  // the configured account until effective_at.
+  pending?: {
+    bank_name: string;
+    account_last4: string;
+    account_name?: string | null;
+    effective_at: string;
+  } | null;
+  frozen?: boolean;
+}
+
+export interface PayoutStepUpRequest {
+  sent: boolean;
+  extra_verification_required: boolean;
+  expires_in_seconds: number;
 }
 
 export interface Perk {
@@ -2338,9 +2353,28 @@ class APIService {
   getPayoutAccount(businessId: string) {
     return this.call<PayoutAccount>(() => this.client.get(`/businesses/${businessId}/payout-account`));
   }
-  setPayoutAccount(businessId: string, bankCode: string, accountNumber: string) {
+  setPayoutAccount(businessId: string, bankCode: string, accountNumber: string,
+                     stepUpCode?: string, password?: string) {
     return this.call<PayoutAccount>(() =>
-      this.client.put(`/businesses/${businessId}/payout-account`, { bank_code: bankCode, account_number: accountNumber }),
+      this.client.put(`/businesses/${businessId}/payout-account`, {
+        bank_code: bankCode, account_number: accountNumber,
+        step_up_code: stepUpCode ?? null, password: password ?? null,
+      }),
+    );
+  }
+  requestPayoutStepUp(businessId: string) {
+    return this.call<PayoutStepUpRequest>(() =>
+      this.client.post(`/businesses/${businessId}/payout-account/step-up`, {}),
+    );
+  }
+  cancelPendingPayout(businessId: string) {
+    return this.call<PayoutAccount>(() =>
+      this.client.post(`/businesses/${businessId}/payout-account/cancel-pending`, {}),
+    );
+  }
+  reportPayoutCompromise(businessId: string) {
+    return this.call<{ frozen: boolean; sessions_revoked: number }>(() =>
+      this.client.post(`/businesses/${businessId}/payout-account/report-compromise`, {}),
     );
   }
   listPerks() {

@@ -152,6 +152,12 @@ class Settings(BaseSettings):
     # Login identifier rate limiting
     # Paystack (online payments). Unset means the pay routes answer 503, never a half-working flow.
     PAYSTACK_SECRET_KEY: str | None = None
+    # Payout-account change lifecycle: a changed destination sits pending
+    # for this many hours before payouts route to it (owner decision
+    # 2026-12-24: 48h). Recent credential changes tighten step-up further.
+    PAYOUT_CHANGE_HOLD_HOURS: int = 48
+    PAYOUT_STEPUP_RECENT_SENSITIVE_HOURS: int = 72
+    PAYOUT_HOLD_REMINDER_HOURS: int = 6
     PAYSTACK_BASE_URL: str = "https://api.paystack.co"
     # Self-serve seller ads: flat daily rate (minor units) x campaign days,
     # charged through the same billing checkout rails as subscriptions.

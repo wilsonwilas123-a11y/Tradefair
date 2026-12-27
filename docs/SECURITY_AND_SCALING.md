@@ -326,3 +326,50 @@ ciphertext at rest in the `.hbc`); it protects nothing at runtime — the
 decoder ships in the bundle. The clone-resistance story remains
 server-side attestation (docs/ATTESTATION_AND_SIGNING.md); this is a
 friction layer, not a secrecy boundary.
+
+---
+
+## Item 2 addendum (2026-12-27): payout-account change lifecycle
+
+Implemented and tested locally (branch `arena/9d185bdb-tradefair`):
+
+- **Step-up OTP:** payout-account changes require a one-time 6-digit SMS code
+  sent to the owner's *verified* phone (`POST .../payout-account/step-up`);
+  only its SHA-256 hash is stored (`payout_stepups`), codes are single-use
+  with attempt caps and resend/window throttles, and failures are one generic
+  403. Unverified phone → step-up and change refused (403).
+- **48h uniform hold:** the new destination (validated with Paystack at
+  request time) is stored *pending*; payouts keep routing to the current
+  subaccount until `hold_until`, then promote lazily (`effective_payout` in
+  `payments/service.py`, used by checkout and GET). First account included.
+  A repeat change replaces the pending destination and restarts the hold.
+- **Notification:** immediate SMS on change/cancel/report/promotion plus a
+  pre-expiry reminder (armed lazily on payout reads — no scheduler exists).
+  **Gap:** push/email notification infra does not exist in this repo; SMS is
+  the only working channel today. The owner decision asked for push/SMS/email
+  "where available" — push and email are not available yet.
+- **Cancel / report:** owner can cancel a pending change. "Report problem"
+  freezes payouts (`payouts_frozen_at`), drops any pending destination,
+  revokes every *other* session (`revoke_other_sessions`), and is audit-logged
+  (`SecurityEvent`); payments against a frozen business are refused (409).
+- **Recent-change tightening:** inside 72h of a password reset
+  (`users.password_changed_at`) or phone change (`users.phone_changed_at`),
+  the step-up additionally demands the account password.
+- **Support exception:** `POST /admin/businesses/{id}/payout-unfreeze`
+  (full admin incl. 2FA) clears a freeze; activating a pending destination
+  inside its hold additionally requires `override_hold` plus a logged,
+  approved `exception_reference` — written to the platform audit log either
+  way. There is no silent shortcut.
+- **Migration:** `_29` (pending/freeze columns, `payout_stepups`,
+  sensitive-change timestamps); verified up/down/up on a scratch database.
+- **Evidence:** `backend/tests/test_payout_change_lifecycle.py` (8 tests:
+  stolen-session refusal, code replay, unverified phone, old-account routing
+  during hold and new-account routing after, recent-reset password demand,
+  cancel/report-freeze/session-revoke, admin exception rules, 10-way
+  concurrent changes, duplicate webhook ×5 → one success). Full backend
+  suite **747 passed, 6 skipped**; frontend Jest **370/370**.
+
+Unverified: production SMS delivery (provider must be configured; step-up
+fails closed with 503 when unavailable in non-local envs), push/email
+channels (not built), reminder delivery timing beyond the lazy check,
+behaviour against a real Paystack account.

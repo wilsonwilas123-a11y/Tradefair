@@ -85,3 +85,16 @@ class MazeBlockOut(BaseModel):
     created_at: datetime
     expires_at: datetime | None
     unblocked_at: datetime | None
+
+
+class PayoutUnfreezeIn(BaseModel):
+    """Support unfreeze of a business's payouts after an owner compromise
+    report (or a mistaken freeze). Shortening the 48h hold additionally
+    requires override_hold plus the reference of a logged, approved
+    exception — there is intentionally no silent shortcut."""
+
+    model_config = ConfigDict(extra="forbid")
+    reason: str = Field(..., min_length=1, max_length=500)
+    activate_pending: bool = False
+    override_hold: bool = False
+    exception_reference: str | None = Field(default=None, max_length=120)

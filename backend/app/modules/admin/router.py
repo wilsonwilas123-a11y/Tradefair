@@ -13,10 +13,12 @@ from app.modules.admin.schemas import (
     FeatureSwitchOut,
     FeatureSwitchUpdate,
     MazeBlockOut,
+    PayoutUnfreezeIn,
     SecurityEventOut,
 )
 from app.modules.auth.models import User
 from app.modules.auth.service import admin_verify_parental_consent
+from app.modules.payments import service as payments_service
 
 router = APIRouter(prefix="/admin", tags=["Administration"])
 
@@ -152,3 +154,16 @@ async def unblock_maze_block(
     """Clear one auto-block (the until-unblocked escalation release)."""
     return MazeBlockOut.model_validate(
         await service.unblock_maze_block(db, actor, block_id))
+
+
+@router.post("/businesses/{business_id}/payout-unfreeze")
+async def unfreeze_business_payout(business_id: str, payload: PayoutUnfreezeIn,
+                                   actor: User = Depends(require_admin),
+                                   db: AsyncSession = Depends(get_db)) -> dict:
+    """Support unfreeze after an owner compromise report. Activating a pending
+    payout change inside its hold requires override_hold plus the reference
+    of a logged, approved exception; the action is audit-logged either way."""
+    return await payments_service.admin_unfreeze_payout(
+        db, actor, business_id, reason=payload.reason,
+        activate_pending=payload.activate_pending, override_hold=payload.override_hold,
+        exception_reference=payload.exception_reference)

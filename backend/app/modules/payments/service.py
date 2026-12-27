@@ -1,6 +1,8 @@
+import hashlib
+import hmac
 import logging
 import secrets
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from fastapi import HTTPException
@@ -9,12 +11,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import throttle
 from app.core.config import get_settings
-from app.core.time import utc_now
+from app.core.rate_limit import otp_request_limiter
+from app.core.security import verify_secret
+from app.core.sms import SmsDeliveryError, send_sms
+from app.core.time import as_utc, utc_now
+from app.modules.admin.models import SecurityEvent
 from app.modules.auth.models import User
 from app.modules.businesses.models import Business, BusinessMembership
 from app.modules.marketplace.models import Order, OrderStatus
 from app.modules.payments import channels, opay, paystack
-from app.modules.payments.models import Payment, PayoutAccount
+from app.modules.payments.models import Payment, PayoutAccount, PayoutStepUp
 from app.modules.trade import sales as trade_sales
 
 logger = logging.getLogger(__name__)
@@ -36,28 +42,300 @@ async def banks() -> list[dict[str, str]]:
     return [{"code": b["code"], "name": b["name"]} for b in data if isinstance(b, dict)]  # type: ignore[union-attr]
 
 
-async def set_payout_account(db: AsyncSession, business: Business, bank_code: str, account_number: str) -> dict[str, Any]:
+# ------------------------------------------------- payout-account lifecycle ----
+# Changing where money lands is the highest-value account-takeover target, so
+# a change is never instant: step-up SMS OTP to a verified phone (+ password
+# re-confirmation after recent credential changes), the new destination sits
+# pending through the hold while payouts keep routing to the current account,
+# immediate owner notification, and a compromise report that freezes payouts
+# and revokes sessions. Owner decisions 2026-12-24: 48h hold, uniform
+# (first account included), verified phone required for payout changes.
+
+_STEPUP_GENERIC = "Payout change confirmation failed. Request a new code and try again."
+
+
+def _iso(dt: datetime | None) -> str | None:
+    aware = as_utc(dt)
+    return aware.isoformat() if aware is not None else None
+
+
+def _recent_sensitive(user: User) -> bool:
+    """Password reset or phone change inside the recent window: step-up then
+    also demands the account password, so a hijacked session alone (even with
+    the new phone's SMS) cannot redirect payouts right after a pivot."""
+    settings = get_settings()
+    now = utc_now()
+    window = settings.PAYOUT_STEPUP_RECENT_SENSITIVE_HOURS * 3600
+    for ts in (user.password_changed_at, user.phone_changed_at):
+        aware = as_utc(ts)
+        if aware is not None and (now - aware).total_seconds() < window:
+            return True
+    return False
+
+
+async def _audit_payout(db: AsyncSession, reason: str, business_id: str, actor_id: str | None) -> None:
+    db.add(SecurityEvent(
+        reason=reason, method="PUT", path=f"/businesses/{business_id}/payout-account",
+        user_id=actor_id, ip_address="",
+    ))
+
+
+async def _notify_sms(phone: str | None, message: str) -> None:
+    """Best-effort owner notification. SMS is the only channel this backend
+    has (no email/push infra in-repo); a delivery failure never fails the
+    money operation itself."""
+    if not phone:
+        return
+    try:
+        await send_sms(phone, message)
+    except Exception:
+        logger.warning("payout notification SMS failed", exc_info=True)
+
+
+def _assert_verified_phone(user: User) -> None:
+    if not user.phone or not user.is_phone_verified:
+        raise HTTPException(403, "Verify your phone number before changing the payout account.")
+
+
+async def request_payout_stepup(db: AsyncSession, user: User, business: Business) -> dict[str, Any]:
+    """Issue a one-time SMS code authorizing a single payout-account change."""
+    settings = get_settings()
+    _assert_verified_phone(user)
+    now = utc_now()
+    latest = await db.scalar(
+        select(PayoutStepUp.created_at)
+        .where(PayoutStepUp.user_id == user.id, PayoutStepUp.business_id == business.id)
+        .order_by(PayoutStepUp.created_at.desc())
+        .limit(1)
+    )
+    latest_at = as_utc(latest)
+    if latest_at is not None:
+        elapsed = (now - latest_at).total_seconds()
+        if elapsed < settings.OTP_RESEND_SECONDS:
+            wait = int(settings.OTP_RESEND_SECONDS - elapsed) + 1
+            raise HTTPException(429, f"Please wait {wait} seconds before requesting another code.", headers={"Retry-After": str(wait)})
+    key = f"payout-stepup:{user.id}"
+    if not await otp_request_limiter.allow(key, settings.OTP_REQUESTS_PER_WINDOW, settings.OTP_REQUEST_WINDOW_SECONDS):
+        retry = await otp_request_limiter.retry_after(key, settings.OTP_REQUEST_WINDOW_SECONDS)
+        raise HTTPException(429, "Too many confirmation requests. Please try again later.", headers={"Retry-After": str(retry)})
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    try:
+        await send_sms(user.phone, f"TradeFair: use code {code} to confirm the payout account change for {business.name}. It expires in {settings.OTP_TTL_SECONDS // 60} minutes. If you did not request this, ignore this message and review your account security.")
+    except SmsDeliveryError:
+        raise HTTPException(503, "SMS verification is unavailable right now. Try again later.")
+    prior = await db.scalars(select(PayoutStepUp).where(
+        PayoutStepUp.user_id == user.id, PayoutStepUp.business_id == business.id,
+        PayoutStepUp.consumed_at.is_(None)))
+    for row in prior:
+        row.consumed_at = now
+    db.add(PayoutStepUp(
+        user_id=user.id, business_id=business.id,
+        code_hash=hashlib.sha256(code.encode()).hexdigest(),
+        expires_at=now + timedelta(seconds=settings.OTP_TTL_SECONDS),
+    ))
+    await db.commit()
+    return {"sent": True, "extra_verification_required": _recent_sensitive(user),
+            "expires_in_seconds": settings.OTP_TTL_SECONDS}
+
+
+async def _consume_payout_stepup(db: AsyncSession, user: User, business: Business,
+                                 code: str | None, password: str | None) -> None:
+    """Verify (and burn) the step-up code. Every failure is the same generic
+    403; wrong guesses increment attempts and burn the code at the cap."""
+    settings = get_settings()
+    generic = HTTPException(403, _STEPUP_GENERIC)
+    if not code:
+        raise generic
+    row = await db.scalar(
+        select(PayoutStepUp)
+        .where(PayoutStepUp.user_id == user.id, PayoutStepUp.business_id == business.id,
+               PayoutStepUp.consumed_at.is_(None))
+        .order_by(PayoutStepUp.created_at.desc())
+        .limit(1)
+        .with_for_update()
+    )
+    now = utc_now()
+    if row is None or row.attempts >= settings.OTP_MAX_ATTEMPTS or as_utc(row.expires_at) <= now:
+        raise generic
+    ok = hmac.compare_digest(hashlib.sha256(code.encode()).hexdigest(), row.code_hash)
+    if ok and _recent_sensitive(user):
+        ok = bool(password) and bool(user.password_hash) and verify_secret(password, user.password_hash)
+    if not ok:
+        row.attempts += 1
+        if row.attempts >= settings.OTP_MAX_ATTEMPTS:
+            row.consumed_at = now
+        await db.commit()
+        raise generic
+    row.consumed_at = now
+    await db.flush()
+
+
+async def set_payout_account(db: AsyncSession, user: User, business: Business, bank_code: str,
+                             account_number: str, step_up_code: str | None = None,
+                             password: str | None = None) -> dict[str, Any]:
+    """Queue a payout-destination change behind step-up + hold.
+
+    The new subaccount is created and validated with Paystack now, but stored
+    as *pending*: payouts keep routing to the current destination until
+    hold_until, then effective_payout() promotes it. A repeat change simply
+    replaces the pending destination and restarts the hold.
+    """
+    settings = get_settings()
+    _assert_verified_phone(user)
+    frozen_at = await db.scalar(select(PayoutAccount.payouts_frozen_at).where(PayoutAccount.business_id == business.id))
+    if frozen_at is not None:
+        raise HTTPException(409, "Payouts for this business are frozen. Contact support.")
+    await _consume_payout_stepup(db, user, business, step_up_code, password)
     data = await paystack.call("POST", "/subaccount", json={
         "business_name": business.name, "settlement_bank": bank_code, "account_number": account_number,
         # TradeFair's fee is taken per transaction (transaction_charge), so the percentage here is 0.
         "percentage_charge": 0})
-    row = await db.scalar(select(PayoutAccount).where(PayoutAccount.business_id == business.id))
+    row = await db.scalar(select(PayoutAccount).where(PayoutAccount.business_id == business.id).with_for_update())
     if row is None:
         row = PayoutAccount(business_id=business.id, subaccount_code="", bank_name="", account_last4="")
         db.add(row)
-    row.subaccount_code = data["subaccount_code"]
-    row.bank_name = data.get("settlement_bank") or bank_code
-    row.account_last4 = account_number[-4:]
-    row.account_name = data.get("account_name")
+        await db.flush()
+    if row.payouts_frozen_at is not None:
+        raise HTTPException(409, "Payouts for this business are frozen. Contact support.")
+    now = utc_now()
+    row.pending_subaccount_code = data["subaccount_code"]
+    row.pending_bank_name = data.get("settlement_bank") or bank_code
+    row.pending_account_last4 = account_number[-4:]
+    row.pending_account_name = data.get("account_name")
+    row.hold_until = now + timedelta(hours=settings.PAYOUT_CHANGE_HOLD_HOURS)
+    row.pending_reminded_at = None
+    await _audit_payout(db, "payout_account_change_requested", business.id, user.id)
     await db.commit()
+    await _notify_sms(user.phone, f"TradeFair: a payout account change was requested for {business.name}. New account ending {row.pending_account_last4} takes effect {_iso(row.hold_until)}; until then payouts still go to your current account. If this was not you, open TradeFair immediately and use Report problem in Payout settings.")
     return payout_out(row)
 
 
 def payout_out(row: PayoutAccount | None) -> dict[str, Any]:
     if row is None:
-        return {"configured": False}
-    return {"configured": True, "bank_name": row.bank_name, "account_last4": row.account_last4,
-            "account_name": row.account_name}
+        return {"configured": False, "bank_name": "", "account_last4": "", "account_name": None,
+                "pending": None, "frozen": False}
+    configured = bool(row.subaccount_code)
+    return {
+        "configured": configured,
+        "bank_name": row.bank_name if configured else "",
+        "account_last4": row.account_last4 if configured else "",
+        "account_name": row.account_name if configured else None,
+        "pending": (
+            {"bank_name": row.pending_bank_name, "account_last4": row.pending_account_last4,
+             "account_name": row.pending_account_name, "effective_at": _iso(row.hold_until)}
+            if row.pending_subaccount_code else None
+        ),
+        "frozen": row.payouts_frozen_at is not None,
+    }
+
+
+async def effective_payout(db: AsyncSession, business_id: str) -> tuple[str | None, bool, PayoutAccount | None]:
+    """The destination payouts may route to *now*: (subaccount_code, frozen, row).
+
+    Applies lazy pending promotion once the hold passes, and arms the
+    pre-expiry reminder once. Flushes only — the caller commits (start_payment
+    commits its Payment in the same transaction; the GET endpoint commits).
+    """
+    settings = get_settings()
+    row = await db.scalar(select(PayoutAccount).where(PayoutAccount.business_id == business_id).with_for_update())
+    if row is None:
+        return None, False, None
+    if row.payouts_frozen_at is not None:
+        return None, True, row
+    event: str | None = None
+    now = utc_now()
+    if row.pending_subaccount_code and row.hold_until is not None:
+        hold_until = as_utc(row.hold_until)
+        if hold_until <= now:
+            row.subaccount_code = row.pending_subaccount_code
+            row.bank_name = row.pending_bank_name or ""
+            row.account_last4 = row.pending_account_last4 or ""
+            row.account_name = row.pending_account_name
+            row.pending_subaccount_code = None
+            row.pending_bank_name = None
+            row.pending_account_last4 = None
+            row.pending_account_name = None
+            row.hold_until = None
+            row.pending_reminded_at = None
+            event = "promoted"
+        elif row.pending_reminded_at is None and (hold_until - now).total_seconds() <= settings.PAYOUT_HOLD_REMINDER_HOURS * 3600:
+            row.pending_reminded_at = now
+            event = "reminder"
+    if event:
+        actor = await _seller_actor(db, business_id)
+        await _audit_payout(db, f"payout_account_{event}", business_id, actor.id if actor else None)
+        await db.flush()
+        if actor is not None:
+            if event == "promoted":
+                await _notify_sms(actor.phone, "TradeFair: your new payout account is now active. Future payouts will settle there.")
+            else:
+                await _notify_sms(actor.phone, f"TradeFair: your payout account change for this business takes effect {_iso(row.hold_until)}. If you did not request it, open Payout settings and tap Report problem before then.")
+    return (row.subaccount_code or None), False, row
+
+
+async def load_payout_out(db: AsyncSession, business_id: str) -> dict[str, Any]:
+    """GET helper: apply due promotion/reminder, commit it, shape the row."""
+    _code, _frozen, row = await effective_payout(db, business_id)
+    await db.commit()
+    return payout_out(row)
+
+
+async def _seller_actor(db: AsyncSession, business_id: str) -> User | None:
+    """Owner of the business (promotion/reminder recipient); falls back to any
+    active member so the notification still reaches a person with access."""
+    membership = await db.scalar(
+        select(BusinessMembership)
+        .where(BusinessMembership.business_id == business_id, BusinessMembership.status == "active")
+        .order_by(BusinessMembership.role != "owner", BusinessMembership.created_at)
+        .limit(1)
+    )
+    if membership is None:
+        return None
+    return await db.get(User, membership.user_id)
+
+
+def _clear_pending(row: PayoutAccount) -> None:
+    row.pending_subaccount_code = None
+    row.pending_bank_name = None
+    row.pending_account_last4 = None
+    row.pending_account_name = None
+    row.hold_until = None
+    row.pending_reminded_at = None
+
+
+async def cancel_pending_payout(db: AsyncSession, user: User, business: Business) -> dict[str, Any]:
+    """Owner cancels their own pending change (e.g. mistyped account)."""
+    row = await db.scalar(select(PayoutAccount).where(PayoutAccount.business_id == business.id).with_for_update())
+    if row is None or not row.pending_subaccount_code:
+        raise HTTPException(409, "There is no pending payout account change to cancel.")
+    _clear_pending(row)
+    await _audit_payout(db, "payout_account_change_cancelled", business.id, user.id)
+    await db.commit()
+    await _notify_sms(user.phone, f"TradeFair: the pending payout account change for {business.name} was cancelled. Your current payout account is unchanged.")
+    return payout_out(row)
+
+
+async def report_payout_compromise(db: AsyncSession, user: User, business: Business,
+                                   keep_session_id: str | None = None) -> dict[str, Any]:
+    """Owner reports 'this change wasn't me': freeze payouts, drop any
+    pending destination, revoke every other session, pending review."""
+    from app.modules.auth.service import revoke_other_sessions
+
+    row = await db.scalar(select(PayoutAccount).where(PayoutAccount.business_id == business.id).with_for_update())
+    if row is None:
+        row = PayoutAccount(business_id=business.id, subaccount_code="", bank_name="", account_last4="")
+        db.add(row)
+        await db.flush()
+    row.payouts_frozen_at = utc_now()
+    row.freeze_reason = "reported_by_owner"
+    _clear_pending(row)
+    await _audit_payout(db, "payout_compromise_reported", business.id, user.id)
+    await db.commit()
+    revoked = await revoke_other_sessions(db, user.id, keep_session_id)
+    logger.warning("payout compromise reported for business %s by user %s (%d sessions revoked)",
+                   business.id, user.id, revoked)
+    await _notify_sms(user.phone, f"TradeFair: payouts for {business.name} are frozen after your report and your other sessions were signed out. Support will review; payouts stay frozen until then.")
+    return {"frozen": True, "sessions_revoked": revoked}
 
 
 # --------------------------------------------------------------- buyer: pay ----
@@ -73,6 +351,46 @@ def _payment_out(p: Payment) -> dict[str, Any]:
             "fee_minor": p.fee_minor, "status": p.status, "channel": p.channel, "provider": p.provider,
             "settlement": channels.settlement_for(p.provider),
             "ledger_status": p.ledger_status, "created_at": p.created_at, "paid_at": p.paid_at}
+
+
+async def admin_unfreeze_payout(db: AsyncSession, actor: User, business_id: str, *, reason: str,
+                                activate_pending: bool, override_hold: bool,
+                                exception_reference: str | None) -> dict[str, Any]:
+    """Support action: clear a compromise freeze, optionally activating the
+    pending destination. Shortening the hold is possible only under a logged,
+    approved exception — the reference is mandatory and everything lands in
+    the platform audit log. There is no silent shortcut."""
+    from app.modules.admin.service import append_audit
+
+    if await db.get(Business, business_id) is None:
+        raise HTTPException(404, "Business not found.")
+    if override_hold and not (exception_reference and exception_reference.strip()):
+        raise HTTPException(400, "Shortening the payout hold requires the reference of a logged, approved exception.")
+    row = await db.scalar(select(PayoutAccount).where(PayoutAccount.business_id == business_id).with_for_update())
+    if row is None:
+        raise HTTPException(409, "No payout account exists for this business.")
+    activated = False
+    if activate_pending and row.pending_subaccount_code:
+        hold_until = as_utc(row.hold_until)
+        if hold_until is not None and hold_until > utc_now() and not override_hold:
+            raise HTTPException(409, "A payout change is still inside its hold. Shortening it requires override_hold with an approved exception reference.")
+        row.subaccount_code = row.pending_subaccount_code
+        row.bank_name = row.pending_bank_name or ""
+        row.account_last4 = row.pending_account_last4 or ""
+        row.account_name = row.pending_account_name
+        _clear_pending(row)
+        activated = True
+    was_frozen = row.payouts_frozen_at is not None
+    row.payouts_frozen_at = None
+    row.freeze_reason = None
+    await append_audit(db, actor, action="payout_unfreeze", entity_type="business",
+                       entity_id=business_id,
+                       detail={"reason": reason, "activate_pending": activate_pending,
+                               "override_hold": override_hold,
+                               "exception_reference": exception_reference,
+                               "was_frozen": was_frozen, "activated_pending": activated})
+    await db.commit()
+    return {"business_id": business_id, "frozen": False, "pending_activated": activated}
 
 
 async def start_payment(db: AsyncSession, buyer: User, order_id: str,
@@ -104,8 +422,10 @@ async def start_payment(db: AsyncSession, buyer: User, order_id: str,
         raise HTTPException(409, "A payment checkout is already in progress.")
     # Both rails need to know the seller's bank: Paystack to route the split, and OPay because the
     # money arrives with TradeFair and someone has to be paid out.
-    account = await db.scalar(select(PayoutAccount).where(PayoutAccount.business_id == order.business_id))
-    if account is None:
+    subaccount_code, frozen, _account_row = await effective_payout(db, order.business_id)
+    if frozen:
+        raise HTTPException(409, "Online payments are unavailable for this seller right now.")
+    if not subaccount_code:
         raise HTTPException(409, "This seller has not set up online payments. Arrange payment with them directly.")
     key = f"pay:{buyer.id}"
     if wait := await throttle.retry_after(db, key):
@@ -130,7 +450,7 @@ async def start_payment(db: AsyncSession, buyer: User, order_id: str,
     email = buyer.email or f"{(buyer.phone or buyer.id).lstrip('+')}@pay.tradefair.app"
     data = await paystack.call("POST", "/transaction/initialize", json={
         "email": email, "amount": due, "currency": order.currency, "reference": reference,
-        "subaccount": account.subaccount_code,
+        "subaccount": subaccount_code,
         "transaction_charge": fee,       # flat amount to TradeFair; the rest settles to the seller
         "bearer": "subaccount",          # the seller's side bears Paystack's processing fee
         "metadata": {"order_id": order.id, "order_number": order.order_number, "payment_id": payment.id}})

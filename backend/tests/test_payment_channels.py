@@ -60,9 +60,9 @@ def opay_provider(monkeypatch):
     return calls
 
 
-async def test_a_channel_with_no_credentials_is_not_offered(client, paystack_fake) -> None:
+async def test_a_channel_with_no_credentials_is_not_offered(client, paystack_fake, monkeypatch) -> None:
     tok, base, th, bh, order = await _approved_order(client, phone="08060001201")
-    await _payout(client, base, th)
+    await _payout(client, base, th, monkeypatch)
     listed = (await client.get(f"/api/v1/marketplace/orders/{order['id']}/payment-channels", headers=bh)).json()
     assert [c["id"] for c in listed["items"]] == ["paystack"]           # OPay is not configured
     assert listed["items"][0]["settlement"] == "at_source"
@@ -102,9 +102,9 @@ async def test_the_signature_covers_the_canonically_ordered_body(client, opay_re
 
 
 async def test_opay_checkout_returns_the_providers_link_and_says_who_holds_the_money(
-        client, opay_ready, opay_provider) -> None:
+        client, opay_ready, opay_provider, monkeypatch) -> None:
     tok, base, th, bh, order = await _approved_order(client, phone="08060001202")
-    await _payout(client, base, th)
+    await _payout(client, base, th, monkeypatch)
     listed = (await client.get(f"/api/v1/marketplace/orders/{order['id']}/payment-channels", headers=bh)).json()
     assert [c["id"] for c in listed["items"]] == ["paystack", "opay"]
     assert listed["items"][1]["settlement"] == "remit_by_tradefair"
@@ -133,9 +133,9 @@ async def test_opay_checkout_returns_the_providers_link_and_says_who_holds_the_m
     assert "0123456789" not in json.dumps(body)                         # the seller's account never travels
 
 
-async def test_an_opay_payment_is_only_credited_by_a_signed_matching_callback(client, opay_ready, opay_provider) -> None:
+async def test_an_opay_payment_is_only_credited_by_a_signed_matching_callback(client, opay_ready, opay_provider, monkeypatch) -> None:
     tok, base, th, bh, order = await _approved_order(client, phone="08060001203")
-    await _payout(client, base, th)
+    await _payout(client, base, th, monkeypatch)
     pay = (await client.post(f"/api/v1/marketplace/orders/{order['id']}/pay", headers=bh,
                              json={"channel": "opay"})).json()
     ref = pay["reference"]
@@ -182,9 +182,9 @@ async def test_an_opay_payment_is_only_credited_by_a_signed_matching_callback(cl
     assert "Payment cancelled" in (await client.get(f"/api/v1/checkout/opay/cancel/{ref}", headers=bh)).text
 
 
-async def test_verify_does_not_ask_paystack_about_an_opay_payment(client, opay_ready, opay_provider, paystack_fake) -> None:
+async def test_verify_does_not_ask_paystack_about_an_opay_payment(client, opay_ready, opay_provider, paystack_fake, monkeypatch) -> None:
     tok, base, th, bh, order = await _approved_order(client, phone="08060001204")
-    await _payout(client, base, th)
+    await _payout(client, base, th, monkeypatch)
     pay = (await client.post(f"/api/v1/marketplace/orders/{order['id']}/pay", headers=bh, json={"channel": "opay"})).json()
     assert (await client.post("/api/v1/marketplace/payments/TFP-nope/verify", headers=bh)).status_code == 404
     out = (await client.post(f"/api/v1/marketplace/payments/{pay['reference']}/verify", headers=bh)).json()

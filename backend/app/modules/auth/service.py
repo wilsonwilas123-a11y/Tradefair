@@ -554,6 +554,8 @@ async def verify_phone_link_otp(
     user.phone = payload.phone
     user.is_phone_verified = True
     user.phone_verified_at = now
+    if was_verified and previous_phone != payload.phone:
+        user.phone_changed_at = now
     _clear_phone_otp(user)
     # A verified phone change recalculates eligibility immediately and records
     # both the previous number and the resulting tier: +234 <-> international
@@ -738,6 +740,7 @@ async def confirm_password_reset(
         )
 
     user.password_hash = hash_secret(payload.new_password)
+    user.password_changed_at = utc_now()
     user.password_reset_hash = None
     user.password_reset_expires_at = None
     user.password_reset_attempts = 0
@@ -891,6 +894,21 @@ async def revoke_all_sessions(db: AsyncSession, user_id: str) -> int:
     count = 0
     for s in sessions:
         if s.revoked_at is None:
+            s.revoked_at = now
+            count += 1
+    await db.commit()
+    return count
+
+
+async def revoke_other_sessions(db: AsyncSession, user_id: str, keep_session_id: str | None) -> int:
+    """Revoke every session except one (the caller's own, when reported).
+    Used by the payout-compromise report: a victim reporting from their own
+    device keeps that session while every other device is signed out."""
+    sessions = await list_user_sessions(db, user_id)
+    now = utc_now()
+    count = 0
+    for s in sessions:
+        if s.revoked_at is None and s.id != keep_session_id:
             s.revoked_at = now
             count += 1
     await db.commit()

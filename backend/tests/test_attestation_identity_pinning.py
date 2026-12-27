@@ -163,11 +163,32 @@ async def test_rebuilt_clone_never_gets_grant_or_route(
 
     monkeypatch.setattr(payments_service.paystack, "call", _fake_paystack_call)
     monkeypatch.setattr(get_settings(), "PAYSTACK_SECRET_KEY", "sk_test_x")
+    # The gate is cleared, so the request now reaches the payout lifecycle:
+    # without the SMS step-up code it is refused there (changed-account
+    # hardening) and no row is written.
     resp = await client.put(payout_path, headers=tok, json=payout_body)
+    assert resp.status_code == 403, resp.text
+    async with session_factory() as db:
+        assert await db.scalar(select(PayoutAccount)) is None
+    # With a valid step-up code the route completes (200 proves attestation
+    # was the only gate standing in the way; step-up is the new second lock):
+    # the destination is queued pending behind the hold.
+    sent: list[str] = []
+
+    async def _capture_sms(phone: str, message: str) -> None:
+        sent.append(message)
+
+    monkeypatch.setattr(payments_service, "send_sms", _capture_sms)
+    step = await client.post(f"{payout_path}/step-up", headers=tok)
+    assert step.status_code == 200, step.text
+    import re as _re
+    code = _re.search(r"use code (\d{6})", sent[-1]).group(1)
+    resp = await client.put(payout_path, headers=tok, json={**payout_body, "step_up_code": code})
     assert resp.status_code == 200, resp.text
     async with session_factory() as db:
         row = await db.scalar(select(PayoutAccount))
-        assert row is not None and row.account_last4 == "6789"
+        assert row is not None and row.pending_subaccount_code == "ACCT_test"
+        assert row.pending_account_last4 == "6789"
 
     # 4) Pin removed from config: even the official identity fails closed
     #    rather than degrading to generic token validity. (Fresh action
