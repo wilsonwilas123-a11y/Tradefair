@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View, Platform } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View, Platform } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { StackActions } from '@react-navigation/native';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
@@ -13,7 +13,7 @@ import { useAuthTokens, type AuthTokens } from '@theme/auth-tokens';
 import { useResponsive } from '@utils/scaling';
 import type { LoginCredentials, LoginIdentifierType } from '@services/api';
 import { AuthLayout } from './AuthLayout';
-import { GoogleLogo } from './AuthShared';
+import { FormBanner, GoogleLogo } from './AuthShared';
 import { AgeAssuranceNotice } from './AgeAssuranceNotice';
 
 
@@ -47,6 +47,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState<'google' | 'apple' | null>(null);
+  const [formError, setFormError] = useState<{ title: string; message: string } | null>(null);
 
   const buildPhoneNumber = useCallback((raw: string): string => {
     const compact = raw.replace(/[\s\-()]/g, '');
@@ -122,6 +123,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
     const raw = identifier.trim();
 
+    setFormError(null);
     setLoading(true);
     try {
       await onLogin({
@@ -133,7 +135,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
     } catch (error: unknown) {
       // API failures only. Field problems are shown inline under the field.
       const message = error instanceof Error ? error.message : 'Check your details and try again.';
-      Alert.alert('Login failed', message);
+      setFormError({ title: 'Sign-in failed', message });
     } finally {
       setLoading(false);
     }
@@ -141,19 +143,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
   const runOAuth = async (provider: 'google' | 'apple') => {
     const action = provider === 'google' ? onGoogleLogin : onAppleLogin;
+    const providerName = provider === 'google' ? 'Google' : 'Apple';
     if (!action) {
-      Alert.alert(
-        'Coming soon',
-        `${provider === 'google' ? 'Google' : 'Apple'} sign-in is not configured yet.`,
-      );
+      setFormError({
+        title: 'Coming soon',
+        message: `${providerName} sign-in is not configured yet. Use your password for now.`,
+      });
       return;
     }
+    setFormError(null);
     setOauthLoading(provider);
     try {
       await action();
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Please try again.';
-      Alert.alert(`${provider === 'google' ? 'Google' : 'Apple'} sign-in failed`, message);
+      setFormError({ title: `${providerName} sign-in failed`, message });
     } finally {
       setOauthLoading(null);
     }
@@ -166,7 +170,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         onPress={() =>
           navigation.dispatch(StackActions.replace(isBuyer ? 'BuyerSignup' : 'Signup'))
         }
-        hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+        accessibilityRole="link"
+        hitSlop={{ top: 12, bottom: 12, left: 8, right: 8 }}
       >
         <Text style={styles.footerLink}>Get started free</Text>
       </TouchableOpacity>
@@ -187,6 +192,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         footer={footer}
       >
         <View style={styles.form} testID="login-form">
+          {formError && <FormBanner tone="error" title={formError.title} message={formError.message} />}
           {/* AnimatedInput renders the error under the field by itself.
               Do NOT add another <Text> for it here or it shows twice. */}
           <AnimatedInput
@@ -198,6 +204,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               setIdentifier(text);
               if (mode !== 'business_name') setMode(text.includes('@') ? 'email' : 'phone');
               setIdentifierError(undefined);
+              setFormError(null);
             }}
             keyboardType={
               'default'
@@ -219,10 +226,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             }
           />
           <View style={styles.methodLinks}>
-            {mode === 'phone' && <TouchableOpacity onPress={() => setCountryPickerVisible(true)} accessibilityRole="button">
+            {mode === 'phone' && <TouchableOpacity onPress={() => setCountryPickerVisible(true)} accessibilityRole="button"
+              accessibilityLabel={`Country code +${dialCode}. Change country`} style={styles.methodButton}>
               <Text style={styles.methodLink}>{getEmojiFlag(countryCode)} +{dialCode}</Text>
             </TouchableOpacity>}
-            {!isBuyer && <TouchableOpacity accessibilityRole="button" onPress={() => handleModeChange(mode === 'business_name' ? 'phone' : 'business_name')}>
+            {!isBuyer && <TouchableOpacity accessibilityRole="button" style={[styles.methodButton, styles.methodButtonEnd]} onPress={() => handleModeChange(mode === 'business_name' ? 'phone' : 'business_name')}>
               <Text style={styles.methodLink}>{mode === 'business_name' ? 'Use phone or email' : 'Use business name'}</Text>
             </TouchableOpacity>}
           </View>
@@ -255,7 +263,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <View style={styles.passwordBlock}>
           <AnimatedInput
             label="Password"
-            labelAction={<TouchableOpacity onPress={() => navigation.navigate('ForgotPassword')} accessibilityRole="button" hitSlop={8}>
+            labelAction={<TouchableOpacity onPress={() => navigation.navigate('ForgotPassword')} accessibilityRole="link" hitSlop={12}>
               <Text style={styles.forgotText}>Forgot password?</Text>
             </TouchableOpacity>}
             value={password}
@@ -264,6 +272,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             onChangeText={(text: string) => {
               setPassword(text);
               setPasswordError(undefined);
+              setFormError(null);
             }}
             secureTextEntry={!showPassword}
             autoCapitalize="none"
@@ -300,6 +309,8 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             style={[styles.primaryButton, loading && styles.disabled]}
             onPress={handleLogin}
             disabled={loading}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: loading, busy: loading }}
             activeOpacity={0.82}
             testID="signin-button"
           >
@@ -322,6 +333,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               style={styles.socialButton}
               onPress={() => runOAuth('google')}
               disabled={oauthLoading !== null}
+              accessibilityRole="button"
+              accessibilityLabel="Continue with Google"
+              accessibilityState={{ disabled: oauthLoading !== null, busy: oauthLoading === 'google' }}
               activeOpacity={0.8}
             >
               <GoogleLogo size={scaleFont(17)} />
@@ -334,6 +348,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 style={styles.socialButton}
                 onPress={() => runOAuth('apple')}
                 disabled={oauthLoading !== null}
+                accessibilityRole="button"
+                accessibilityLabel="Continue with Apple"
+                accessibilityState={{ disabled: oauthLoading !== null, busy: oauthLoading === 'apple' }}
                 activeOpacity={0.8}
               >
                 <Ionicons name="logo-apple" size={scaleFont(17)} color={authTokens.colors.textPrimary} />
@@ -374,8 +391,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
 const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
   form: { gap: 20 },
-  methodLinks: { flexDirection: 'row', justifyContent: 'space-between', marginTop: -14 },
-  methodLink: { color: authTokens.colors.textLink, fontSize: 12, fontWeight: '600' },
+  methodLinks: { flexDirection: 'row', justifyContent: 'space-between', marginTop: -20, marginBottom: -8 },
+  methodButton: { minHeight: 44, justifyContent: 'center', paddingRight: 8 },
+  methodButtonEnd: { marginLeft: 'auto', paddingRight: 0, paddingLeft: 8 },
+  methodLink: { color: authTokens.colors.textLink, fontSize: 14, fontWeight: '600' },
   modeRow: {
     flexDirection: 'row',
     gap: 6,

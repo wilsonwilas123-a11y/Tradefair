@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
 import CountryPicker, {
@@ -12,6 +12,7 @@ import { useAuthTokens, type AuthTokens } from '@theme/auth-tokens';
 import { useResponsive } from '@utils/scaling';
 import { AuthLayout } from './AuthLayout';
 import { goBackSafe } from './authBack';
+import { FormBanner } from './AuthShared';
 
 
 interface ForgotPasswordScreenProps {
@@ -46,6 +47,8 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
   const [code, setCode] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmError, setConfirmError] = useState<string | undefined>(undefined);
+  const [sendError, setSendError] = useState<string | undefined>(undefined);
+  const [resetDone, setResetDone] = useState(false);
 
   const handleModeChange = useCallback((nextMode: 'phone' | 'email') => {
     setMode(nextMode);
@@ -112,13 +115,14 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
     // way Login sends them. Before, the raw "0801..." text was sent as typed.
     const target = mode === 'phone' ? buildPhoneNumber(raw) : raw;
 
+    setSendError(undefined);
     setLoading(true);
     try {
       await onForgotPassword(target, mode, countryCode);
       setSentTo(target);
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Could not send the reset code. Please try again.';
-      Alert.alert('Failed to send', message);
+      setSendError(message);
     } finally {
       setLoading(false);
     }
@@ -136,9 +140,7 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
     setLoading(true);
     try {
       await onConfirmReset(sentTo, mode, code.trim(), newPassword, countryCode);
-      Alert.alert('Password updated', 'Sign in with your new password.', [
-        { text: 'OK', onPress: () => goBackSafe(navigation, 'Login') },
-      ]);
+      setResetDone(true);
     } catch (error: unknown) {
       setConfirmError(error instanceof Error ? error.message : 'Could not reset the password.');
     } finally {
@@ -149,7 +151,8 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
   const footer = (
     <TouchableOpacity
       onPress={() => goBackSafe(navigation, 'Login')}
-      hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+      accessibilityRole="link"
+      hitSlop={{ top: 12, bottom: 12, left: 8, right: 8 }}
     >
       <Text style={styles.footerLink}>Back to sign in</Text>
     </TouchableOpacity>
@@ -164,8 +167,23 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
         subtitle="Enter your phone or email and we'll send you a code to reset your password."
         footer={footer}
       >
-        {sentTo ? (
+        {resetDone ? (
+          <View style={styles.form} testID="reset-done">
+            <FormBanner tone="success" title="Password updated" message="Sign in with your new password." />
+            <TouchableOpacity
+              style={styles.primaryButton}
+              onPress={() => goBackSafe(navigation, 'Login')}
+              accessibilityRole="button"
+              activeOpacity={0.82}
+              testID="back-to-login-button"
+            >
+              <Text style={styles.primaryButtonText}>Back to sign in</Text>
+              <Ionicons name="arrow-forward" size={scaleFont(16)} color={authTokens.colors.buttonPrimaryText} />
+            </TouchableOpacity>
+          </View>
+        ) : sentTo ? (
           <View style={styles.form} testID="confirm-form">
+            <FormBanner tone="success" title="Code sent" message={`We sent a reset code to ${sentTo}.`} />
             <AnimatedInput
               label="Reset code"
               value={code}
@@ -192,6 +210,8 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
               style={[styles.primaryButton, loading && styles.disabled]}
               onPress={handleConfirm}
               disabled={loading}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: loading, busy: loading }}
               activeOpacity={0.82}
               testID="confirm-reset-button"
             >
@@ -200,6 +220,7 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
           </View>
         ) : (
         <View style={styles.form} testID="forgot-form">
+          {sendError && <FormBanner tone="error" title="Couldn't send the code" message={sendError} />}
           <View style={styles.modeRow} accessibilityRole="tablist">
             {(['phone', 'email'] as const).map((option) => {
               const selected = mode === option;
@@ -210,7 +231,7 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
                   style={[styles.modePill, selected && styles.modePillSelected]}
                   onPress={() => handleModeChange(option)}
                   activeOpacity={0.75}
-                  accessibilityRole="button"
+                  accessibilityRole="tab"
                   accessibilityState={{ selected }}
                 >
                   <Text
@@ -279,6 +300,8 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
             style={[styles.primaryButton, loading && styles.disabled]}
             onPress={handleSubmit}
             disabled={loading}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: loading, busy: loading }}
             activeOpacity={0.82}
             testID="reset-button"
           >

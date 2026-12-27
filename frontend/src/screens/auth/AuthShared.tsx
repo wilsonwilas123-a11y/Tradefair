@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import Svg, { Circle, Path, Rect } from 'react-native-svg';
 import { fontFamily, useTradeFairColors } from '@theme';
-import { authTokens } from '@theme/auth-tokens';
+import { authTokens, useAuthTokens } from '@theme/auth-tokens';
 
 /** Legacy palette — maps to authTokens for backward compatibility */
 export const authPalette = {
@@ -78,6 +78,35 @@ export const AuthBrandHeader: React.FC<AuthBrandHeaderProps> = ({ onLogoPress })
   );
 };
 
+interface FormBannerProps {
+  tone: 'error' | 'success';
+  title: string;
+  message?: string;
+}
+
+/** Inline status message. Alert.alert is a no-op on web, so auth feedback must render in the form. */
+export const FormBanner: React.FC<FormBannerProps> = ({ tone, title, message }) => {
+  const tokens = useAuthTokens();
+  const color = tone === 'error' ? tokens.colors.textError : tokens.colors.green;
+  return (
+    <View
+      accessibilityRole="alert"
+      accessibilityLiveRegion="polite"
+      style={[styles.banner, { borderColor: color + '55', backgroundColor: color + '14' }]}
+    >
+      <Ionicons
+        name={tone === 'error' ? 'alert-circle-outline' : 'checkmark-circle-outline'}
+        size={18}
+        color={color}
+      />
+      <View style={styles.bannerCopy}>
+        <Text style={[styles.bannerTitle, { color }]}>{title}</Text>
+        {message ? <Text style={[styles.bannerMessage, { color: tokens.colors.textPrimary }]}>{message}</Text> : null}
+      </View>
+    </View>
+  );
+};
+
 interface GoogleLogoProps {
   size?: number;
 }
@@ -104,6 +133,18 @@ export const GoogleLogo: React.FC<GoogleLogoProps> = ({ size = 20 }) => (
 );
 
 const styles = StyleSheet.create({
+  banner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  bannerCopy: { flex: 1, minWidth: 0, gap: 2 },
+  bannerTitle: { fontFamily: fontFamily.body, fontSize: 14, lineHeight: 20, fontWeight: '700' },
+  bannerMessage: { fontFamily: fontFamily.body, fontSize: 14, lineHeight: 20 },
   brandHeader: {
     paddingHorizontal: authTokens.spacing.screenPadding,
     paddingVertical: 14,
