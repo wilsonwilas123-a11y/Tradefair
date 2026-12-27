@@ -23,6 +23,7 @@ import {
 } from './outbox';
 import { logRecEvent } from './reclog';
 import { readThrough } from './cache';
+import { pullChanges, type SyncChangesPage, type SyncPullResult } from './syncFeed';
 import {
   MULTIPART_BODY_MARKER,
   canonicalQueryFromPairs,
@@ -2948,6 +2949,39 @@ class APIService {
 
   cachedDebts(businessId: string) {
     return readThrough('debts', businessId, null as DebtsSummary | null, () => this.getDebts(businessId));
+  }
+
+  /**
+   * One page of the Stage 6 change feed (docs/OFFLINE_SYNC.md). The signing
+   * interceptor applies as to any other GET; the cursor is opaque and is only
+   * ever handed back, never constructed here.
+   */
+  async getSyncChanges(
+    businessId: string,
+    cursor?: string,
+    limit = 100,
+  ): Promise<APIResponse<SyncChangesPage>> {
+    try {
+      const response = await this.client.get(`/businesses/${businessId}/sync/changes`, {
+        params: { ...(cursor ? { cursor } : {}), limit },
+      });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /**
+   * Pull the change feed for a business and drop every local cache it makes
+   * stale (see services/syncFeed.ts for the cursor rules). Scoped to the
+   * signed-in account: two traders sharing a handset must not resume each
+   * other's feed position. Never throws.
+   */
+  async pullBusinessChanges(businessId: string): Promise<SyncPullResult> {
+    return pullChanges(businessId, {
+      scope: this.actorId ? `user:${this.actorId}` : 'account',
+      fetcher: (bid, cursor, limit) => this.getSyncChanges(bid, cursor, limit),
+    });
   }
 
   async createSale(businessId: string, body: SaleBody): Promise<APIResponse<{ id: string; total_minor: number }>> {

@@ -1,6 +1,6 @@
 # Offline sync protocol (Stage 6)
 
-**Date:** 2026-12-24 · **Status:** server side shipped; frontend wiring is the follow-up stage
+**Date:** 2026-12-24 · **Status:** server feed and frontend wiring shipped; Stage 6b widening remains the follow-up
 **Companion:** `docs/OFFLINE_SCOPE.md` — the decision record for *what* may queue or read
 offline, and why. This document is the wire protocol both halves speak. Where they
 differ, OFFLINE_SCOPE's reasoning wins; this doc records what was built.
@@ -111,9 +111,9 @@ person, never auto-drop.
 
 ## Open items (deliberately not this stage)
 
-1. **Frontend wiring** — consume the feed in the app's cache/refresh path
-   (cursor storage beside the outbox, apply-then-refetch). Server contract and
-   tests are in place for it.
+1. ~~**Frontend wiring**~~ — **done**: `syncFeed.ts` consumes the feed from
+   SyncStrip's Sync now and Home pull-to-refresh (see "As built" above);
+   cursor scoped per business + account + branch pin on the storage seam.
 2. **Stage 6b widening** — `client_reference` on stock receive/adjust,
    products, customers, suppliers (migration + 409 handling + tests), after
    which OFFLINE_SCOPE Tier A grows by those rows.

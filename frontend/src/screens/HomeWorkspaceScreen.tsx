@@ -76,6 +76,12 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
   const refresh = async () => {
     setRefreshing(true);
     try {
+      // Feed first: if the server moved stock or money since this device last
+      // looked, `load` must not be served the cached copies readThrough would
+      // otherwise fall back to. pullBusinessChanges never throws and keeps its
+      // cursor on a transport failure, so an offline pull-to-refresh degrades
+      // to exactly yesterday's behaviour (labelled stale numbers).
+      await apiService.pullBusinessChanges(businessId);
       await load();
       setSuggestKey((n) => n + 1);
     } finally {

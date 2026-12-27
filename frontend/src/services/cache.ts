@@ -12,7 +12,7 @@
  * Nothing here is secret: the keys are catalogue and summary data for the signed-in business. Tokens
  * stay in SecureStore, which is why this module imports AsyncStorage and nothing imports it.
  */
-import { readJson, writeJson } from './storage';
+import { currentStore, readJson, removeKeys, writeJson } from './storage';
 import { stalenessLabel } from '../utils/outbox';
 
 export interface Cached<T> {
@@ -70,6 +70,37 @@ export async function readThrough<T, R extends { success: boolean; data?: T; sta
   }
   const cached = await get<T>(name, scope, fallback);
   return { ...cached, live: false, refused: false };
+}
+
+/**
+ * Drop one entry. The sync feed uses this when the server says the cached copy
+ * is no longer the truth: the next read must go to the network (or honestly
+ * report nothing cached offline) rather than serve numbers we know moved.
+ */
+export async function invalidate(name: string, scope: string): Promise<void> {
+  await writeJson(key(name, scope), null);
+}
+
+/**
+ * Drop every entry whose scope starts with `scopePrefix` — for day-scoped
+ * keys like `dashboard:<business>:<day>`, where the caller knows the business
+ * but not which days are cached. Needs a store that can list keys (AsyncStorage
+ * can, via the seam's adapter); without one this is a no-op rather than a guess
+ * at key names, and the stale entry simply ages out through `readThrough`.
+ * Returns how many entries were dropped.
+ */
+export async function invalidateScopePrefix(name: string, scopePrefix: string): Promise<number> {
+  const store = currentStore();
+  if (!store.listKeys) return 0;
+  const prefix = key(name, scopePrefix);
+  let keys: string[];
+  try {
+    keys = (await store.listKeys()).filter((k) => k.startsWith(prefix));
+  } catch {
+    return 0; // a store that cannot list cannot invalidate; never throw into a refresh path
+  }
+  await removeKeys(keys);
+  return keys.length;
 }
 
 export async function clearBusiness(scope: string): Promise<void> {
