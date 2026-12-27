@@ -280,6 +280,43 @@ async def effective_payout(db: AsyncSession, business_id: str) -> tuple[str | No
     return (row.subaccount_code or None), False, row
 
 
+async def remind_due_payout_changes(db: AsyncSession) -> int:
+    """Arm the pre-expiry reminder for pending payout changes whose hold ends
+    inside the reminder window. Run periodically by the app lifespan loop;
+    the lazy check in effective_payout() remains as a backstop. Returns how
+    many owners were reminded. One row's failure never stops the sweep."""
+    settings = get_settings()
+    now = utc_now()
+    window_end = now + timedelta(hours=settings.PAYOUT_HOLD_REMINDER_HOURS)
+    rows = (await db.scalars(
+        select(PayoutAccount).where(
+            PayoutAccount.pending_subaccount_code.is_not(None),
+            PayoutAccount.pending_reminded_at.is_(None),
+            PayoutAccount.hold_until.is_not(None),
+            PayoutAccount.hold_until > now,
+            PayoutAccount.hold_until <= window_end,
+            PayoutAccount.payouts_frozen_at.is_(None),
+        )
+    )).all()
+    reminded = 0
+    for row in rows:
+        try:
+            actor = await _seller_actor(db, row.business_id)
+            row.pending_reminded_at = now
+            await _audit_payout(db, "payout_account_reminder", row.business_id,
+                                actor.id if actor else None)
+            await db.flush()
+            await _notify_owner(db, actor, "Payout account change takes effect soon",
+                                f"TradeFair: your payout account change takes effect {_iso(row.hold_until)}. "
+                                "If you did not request it, open Payout settings and tap Report problem before then.")
+            reminded += 1
+        except Exception:
+            logger.warning("payout reminder sweep failed for business %s", row.business_id, exc_info=True)
+            await db.rollback()
+    await db.commit()
+    return reminded
+
+
 async def load_payout_out(db: AsyncSession, business_id: str) -> dict[str, Any]:
     """GET helper: apply due promotion/reminder, commit it, shape the row."""
     _code, _frozen, row = await effective_payout(db, business_id)

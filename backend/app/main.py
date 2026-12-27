@@ -96,6 +96,27 @@ async def _admin_log_retention_loop(app: FastAPI) -> None:
         await asyncio.sleep(3600)
 
 
+async def _payout_reminder_sweep_loop(app: FastAPI) -> None:
+    """Periodically remind owners whose pending payout change is about to
+    take effect (the timely path; effective_payout also arms it lazily on
+    reads). Housekeeping failures are logged, never fatal."""
+    from app.modules.payments.service import remind_due_payout_changes
+
+    factory = getattr(app.state, "session_factory", None) or AsyncSessionLocal
+    interval = max(30, get_settings().PAYOUT_REMINDER_SWEEP_INTERVAL_SECONDS)
+    while True:
+        try:
+            async with factory() as session:
+                reminded = await remind_due_payout_changes(session)
+            if reminded:
+                log.info("payout hold reminder sweep reminded %d owner(s)", reminded)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - housekeeping must not kill the app
+            log.warning("payout reminder sweep failed: %s", exc)
+        await asyncio.sleep(interval)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
@@ -114,11 +135,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     retention_task: asyncio.Task | None = None
     if settings.ADMIN_LOG_RETENTION_HOURS > 0:
         retention_task = asyncio.create_task(_admin_log_retention_loop(_app))
+    reminder_task: asyncio.Task | None = None
+    if settings.PAYOUT_REMINDER_SWEEP_INTERVAL_SECONDS > 0:
+        reminder_task = asyncio.create_task(_payout_reminder_sweep_loop(_app))
     yield
     if task is not None:
         task.cancel()
     if retention_task is not None:
         retention_task.cancel()
+    if reminder_task is not None:
+        reminder_task.cancel()
 
 
 def create_app() -> FastAPI:

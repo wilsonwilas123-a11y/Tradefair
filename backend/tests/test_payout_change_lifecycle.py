@@ -352,3 +352,36 @@ async def test_duplicate_webhook_x5_lands_exactly_one_success(client, fake, sms,
     assert done.status_code == 200, done.text
     sales = (await client.get(f"{base}/sales", headers=th)).json()
     assert len(sales) == 1  # exactly one success transition recorded the sale
+
+
+async def test_reminder_sweep_fires_once_inside_the_window(client, fake, sms, session_factory) -> None:
+    from app.modules.payments.service import remind_due_payout_changes
+
+    tok, biz, base, th, _lid = await _live_seller(client, "08050009901")
+    res = await _change(client, base, th, sms, "1000001111", session_factory=session_factory)
+    assert res.status_code == 200, res.text
+    await _promote_now(session_factory, biz["id"])
+    await client.get(f"{base}/payout-account", headers=th)
+    res = await _change(client, base, th, sms, "1000002222", session_factory=session_factory)
+    assert res.status_code == 200, res.text
+    sent_before = len(sms)
+
+    async def sweep() -> int:
+        async with session_factory() as db:
+            return await remind_due_payout_changes(db)
+
+    # 48h hold is far outside the 6h reminder window:
+    assert await sweep() == 0
+    assert len(sms) == sent_before
+    # Move the hold inside the window: exactly one reminder, exactly once.
+    async with session_factory() as db:
+        await db.execute(update(PayoutAccount).where(PayoutAccount.business_id == biz["id"])
+                         .values(hold_until=utc_now() + timedelta(hours=1)))
+        await db.commit()
+    assert await sweep() == 1
+    assert len(sms) == sent_before + 1 and "takes effect" in sms[-1]
+    assert await sweep() == 0
+    assert len(sms) == sent_before + 1
+    async with session_factory() as db:
+        row = await db.scalar(select(PayoutAccount).where(PayoutAccount.business_id == biz["id"]))
+    assert row.pending_reminded_at is not None
