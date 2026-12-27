@@ -261,6 +261,7 @@ async def receive_stock(
             "branch_id": ctx.scope_branch(payload.branch_id),
             "note": payload.note,
             "occurred_at": payload.occurred_at,
+            "client_reference": payload.client_reference,
             "lines": [line.model_dump() for line in payload.lines],
         },
     )

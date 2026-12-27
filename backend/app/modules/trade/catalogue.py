@@ -55,6 +55,27 @@ async def create_product(
         if value is not None and int(value) < 0:
             raise HTTPException(status_code=422, detail=f"{label} cannot be negative.")
 
+    # Offline replay (Stage 6b): the same client_reference already produced
+    # this product - answer with its id rather than creating a twin. The
+    # pre-check handles the ordinary retry; the IntegrityError branch below
+    # covers the race where two copies land at once.
+    reference = _clean(payload.get("client_reference"))
+    if reference:
+        existing_id = await db.scalar(
+            select(Product.id).where(
+                Product.business_id == business_id, Product.client_reference == reference
+            )
+        )
+        if existing_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "message": "This product was already recorded.",
+                    "product_id": existing_id,
+                    "client_reference": reference,
+                },
+            )
+
     product = Product(
         business_id=business_id,
         name=name,
@@ -73,6 +94,7 @@ async def create_product(
             else None
         ),
         note=_clean(payload.get("note")),
+        client_reference=reference,
         created_by=actor.id,
     )
     db.add(product)
@@ -80,6 +102,21 @@ async def create_product(
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
+        if reference:
+            existing_id = await db.scalar(
+                select(Product.id).where(
+                    Product.business_id == business_id, Product.client_reference == reference
+                )
+            )
+            if existing_id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "message": "This product was already recorded.",
+                        "product_id": existing_id,
+                        "client_reference": reference,
+                    },
+                ) from exc
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="A product with this SKU already exists."
         ) from exc
@@ -135,6 +172,7 @@ def _product_out(product: Product, on_hand: dict[str, Decimal]) -> dict[str, Any
         "id": product.id,
         "name": product.name,
         "sku": product.sku,
+        "client_reference": product.client_reference,
         "barcode": product.barcode,
         "category": product.category,
         "unit": product.unit,
@@ -244,11 +282,36 @@ async def update_product(
 async def receive_stock(
     db: AsyncSession, business_id: str, actor: User, payload: dict[str, Any]
 ) -> dict[str, Any]:
-    """Goods arrived. Creates one movement per line, and optionally records the bill."""
+    """Goods arrived. Creates one movement per line, and optionally records the bill.
+
+    Offline replay (Stage 6b): a retried receive must not double-book stock.
+    Dedup is check-then-write on `(business_id, client_reference)` over the
+    movements this op stamped — there is no unique constraint to lean on,
+    because one receive legitimately writes many movements under one
+    reference. The outbox replays serially and references are per-op device
+    UUIDs, so the pre-check is the guard; see the StockMovement model note.
+    """
     branch = await resolve_branch(db, business_id, payload.get("branch_id"))
     lines = payload["lines"]
     if not lines:
         raise HTTPException(status_code=422, detail="At least one line is required.")
+    reference = _clean(payload.get("client_reference"))
+    if reference:
+        existing_ids = list(await db.scalars(
+            select(StockMovement.id).where(
+                StockMovement.business_id == business_id,
+                StockMovement.client_reference == reference,
+            )
+        ))
+        if existing_ids:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "message": "This delivery was already recorded.",
+                    "movement_ids": existing_ids,
+                    "client_reference": reference,
+                },
+            )
 
     movements: list[dict[str, Any]] = []
     total_value = 0
@@ -283,6 +346,7 @@ async def receive_stock(
             actor_id=actor.id,
             occurred_at=parse_timestamp(payload.get("occurred_at")),
             update_average_cost=unit_cost is not None,
+            client_reference=reference,
         )
         if unit_cost is not None:
             total_value += int((quantity * Decimal(unit_cost)).to_integral_value(rounding="ROUND_HALF_UP"))
@@ -304,7 +368,8 @@ async def receive_stock(
         action="stock.receive",
         actor=actor,
         reason=_clean(payload.get("note")),
-        detail={"lines": len(movements), "value_minor": total_value, "branch_id": branch.id},
+        detail={"lines": len(movements), "value_minor": total_value, "branch_id": branch.id,
+                "client_reference": reference},
     )
     await db.commit()
     return {"branch_id": branch.id, "movements": movements, "value_minor": total_value}
@@ -328,6 +393,27 @@ async def adjust_stock(
         raise HTTPException(
             status_code=422, detail="Provide only one of quantity or counted_quantity."
         )
+
+    # Offline replay (Stage 6b), checked before any delta is computed: for a
+    # counted_quantity retry the "right" delta changed the moment the first
+    # attempt landed, so recomputing would invent a second adjustment.
+    reference = _clean(payload.get("client_reference"))
+    if reference:
+        existing_id = await db.scalar(
+            select(StockMovement.id).where(
+                StockMovement.business_id == business_id,
+                StockMovement.client_reference == reference,
+            )
+        )
+        if existing_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "message": "This adjustment was already recorded.",
+                    "movement_id": existing_id,
+                    "client_reference": reference,
+                },
+            )
 
     branch = await resolve_branch(db, business_id, payload.get("branch_id"))
     product = await load_product(db, business_id, payload["product_id"])
@@ -370,6 +456,7 @@ async def adjust_stock(
         note=_clean(payload.get("reason")),
         actor_id=actor.id,
         occurred_at=parse_timestamp(payload.get("occurred_at")),
+        client_reference=reference,
     )
     await write_audit(
         db,

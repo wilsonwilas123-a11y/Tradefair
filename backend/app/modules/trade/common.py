@@ -232,6 +232,7 @@ async def write_movement(
     occurred_at: datetime | None = None,
     reverses_movement_id: str | None = None,
     update_average_cost: bool = False,
+    client_reference: str | None = None,
 ) -> StockMovement:
     """Insert one immutable movement, optionally re-deriving average cost.
 
@@ -263,6 +264,7 @@ async def write_movement(
         actor_id=actor_id,
         occurred_at=occurred_at or utc_now(),
         reverses_movement_id=reverses_movement_id,
+        client_reference=client_reference,
     )
     db.add(movement)
     await db.flush()
