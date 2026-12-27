@@ -125,6 +125,26 @@ X-TF-Signature  HMAC-SHA256(key, METHOD\nPATH\nTIMESTAMP\nNONCE\nSHA256(body))
   dev-client modules are live — design, diagrams and launch checklist in
   `docs/ATTESTATION_AND_SIGNING.md`.
 
+- **Motion claim (`X-TF-Motion`):** on sensitive writes (sale checkout,
+  marketplace order, payout-account change) the app captures a ~600ms
+  accelerometer burst at signing time and folds a claim
+  (`v1.<digest16>.<n>.<bucket>` — derived features only, never raw traces)
+  into the canonical string as a final line, in both canonical versions.
+  Stripping or altering it fails verification. Enforcement is a signal,
+  not a gate: a sensitive write with no claim (or an unparseable one)
+  still succeeds and records `motion_absent`/`motion_malformed` at risk
+  weight 5 — a headless client doing sensitive work steps up after ~10
+  ops in the risk window, while a phone at rest captures a still sample
+  and passes clean, and capture failure (no sensor, no native module,
+  denied iOS motion permission) never blocks checkout. Login carries no
+  claim (bootstrap: no key exists yet to bind one to). Honest scope,
+  matching the module docstring: the server cannot verify where motion
+  bytes came from, so the claim is tamper-evidence plus an accumulation
+  signal against clients that never capture — proof of a genuine app
+  remains attestation, and proof of a present person remains the
+  biometric step-up. Privacy: features, not traces, cross the wire;
+  nothing is retained beyond the security-event reason.
+
 ## 4. The fast stack (load balancer, Redis, replicas)
 
 WhatsApp-scale is Erlang clusters and planet-wide sharding; TradeFair needs

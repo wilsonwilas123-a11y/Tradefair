@@ -13,6 +13,9 @@ import {
   verifySignature,
   verifySignatureV2,
 } from '../signing';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 
 // Vector computed independently (Python hmac/hashlib) from the documented
 // canonical form, so a drift on either platform fails here:
@@ -53,6 +56,32 @@ describe('request signing', () => {
   it('nonces never repeat within a session', () => {
     const seen = new Set(Array.from({ length: 500 }, () => createNonce()));
     expect(seen.size).toBe(500);
+  });
+
+  it('folds a motion claim in as the final canonical line, and only then', () => {
+    const motion = 'v1.0123456789abcdef.12.1';
+    const withMotion = computeSignature(KEY_HEX, { ...PARTS, motion });
+    expect(withMotion).not.toBe(computeSignature(KEY_HEX, PARTS));
+    expect(verifySignature(KEY_HEX, { ...PARTS, motion }, withMotion)).toBe(true);
+    // Stripped or altered claim: verification fails (the binding's whole point).
+    expect(verifySignature(KEY_HEX, PARTS, withMotion)).toBe(false);
+    expect(verifySignature(KEY_HEX, { ...PARTS, motion: 'v1.fedcba9876543210.12.1' }, withMotion)).toBe(false);
+    // Independent pin of the extended canonical form.
+    const canonical = [
+      PARTS.method, PARTS.path, String(PARTS.timestamp), PARTS.nonce, bodyHashHex(PARTS.body), motion,
+    ].join('\n');
+    expect(withMotion).toBe(bytesToHex(hmac(sha256, hexToBytes(KEY_HEX), utf8ToBytes(canonical))));
+  });
+
+  it('signRequest carries a motion claim into the signature', () => {
+    const motion = 'v1.0123456789abcdef.12.1';
+    const signed = signRequest(KEY_HEX, 'POST', '/api/v1/businesses/b1/sales', '{}', { motion });
+    expect(signed.motion).toBe(motion);
+    expect(verifySignature(KEY_HEX, {
+      method: 'POST', path: '/api/v1/businesses/b1/sales', timestamp: signed.timestamp, nonce: signed.nonce, body: '{}', motion,
+    }, signed.signature)).toBe(true);
+    const plain = signRequest(KEY_HEX, 'POST', '/api/v1/businesses/b1/sales', '{}');
+    expect(plain.motion).toBe(undefined);
   });
 });
 

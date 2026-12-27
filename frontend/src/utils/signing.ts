@@ -17,6 +17,10 @@
  * The canonical form is pinned by a cross-language test vector in
  * __tests__/signing.test.ts — change it only together with
  * backend/app/core/request_signing.py.
+ *
+ * Motion claim: when a request carries one (utils/motion.ts), the claim
+ * string is appended as a final canonical line in both versions and sent
+ * as X-TF-Motion. Absent, the canonical form is byte-identical to before.
  */
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -30,6 +34,8 @@ export interface SignedHeaders {
   signature: string;
   /** Canonical form used (1 = path-only legacy, 2 = query included). */
   canonicalVersion?: 1 | 2;
+  /** The motion claim folded into the signature, when one was captured. */
+  motion?: string;
 }
 
 export interface SignRequestOptions {
@@ -38,6 +44,8 @@ export interface SignRequestOptions {
   canonicalVersion?: 1 | 2;
   /** Milliseconds added to the device clock before signing (server-time sync). */
   offsetMs?: number;
+  /** Motion claim (utils/motion.ts) to fold in as the final canonical line. */
+  motion?: string;
   /** Injectable clock, for tests. */
   nowMs?: number;
 }
@@ -95,22 +103,24 @@ export function estimateServerOffsetMs(serverTime: string | null | undefined, no
 
 export function computeSignatureV2(
   signingKeyHex: string,
-  parts: { method: string; path: string; query: string; timestamp: number | string; nonce: string; body: string },
+  parts: { method: string; path: string; query: string; timestamp: number | string; nonce: string; body: string; motion?: string },
 ): string {
-  const canonical = [
+  const lines = [
     parts.method.toUpperCase(),
     parts.path,
     parts.query ?? '',
     String(parts.timestamp),
     parts.nonce,
     bodyHashHex(parts.body),
-  ].join('\n');
+  ];
+  if (parts.motion) lines.push(parts.motion);
+  const canonical = lines.join('\n');
   return bytesToHex(hmac(sha256, hexToBytes(signingKeyHex), utf8ToBytes(canonical)));
 }
 
 export function verifySignatureV2(
   signingKeyHex: string,
-  parts: { method: string; path: string; query: string; timestamp: number | string; nonce: string; body: string },
+  parts: { method: string; path: string; query: string; timestamp: number | string; nonce: string; body: string; motion?: string },
   signature: string,
 ): boolean {
   return computeSignatureV2(signingKeyHex, parts) === signature.trim().toLowerCase();
@@ -140,15 +150,17 @@ export function createNonce(): string {
 
 export function computeSignature(
   signingKeyHex: string,
-  parts: { method: string; path: string; timestamp: number | string; nonce: string; body: string },
+  parts: { method: string; path: string; timestamp: number | string; nonce: string; body: string; motion?: string },
 ): string {
-  const canonical = [
+  const lines = [
     parts.method.toUpperCase(),
     parts.path,
     String(parts.timestamp),
     parts.nonce,
     bodyHashHex(parts.body),
-  ].join('\n');
+  ];
+  if (parts.motion) lines.push(parts.motion);
+  const canonical = lines.join('\n');
   return bytesToHex(hmac(sha256, hexToBytes(signingKeyHex), utf8ToBytes(canonical)));
 }
 
@@ -172,20 +184,22 @@ export function signRequest(
           timestamp,
           nonce,
           body,
+          motion: options.motion,
         })
-      : computeSignature(signingKeyHex, { method, path, timestamp, nonce, body });
+      : computeSignature(signingKeyHex, { method, path, timestamp, nonce, body, motion: options.motion });
   return {
     timestamp: String(timestamp),
     nonce,
     signature,
     canonicalVersion,
+    ...(options.motion ? { motion: options.motion } : {}),
   };
 }
 
 /** Constant-time-ish comparison for tests/callers that verify a signature. */
 export function verifySignature(
   signingKeyHex: string,
-  parts: { method: string; path: string; timestamp: number | string; nonce: string; body: string },
+  parts: { method: string; path: string; timestamp: number | string; nonce: string; body: string; motion?: string },
   signature: string,
 ): boolean {
   const expected = computeSignature(signingKeyHex, parts);
