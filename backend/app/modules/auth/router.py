@@ -45,6 +45,7 @@ from app.modules.auth.schemas import (
     PhoneOtpRequest,
     PhoneOtpRequestResponse,
     PhoneOtpVerifyRequest,
+    PushTokenIn,
     ProfileUpdate,
     PinSetRequest,
     PinVerifyRequest,
@@ -80,6 +81,8 @@ from app.modules.auth.service import (
     parental_consent_by_token,
     refresh_user_session,
     register_user,
+    register_push_token,
+    revoke_push_token,
     request_parental_consent,
     revoke_parental_consent,
     revoke_parental_consent_by_token,
@@ -413,6 +416,24 @@ async def patch_me(
     """Change the caller's own profile. Never the business storefront it appears in."""
     updated = await update_profile(db, current_user, payload)
     return to_user_out(updated, await evaluate_entitlements(db, updated))
+
+
+@router.put("/me/push-tokens")
+async def put_push_token(payload: PushTokenIn,
+                         current_user: User = Depends(get_current_user),
+                         db: AsyncSession = Depends(get_db)) -> dict:
+    """Register (or refresh) this device's Expo push token for notifications."""
+    await register_push_token(db, current_user, payload.token, payload.platform, payload.device_id)
+    return {"registered": True}
+
+
+@router.delete("/me/push-tokens/{token}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_push_token(token: str,
+                            current_user: User = Depends(get_current_user),
+                            db: AsyncSession = Depends(get_db)) -> Response:
+    """Revoke one of the caller's tokens (device sign-out). Always 204."""
+    await revoke_push_token(db, current_user, token)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/me/avatar", response_model=UserOut)

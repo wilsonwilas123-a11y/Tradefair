@@ -73,6 +73,16 @@ class AgePolicyFields(BaseModel):
         return self
 
 
+class PushTokenIn(BaseModel):
+    """One device's Expo push token, registered by the signed-in app."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(..., min_length=10, max_length=255)
+    platform: str | None = Field(default=None, max_length=16)
+    device_id: str | None = Field(default=None, max_length=120)
+
+
 class TrackingConsentIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

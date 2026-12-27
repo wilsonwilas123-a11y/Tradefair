@@ -9,7 +9,7 @@ from fastapi import HTTPException, status
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 import jwt
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -913,6 +913,41 @@ async def revoke_other_sessions(db: AsyncSession, user_id: str, keep_session_id:
             count += 1
     await db.commit()
     return count
+
+
+async def register_push_token(db: AsyncSession, user: User, token: str,
+                              platform: str | None, device_id: str | None) -> None:
+    """Upsert a device push token for this user. A token already registered
+    under another account moves to this one (device re-login / hand-me-down);
+    registering also clears any previous revocation."""
+    from app.modules.auth.models import PushToken
+
+    now = utc_now()
+    row = await db.scalar(select(PushToken).where(PushToken.token == token))
+    if row is None:
+        row = PushToken(user_id=user.id, token=token)
+        db.add(row)
+    row.user_id = user.id
+    row.revoked_at = None
+    row.last_seen_at = now
+    if platform:
+        row.platform = platform
+    if device_id:
+        row.device_id = device_id
+    await db.commit()
+
+
+async def revoke_push_token(db: AsyncSession, user: User, token: str) -> None:
+    """Revoke one of the caller's own tokens (device sign-out). Idempotent and
+    scoped to the caller: revoking someone else's token is a no-op."""
+    from app.modules.auth.models import PushToken
+
+    await db.execute(
+        update(PushToken)
+        .where(PushToken.user_id == user.id, PushToken.token == token, PushToken.revoked_at.is_(None))
+        .values(revoked_at=utc_now())
+    )
+    await db.commit()
 
 
 async def set_user_pin(

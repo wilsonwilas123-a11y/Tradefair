@@ -13,6 +13,7 @@ from app.core import throttle
 from app.core.config import get_settings
 from app.core.rate_limit import otp_request_limiter
 from app.core.security import verify_secret
+from app.core.notify import notify_user
 from app.core.sms import SmsDeliveryError, send_sms
 from app.core.time import as_utc, utc_now
 from app.modules.admin.models import SecurityEvent
@@ -80,16 +81,19 @@ async def _audit_payout(db: AsyncSession, reason: str, business_id: str, actor_i
     ))
 
 
-async def _notify_sms(phone: str | None, message: str) -> None:
-    """Best-effort owner notification. SMS is the only channel this backend
-    has (no email/push infra in-repo); a delivery failure never fails the
-    money operation itself."""
-    if not phone:
+async def _notify_owner(db: AsyncSession, user: User | None, subject: str, body: str) -> None:
+    """Best-effort owner notification across SMS + email + push (fan-out in
+    core.notify; each leg fail-soft). The SMS leg deliberately goes through
+    this module's ``send_sms`` reference. A delivery failure on any channel
+    never fails the money operation itself."""
+    if user is None:
         return
     try:
-        await send_sms(phone, message)
+        await notify_user(db, user, sms_text=body, sms_sender=send_sms,
+                          email_subject=subject, email_text=body,
+                          push_title=subject, push_body=body)
     except Exception:
-        logger.warning("payout notification SMS failed", exc_info=True)
+        logger.warning("payout owner notification failed", exc_info=True)
 
 
 def _assert_verified_phone(user: User) -> None:
@@ -206,7 +210,8 @@ async def set_payout_account(db: AsyncSession, user: User, business: Business, b
     row.pending_reminded_at = None
     await _audit_payout(db, "payout_account_change_requested", business.id, user.id)
     await db.commit()
-    await _notify_sms(user.phone, f"TradeFair: a payout account change was requested for {business.name}. New account ending {row.pending_account_last4} takes effect {_iso(row.hold_until)}; until then payouts still go to your current account. If this was not you, open TradeFair immediately and use Report problem in Payout settings.")
+    await _notify_owner(db, user, "Payout account change requested",
+                        f"TradeFair: a payout account change was requested for {business.name}. New account ending {row.pending_account_last4} takes effect {_iso(row.hold_until)}; until then payouts still go to your current account. If this was not you, open TradeFair immediately and use Report problem in Payout settings.")
     return payout_out(row)
 
 
@@ -267,9 +272,11 @@ async def effective_payout(db: AsyncSession, business_id: str) -> tuple[str | No
         await db.flush()
         if actor is not None:
             if event == "promoted":
-                await _notify_sms(actor.phone, "TradeFair: your new payout account is now active. Future payouts will settle there.")
+                await _notify_owner(db, actor, "New payout account active",
+                                    "TradeFair: your new payout account is now active. Future payouts will settle there.")
             else:
-                await _notify_sms(actor.phone, f"TradeFair: your payout account change for this business takes effect {_iso(row.hold_until)}. If you did not request it, open Payout settings and tap Report problem before then.")
+                await _notify_owner(db, actor, "Payout account change takes effect soon",
+                                    f"TradeFair: your payout account change for this business takes effect {_iso(row.hold_until)}. If you did not request it, open Payout settings and tap Report problem before then.")
     return (row.subaccount_code or None), False, row
 
 
@@ -311,7 +318,8 @@ async def cancel_pending_payout(db: AsyncSession, user: User, business: Business
     _clear_pending(row)
     await _audit_payout(db, "payout_account_change_cancelled", business.id, user.id)
     await db.commit()
-    await _notify_sms(user.phone, f"TradeFair: the pending payout account change for {business.name} was cancelled. Your current payout account is unchanged.")
+    await _notify_owner(db, user, "Payout account change cancelled",
+                        f"TradeFair: the pending payout account change for {business.name} was cancelled. Your current payout account is unchanged.")
     return payout_out(row)
 
 
@@ -334,7 +342,8 @@ async def report_payout_compromise(db: AsyncSession, user: User, business: Busin
     revoked = await revoke_other_sessions(db, user.id, keep_session_id)
     logger.warning("payout compromise reported for business %s by user %s (%d sessions revoked)",
                    business.id, user.id, revoked)
-    await _notify_sms(user.phone, f"TradeFair: payouts for {business.name} are frozen after your report and your other sessions were signed out. Support will review; payouts stay frozen until then.")
+    await _notify_owner(db, user, "Payouts frozen after your report",
+                        f"TradeFair: payouts for {business.name} are frozen after your report and your other sessions were signed out. Support will review; payouts stay frozen until then.")
     return {"frozen": True, "sessions_revoked": revoked}
 
 
