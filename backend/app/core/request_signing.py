@@ -70,6 +70,28 @@ other user's lock and nothing from which new locks can be created.
 Rotating the master (new kid) invalidates every lock issued under the
 old kid the moment the kid leaves the map, and clients self-heal by
 refreshing (bootstrap-exempt) to receive a fresh random lock.
+
+Motion claim (``X-TF-Motion``)
+------------------------------
+On sensitive writes (sale checkout, marketplace order, payout-account
+change) the app folds a short device-motion sample into the signature: the
+canonical string gains a final line carrying the claim
+(``v1.<digest16>.<sample_count>.<motion_bucket>``), so the claim cannot be
+stripped or altered in transit without failing verification. The digest is
+over quantized accelerometer samples captured at signing time; only derived
+features cross the wire, never raw traces.
+
+Honest scope: the server cannot verify where motion bytes came from — a
+client that can sign can fabricate them. The claim's value is therefore as
+an *accumulating absence signal*, not a proof: a well-formed claim records
+nothing, while a sensitive write signed without one (headless clients that
+never implemented capture) records a ``motion_absent`` risk signal (weight
+5) per op. Five such ops inside the risk window step the account up; a
+phone at rest still captures a (still) sample and passes clean, and a
+capture failure is never a refusal — the request proceeds and only the
+signal accrues. Login carries no claim: it is bootstrap (no key exists yet
+to bind one to), and device attestation, not motion, is what proves a
+genuine app there.
 """
 
 import base64
@@ -77,6 +99,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import time
 from functools import lru_cache
@@ -99,6 +122,7 @@ HEADER_NONCE = "X-TF-Nonce"
 HEADER_SIGNATURE = "X-TF-Signature"
 HEADER_CANONICAL = "X-TF-Canonical"
 HEADER_SERVER_TIME = "X-TF-Server-Time"
+HEADER_MOTION = "X-TF-Motion"
 
 # Body-hash input for multipart uploads (see module docstring).
 MULTIPART_BODY_MARKER = b"multipart"
@@ -328,14 +352,19 @@ def body_hash(body: bytes) -> str:
     return hashlib.sha256(body).hexdigest()
 
 
-def canonical_request(method: str, path: str, timestamp: int, nonce: str, body: bytes) -> str:
-    return "\n".join([method.upper(), path, str(timestamp), nonce, body_hash(body)])
+def canonical_request(method: str, path: str, timestamp: int, nonce: str, body: bytes,
+                        motion: str = "") -> str:
+    lines = [method.upper(), path, str(timestamp), nonce, body_hash(body)]
+    if motion:
+        lines.append(motion)
+    return "\n".join(lines)
 
 
 def compute_signature(
-    signing_key_hex: str, method: str, path: str, timestamp: int, nonce: str, body: bytes
+    signing_key_hex: str, method: str, path: str, timestamp: int, nonce: str, body: bytes,
+    motion: str = "",
 ) -> str:
-    canonical = canonical_request(method, path, timestamp, nonce, body)
+    canonical = canonical_request(method, path, timestamp, nonce, body, motion=motion)
     return hmac.new(
         bytes.fromhex(signing_key_hex), canonical.encode(), hashlib.sha256
     ).hexdigest()
@@ -349,8 +378,9 @@ def verify_signature(
     nonce: str,
     body: bytes,
     signature_hex: str,
+    motion: str = "",
 ) -> bool:
-    expected = compute_signature(signing_key_hex, method, path, timestamp, nonce, body)
+    expected = compute_signature(signing_key_hex, method, path, timestamp, nonce, body, motion=motion)
     return hmac.compare_digest(expected, signature_hex.strip().lower())
 
 
@@ -397,21 +427,25 @@ def canonical_query(query_string: str) -> str:
 
 
 def canonical_request_v2(method: str, path: str, query_string: str, timestamp: int,
-                         nonce: str, body: bytes) -> str:
-    return "\n".join([method.upper(), path, canonical_query(query_string),
-                      str(timestamp), nonce, body_hash(body)])
+                         nonce: str, body: bytes, motion: str = "") -> str:
+    lines = [method.upper(), path, canonical_query(query_string),
+             str(timestamp), nonce, body_hash(body)]
+    if motion:
+        lines.append(motion)
+    return "\n".join(lines)
 
 
 def compute_signature_v2(signing_key_hex: str, method: str, path: str, query_string: str,
-                         timestamp: int, nonce: str, body: bytes) -> str:
-    canonical = canonical_request_v2(method, path, query_string, timestamp, nonce, body)
+                         timestamp: int, nonce: str, body: bytes, motion: str = "") -> str:
+    canonical = canonical_request_v2(method, path, query_string, timestamp, nonce, body, motion=motion)
     return hmac.new(bytes.fromhex(signing_key_hex), canonical.encode(), hashlib.sha256).hexdigest()
 
 
 def verify_signature_v2(signing_key_hex: str, method: str, path: str, query_string: str,
-                        timestamp: int, nonce: str, body: bytes, signature_hex: str) -> bool:
+                        timestamp: int, nonce: str, body: bytes, signature_hex: str,
+                        motion: str = "") -> bool:
     expected = compute_signature_v2(signing_key_hex, method, path, query_string,
-                                    timestamp, nonce, body)
+                                    timestamp, nonce, body, motion=motion)
     return hmac.compare_digest(expected, signature_hex.strip().lower())
 
 
@@ -507,6 +541,38 @@ def get_nonce_store() -> NonceStore:
     return _memory_store
 
 
+# --- Motion claim (X-TF-Motion) ------------------------------------------
+# Format: v1.<16-hex digest>.<sample_count 1-3 digits>.<bucket 0-3>. The
+# digest is over quantized sensor samples; the server never sees raw traces
+# and never grades their quality — presence of a well-formed, signature-bound
+# claim is the whole signal. Anything else on a sensitive write accrues a
+# weak risk signal (see risk.WEIGHTS) and the request still proceeds.
+_MOTION_RE = re.compile(r"^v1\.([0-9a-f]{16})\.(\d{1,3})\.([0-3])$")
+MOTION_CLAIM_MAX_LENGTH = 96
+
+_SENSITIVE_WRITE_PATTERNS = (
+    re.compile(r"/businesses/[^/]+/payout-account$"),
+    re.compile(r"/businesses/[^/]+/sales$"),
+    re.compile(r"/marketplace/orders$"),
+)
+
+
+def parse_motion_claim(value: str) -> tuple[str, int, int] | None:
+    """(digest, sample_count, bucket) for a well-formed claim, else None."""
+    match = _MOTION_RE.match(value)
+    if not match:
+        return None
+    return match.group(1), int(match.group(2)), int(match.group(3))
+
+
+def _is_sensitive_write(method: str, path: str) -> bool:
+    """Writes where a missing motion claim is worth a risk signal: money
+    moving (checkout) or the destination it moves to being changed."""
+    if method.upper() not in ("POST", "PUT", "PATCH", "DELETE"):
+        return False
+    return any(pattern.search(path) for pattern in _SENSITIVE_WRITE_PATTERNS)
+
+
 def _is_webhook_path(path: str) -> bool:
     """Provider callbacks carry their own signatures (Paystack/Stripe/
     Interswitch/Shipbubble) and no app key exists on that hop."""
@@ -542,20 +608,10 @@ def _rejected(request, reason: str, user_id: str | None = None) -> JSONResponse:
     return apply_security_headers(response, get_settings())
 
 
-async def _flag(request, reason: str, user_id: str | None = None) -> JSONResponse:
-    """Record a rejected request in the server-side security log (the admin
-    surface's rolling 24 h of flags) and refuse it. Best-effort: a failed
-    insert never changes the refusal, and nothing about the flag is sent to
-    the device beyond the generic 401."""
+async def _record_event(request, reason: str, user_id: str | None = None) -> None:
+    """Best-effort SecurityEvent insert shared by refusals (_flag) and
+    signals that must NOT refuse (motion absence). Never raises."""
     ip = request.client.host if request.client else "unknown"
-    log.warning(
-        "request signature rejected: reason=%s method=%s path=%s user=%s ip=%s",
-        reason,
-        request.method,
-        request.url.path,
-        user_id or "-",
-        ip,
-    )
     try:
         from uuid import UUID
 
@@ -580,8 +636,25 @@ async def _flag(request, reason: str, user_id: str | None = None) -> JSONRespons
                 )
             )
             await db.commit()
-    except Exception as exc:  # noqa: BLE001 - recording must never block the refusal
+    except Exception as exc:  # noqa: BLE001 - recording must never block the request
         log.warning("security event record failed: %s", exc)
+
+
+async def _flag(request, reason: str, user_id: str | None = None) -> JSONResponse:
+    """Record a rejected request in the server-side security log (the admin
+    surface's rolling 24 h of flags) and refuse it. Best-effort: a failed
+    insert never changes the refusal, and nothing about the flag is sent to
+    the device beyond the generic 401."""
+    ip = request.client.host if request.client else "unknown"
+    log.warning(
+        "request signature rejected: reason=%s method=%s path=%s user=%s ip=%s",
+        reason,
+        request.method,
+        request.url.path,
+        user_id or "-",
+        ip,
+    )
+    await _record_event(request, reason, user_id)
     return _rejected(request, reason, user_id)
 
 
@@ -639,6 +712,10 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
         if not user_id:
             return await _flag(request, "missing_subject")
 
+        motion = (request.headers.get(HEADER_MOTION) or "").strip()
+        if len(motion) > MOTION_CLAIM_MAX_LENGTH:
+            return await _flag(request, "malformed_motion_claim", user_id)
+
         content_type = request.headers.get("content-type", "")
         if content_type.startswith("multipart/form-data"):
             body = MULTIPART_BODY_MARKER
@@ -655,10 +732,11 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
         for kid, signing_key in candidate_signing_keys(user_id, claims, stored=stored):
             if canonical_version == "v2":
                 ok = verify_signature_v2(signing_key, request.method, path,
-                                         request.url.query, timestamp, nonce, body, signature)
+                                         request.url.query, timestamp, nonce, body, signature,
+                                         motion=motion)
             else:
                 ok = verify_signature(signing_key, request.method, path,
-                                      timestamp, nonce, body, signature)
+                                      timestamp, nonce, body, signature, motion=motion)
             if ok:
                 matched_kid = kid
                 break
@@ -682,6 +760,16 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
         if not await get_nonce_store().claim(
                 f"tf:signing:nonce:{user_id}:{matched_kid}:{nonce}", 2 * skew + 60):
             return await _flag(request, "replayed_nonce", user_id)
+
+        # Motion absence on a sensitive write is a signal, never a refusal:
+        # the signature verified, so the request proceeds; a client that
+        # repeatedly signs money-moving requests with no (or a malformed)
+        # motion claim accrues risk weight per op until it steps up.
+        if _is_sensitive_write(request.method, path):
+            if not motion:
+                await _record_event(request, "motion_absent", user_id)
+            elif parse_motion_claim(motion) is None:
+                await _record_event(request, "motion_malformed", user_id)
 
         request.state.tf_signature_verified = True
         return await _pass()

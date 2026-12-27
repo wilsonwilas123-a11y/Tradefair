@@ -44,6 +44,13 @@ WEIGHTS: dict[str, int] = {
     # One confirmed enumeration episode (behavioral.py) is worth an
     # immediate step-up; a second inside the window blocks.
     "behavioral_scraping": 50,
+    # Sensitive write signed with no motion claim (or an unparseable one).
+    # Absence-of-evidence is weak — a quarter of an injection fingerprint —
+    # but it accrues per op: ~10 headless sensitive writes inside the window
+    # step the account up, while a phone whose sensor capture fails accrues
+    # slowly (and today only ever degrades AI assistance).
+    "motion_absent": 5,
+    "motion_malformed": 5,
 }
 
 #: Rolling window the score looks back over.
