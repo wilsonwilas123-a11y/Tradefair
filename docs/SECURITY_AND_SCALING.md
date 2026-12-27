@@ -256,3 +256,60 @@ remain plain pins by their own policies);
 (npm is canonical for EAS builds; the dual lockfile invites drift — pick
 one). Gitleaks findings need an allowlist policy once the first run shows
 what history contains (example keys in docs/tests are the usual noise).
+
+## 6. Release JS obfuscation (`TF_OBFUSCATE=1`)
+
+Release bundles are obfuscated with `javascript-obfuscator` at the
+assembled-bundle stage — after Metro/terser minification, before Hermes
+compilation (`frontend/metro/obfuscate-bundle.js`, wired in
+`frontend/metro.config.js`, enabled by the production profile in
+`frontend/eas.json`). Unsetting `TF_OBFUSCATE` restores the stock pipeline
+byte-for-byte; that is the kill switch.
+
+Why bundle-level and not per-module: obfuscating in the transform worker
+was tried first and corrupts Metro's serializer. Expo's optimize path
+defers module wrapping to the serializer (reconcile plugin); code-only
+transform output skips that wrapping, so the serializer's define-call
+parameter insertion lands inside the obfuscator's string-array machinery
+(`return _0x5d0c(,832,[833,...])` — invalid JS in both V8 and hermesc,
+reproduced with terser compress fully disabled). The shipped integration
+uses the two exits of Expo's pipeline instead: a require-cache wrapper
+around `exportHermes.buildHermesBundleAsync` for bytecode exports, and a
+`customSerializer` wrapper for plain-JS artifacts (Buffer `.hbc` sources
+pass through there — no double obfuscation).
+
+Measured deltas (this repo's Android bundle; hermesc `-O`):
+
+| variant | JS bytes | `.hbc` bytes | Δ `.hbc` | hermesc | hermesc warnings* |
+|---|---|---|---|---|---|
+| stock | 3,250,212 | 4,723,190 | — | 11s | 33 |
+| strings only (rc4, pretty) | 11,633,654 | 8,132,400 | +73% | 14s | 33 |
+| **shipped: strings + CFF 0.25** | 13,464,189 | **10,010,483** | **+112%** | — (CLI export 86s vs ~45s stock) | 33 |
+| CFF 0.5 + dead-code 0.2 (rejected) | 18,823,373 | 13,716,797 | +192% | 23s | 16,861 |
+
+* "Variable was not declared" — legitimate globals (`Promise`, `Intl`,
+`XMLHttpRequest`, …); stock has the same 33. Dead-code injection is OFF in
+the shipped config: at threshold 0.2 (with CFF 0.5) hermesc reported
+16,861 undeclared-variable warnings, which is not a safe profile under
+Hermes. `compact: false` is deliberate — compact output makes hermesc
+re-print megabyte source lines per warning (132MB stderr per build,
+buffered by the CLI); non-compact keeps the log at ~0 and compiles faster.
+Obfuscation itself adds ~30–50s of build time. Verification performed:
+hermesc `-O` accepts every variant; `node --check` passes; shipped `.hbc`
+contains zero plaintext hits for `api.tradefair.com` / `X-TF-Signature`
+(stock: greppable). Source maps are dropped for obfuscated bytecode
+builds (positions no longer correspond) — crash symbolication degrades
+accordingly.
+
+Startup cost is **not** measured — there is no device/emulator in CI.
+Runtime pays a string-array rotation pass, lazy RC4 decode on first use
+per string, and CFF dispatch on ~25% of functions. Before keeping this in
+a release, run `frontend/scripts/benchmark-cold-start.sh` on a low-end
+device for stock vs obfuscated medians. Decision levers, in order: if the
+median cold-start delta is unacceptable, first turn CFF off (strings-only,
+still +73% size), then drop `TF_OBFUSCATE` entirely. Honest framing:
+obfuscation raises the cost of static bundle analysis (strings are
+ciphertext at rest in the `.hbc`); it protects nothing at runtime — the
+decoder ships in the bundle. The clone-resistance story remains
+server-side attestation (docs/ATTESTATION_AND_SIGNING.md); this is a
+friction layer, not a secrecy boundary.
