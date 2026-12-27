@@ -158,6 +158,21 @@ class Settings(BaseSettings):
     PAYOUT_CHANGE_HOLD_HOURS: int = 48
     PAYOUT_STEPUP_RECENT_SENSITIVE_HOURS: int = 72
     PAYOUT_HOLD_REMINDER_HOURS: int = 6
+    # Minimum seller withdrawal (minor units; 100_000 = NGN 1,000). Withdrawals
+    # pay out remit_by_tradefair balances only — at-source Paystack settlements
+    # already land in the seller's bank directly.
+    WITHDRAWAL_MIN_MINOR: int = 100_000
+    PAYOUT_REMINDER_SWEEP_INTERVAL_SECONDS: int = 300
+    # Outbound email (SMTP). Unset host = unconfigured: dev logs instead of
+    # sending; non-local envs raise so misconfiguration is loud, mirroring SMS.
+    EMAIL_SMTP_HOST: str | None = None
+    EMAIL_SMTP_PORT: int = 587
+    EMAIL_SMTP_USERNAME: str | None = None
+    EMAIL_SMTP_PASSWORD: str | None = None
+    EMAIL_USE_TLS: bool = True
+    EMAIL_FROM: str = "TradeFair <no-reply@tradefair.local>"
+    # Expo push (https://exp.host). Access token optional for the basic API.
+    EXPO_PUSH_ACCESS_TOKEN: str | None = None
     PAYSTACK_BASE_URL: str = "https://api.paystack.co"
     # Self-serve seller ads: flat daily rate (minor units) x campaign days,
     # charged through the same billing checkout rails as subscriptions.

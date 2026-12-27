@@ -247,14 +247,21 @@ async def require_admin_identity(
     return current_user
 
 
-async def require_admin(
-    current_user: User = Depends(require_admin_identity),
-    x_tradefair_totp: str | None = Header(default=None),
-    x_tradefair_admin_challenge: str | None = Header(default=None),
-    db: AsyncSession = Depends(get_db),
-) -> User:
-    """Platform administrator. ``is_admin`` is set by an operator in the database,
-    never by an API payload — it is absent from every request schema."""
+# Admin tiers (users.admin_role, operator-assigned) whose holders must have
+# TOTP enrolled before any admin route answers. Enrollment itself stays
+# reachable via require_admin_enrollment_access.
+ADMIN_MFA_MANDATORY_ROLES = frozenset({"superadmin", "finance"})
+
+
+async def _verify_admin_second_factor(
+    db: AsyncSession,
+    current_user: User,
+    x_tradefair_totp: str | None,
+    x_tradefair_admin_challenge: str | None,
+) -> bool:
+    """Challenge-token shortcut, else TOTP verification (with lockout
+    bookkeeping). Unenrolled admins pass here — mandatory-role gating lives
+    in require_admin, enrollment access in require_admin_enrollment_access."""
     from app.modules.admin.service import verify_admin_challenge_token, verify_admin_totp
 
     if current_user.admin_totp_enabled:
@@ -270,20 +277,61 @@ async def require_admin(
         x_tradefair_admin_challenge
         and verify_admin_challenge_token(current_user.id, x_tradefair_admin_challenge)
     ):
-        return current_user
+        return True
     if not await verify_admin_totp(db, current_user, x_tradefair_totp):
         if current_user.admin_totp_enabled and x_tradefair_totp:
             await login_attempt_limiter.record_failure(
                 f"admin_totp_access:{current_user.id}"
             )
+        return False
+    if current_user.admin_totp_enabled:
+        await login_attempt_limiter.clear(f"admin_totp_access:{current_user.id}")
+    return True
+
+
+async def require_admin(
+    current_user: User = Depends(require_admin_identity),
+    x_tradefair_totp: str | None = Header(default=None),
+    x_tradefair_admin_challenge: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """Platform administrator. ``is_admin`` is set by an operator in the database,
+    never by an API payload — it is absent from every request schema.
+
+    Holders of a mandatory-MFA role must have TOTP enrolled; the gate runs
+    before the challenge-token shortcut so a challenge can never substitute
+    for enrollment."""
+    if current_user.admin_role in ADMIN_MFA_MANDATORY_ROLES and not current_user.admin_totp_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Two-factor authentication enrollment is required for this administrator role.",
+        )
+    if not await _verify_admin_second_factor(db, current_user, x_tradefair_totp, x_tradefair_admin_challenge):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="A valid X-TradeFair-TOTP code is required.",
         )
-    if current_user.admin_totp_enabled:
-        await login_attempt_limiter.clear(f"admin_totp_access:{current_user.id}")
     return current_user
 
+
+async def require_admin_enrollment_access(
+    current_user: User = Depends(require_admin_identity),
+    x_tradefair_totp: str | None = Header(default=None),
+    x_tradefair_admin_challenge: str | None = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """Gate for the 2FA setup/verify endpoints: already-enrolled admins must
+    still prove their second factor (a stolen session cannot reset TOTP),
+    while unenrolled admins — including mandatory-role holders who have not
+    enrolled yet — pass through so enrollment remains reachable."""
+    if not current_user.admin_totp_enabled:
+        return current_user
+    if not await _verify_admin_second_factor(db, current_user, x_tradefair_totp, x_tradefair_admin_challenge):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A valid X-TradeFair-TOTP code is required.",
+        )
+    return current_user
 
 def require_business_access(
     permission: str | None = None,

@@ -1,7 +1,7 @@
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import require_admin, require_admin_identity
+from app.core.deps import ADMIN_MFA_MANDATORY_ROLES, require_admin, require_admin_enrollment_access, require_admin_identity
 from app.db.session import get_db
 from app.modules.admin import service
 from app.modules.admin.schemas import (
@@ -99,7 +99,7 @@ async def verify_parental_consent_manual(
 @router.post("/2fa/setup", response_model=AdminTwoFactorSetupOut)
 async def setup_two_factor(
     response: Response,
-    actor: User = Depends(require_admin),
+    actor: User = Depends(require_admin_enrollment_access),
     db: AsyncSession = Depends(get_db),
 ) -> AdminTwoFactorSetupOut:
     response.headers["Cache-Control"] = "no-store"
@@ -110,7 +110,7 @@ async def setup_two_factor(
 @router.post("/2fa/verify", status_code=status.HTTP_204_NO_CONTENT)
 async def verify_two_factor(
     payload: AdminTwoFactorVerifyIn,
-    actor: User = Depends(require_admin),
+    actor: User = Depends(require_admin_enrollment_access),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     await service.confirm_two_factor(db, actor, payload.code)
@@ -134,6 +134,9 @@ async def disable_two_factor(
 ) -> None:
     # require_admin verifies the header as the active access challenge; the body
     # code is independently consumed to protect the security-setting mutation.
+    if actor.admin_role in ADMIN_MFA_MANDATORY_ROLES:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Two-factor authentication is mandatory for this administrator role and cannot be disabled.")
     await service.disable_two_factor(db, actor, payload.code)
 
 

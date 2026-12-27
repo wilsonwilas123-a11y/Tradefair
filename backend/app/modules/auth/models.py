@@ -79,6 +79,10 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Boolean, default=False, server_default=false(), nullable=False
     )
     admin_totp_last_counter: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Operator-assigned admin tier (never client-settable). Roles in
+    # ADMIN_MFA_MANDATORY_ROLES must enroll in TOTP before any admin route
+    # answers — see core/deps.require_admin.
+    admin_role: Mapped[str | None] = mapped_column(String(32), nullable=True)
 
     # Password reset: the token is stored hashed (Argon2), never in the clear,
     # and is single-use. See docs/KEY_MANAGEMENT.md.
@@ -294,3 +298,24 @@ class AttestationGrant(UUIDPrimaryKeyMixin, Base):
     platform: Mapped[str] = mapped_column(String(10), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+
+
+class PushToken(UUIDPrimaryKeyMixin, Base):
+    """Registered Expo push token for one user's device.
+
+    The token itself is the capability Expo addresses; a user may have several
+    (phone + tablet), and re-registering the same token reassigns it to the
+    current user (device handed over / re-login). Revoked on logout-from-device
+    (client calls DELETE) and pruned when Expo reports DeviceNotRegistered."""
+
+    __tablename__ = "push_tokens"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    token: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
+    platform: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    device_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
