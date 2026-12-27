@@ -1,8 +1,17 @@
-import React from 'react';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { ReactNode } from 'react';
+import {
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import Svg, { Circle, Path, Rect } from 'react-native-svg';
+import Svg, { Circle, Polygon, Path, Rect } from 'react-native-svg';
 import { fontFamily, useTradeFairColors } from '@theme';
 import { authTokens } from '@theme/auth-tokens';
 
@@ -23,29 +32,33 @@ export const authPalette = {
 };
 
 /**
- * Quick Unlock / Sign-In mockup palette ("White" variant).
+ * Quick Unlock / Sign-In mockup palette — the "White" sign-in design.
  *
- * Scoped to the two auth screens this redesign covers. These values match the
- * exported mockup tokens (light-primary-container #00D96F, light-on-primary-
- * container #00210B, etc.) and are applied locally so the global theme palette
- * in `theme/colors.ts` is untouched — `primaryContainer`/`onPrimaryContainer`
+ * Exact values taken from the target `QuickUnlockWhite` design. Scoped to the
+ * two auth screens this redesign covers and applied locally so the global theme
+ * palette in `theme/colors.ts` is untouched — `primaryContainer`/`onPrimaryContainer`
  * are used by dozens of non-auth screens and must not shift.
  */
 export const mockupPalette = {
   white: '#FFFFFF',
+  pageBg: '#FFFFFF',
+  onSurface: '#111F14',
+  onSurfaceVariant: '#263428',
   fieldBg: '#F9FAFB',
   fieldBorder: '#E5E7EB',
-  fieldBorderFocus: '#006D35',
+  fieldBorderFocus: '#00D96F',
+  brandCircle: '#00D96F',
+  brandDark: '#00210B',
+  brandYellow: '#FDE400',
+  gray50: '#F9FAFB',
+  gray200: '#E5E7EB',
+  error: '#BA1A1A',
   primary: '#006D35',
   primaryContainer: '#00D96F',
   onPrimaryContainer: '#00210B',
-  onSurface: '#111F14',
-  onSurfaceVariant: '#263428',
-  error: '#BA1A1A',
-  outlineVariant: '#9FAF9F',
-  gray50: '#F9FAFB',
-  gray100: '#F3F4F6',
-  gray200: '#E5E7EB',
+  toggleOff: '#E5E7EB',
+  google: '#4285F4',
+  apple: '#111F14',
 };
 
 /**
@@ -129,6 +142,93 @@ export const GoogleLogo: React.FC<GoogleLogoProps> = ({ size = 20 }) => (
   </Svg>
 );
 
+/**
+ * TradeFair logo mark for the sign-in design — the stall, drawn inside the
+ * bright-green circle (#00D96F) with the yellow coin above and dark stall body.
+ * Exact geometry from the target `QuickUnlockWhite` design.
+ */
+export const TradeFairLogoMark: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <Svg width={size} height={size} viewBox="0 0 36 36" fill="none">
+    <Circle cx={18} cy={7.5} r={2.2} fill={mockupPalette.brandYellow} />
+    <Polygon points="18,11 7.5,17.5 28.5,17.5" fill={mockupPalette.brandDark} />
+    <Rect x={8.5} y={19.5} width={19} height={2.4} rx={1} fill={mockupPalette.brandDark} />
+    <Rect x={11} y={22.5} width={2.8} height={6.5} rx={0.8} fill={mockupPalette.brandDark} />
+    <Rect x={22.2} y={22.5} width={2.8} height={6.5} rx={0.8} fill={mockupPalette.brandDark} />
+  </Svg>
+);
+
+export interface WhiteAuthLayoutProps {
+  title?: string;
+  subtitle?: string;
+  children: ReactNode;
+  footer?: ReactNode;
+  onBack?: () => void;
+}
+
+/**
+ * Shared layout for the "White" sign-in / quick-unlock design.
+ *
+ * White page, max-width container, top bar with a round back button (left) and
+ * the TradeFair brand pill (right), a centered welcome block, the screen's form
+ * below it, and a sticky sign-up footer. Used by both LoginScreen (full form)
+ * and QuickUnlockScreen (password-only) so the two screens stay visually identical.
+ */
+export const WhiteAuthLayout: React.FC<WhiteAuthLayoutProps> = ({
+  title,
+  subtitle,
+  children,
+  footer,
+  onBack,
+}) => {
+  const m = mockupPalette;
+  return (
+    <SafeAreaView style={styles.page}>
+      <View style={styles.container}>
+        <View style={styles.header}>
+          <TouchableOpacity
+            style={styles.backButton}
+            onPress={onBack}
+            accessibilityRole="button"
+            accessibilityLabel="Go back"
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <Ionicons name="arrow-back" size={20} color={m.onSurface} />
+          </TouchableOpacity>
+          <View style={styles.brandPill}>
+            <View style={styles.brandCircle}>
+              <TradeFairLogoMark size={16} />
+            </View>
+            <Text style={styles.brandText}>TradeFair</Text>
+          </View>
+        </View>
+
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.main}
+        >
+          <ScrollView
+            style={styles.scroll}
+            contentContainerStyle={styles.scrollContent}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+          >
+            {(title || subtitle) && (
+              <View style={styles.welcome}>
+                {title ? <Text style={styles.title}>{title}</Text> : null}
+                {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
+              </View>
+            )}
+            <View style={styles.formArea}>{children}</View>
+          </ScrollView>
+        </KeyboardAvoidingView>
+
+        {footer ? <View style={styles.footer}>{footer}</View> : null}
+      </View>
+    </SafeAreaView>
+  );
+};
+
 const styles = StyleSheet.create({
   brandHeader: {
     paddingHorizontal: authTokens.spacing.screenPadding,
@@ -166,5 +266,104 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 18,
     marginTop: 2,
+  },
+  // --- White sign-in / quick-unlock layout ---
+  page: {
+    flex: 1,
+    backgroundColor: mockupPalette.pageBg,
+  },
+  container: {
+    flex: 1,
+    width: '100%',
+    maxWidth: 448,
+    alignSelf: 'center',
+    backgroundColor: mockupPalette.white,
+    paddingHorizontal: 24,
+    paddingTop: 8,
+    paddingBottom: 28,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  backButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 9999,
+    backgroundColor: mockupPalette.gray50,
+    borderWidth: 1,
+    borderColor: mockupPalette.gray200,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  brandPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderRadius: 9999,
+    backgroundColor: mockupPalette.gray50,
+    borderWidth: 1,
+    borderColor: mockupPalette.gray200,
+    paddingHorizontal: 12,
+    paddingVertical: 4,
+  },
+  brandCircle: {
+    width: 28,
+    height: 28,
+    borderRadius: 9999,
+    backgroundColor: mockupPalette.brandCircle,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  brandText: {
+    fontFamily: fontFamily.label,
+    color: mockupPalette.onSurface,
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 18,
+  },
+  main: {
+    flex: 1,
+  },
+  scroll: {
+    flex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    paddingVertical: 20,
+  },
+  welcome: {
+    alignItems: 'center',
+    textAlign: 'center',
+    gap: 8,
+    marginBottom: 24,
+  },
+  title: {
+    fontFamily: fontFamily.headline,
+    color: mockupPalette.onSurface,
+    fontSize: 28,
+    fontWeight: '700',
+    lineHeight: 34,
+    letterSpacing: -0.25,
+  },
+  subtitle: {
+    fontFamily: fontFamily.body,
+    color: mockupPalette.onSurfaceVariant,
+    fontSize: 13,
+    fontWeight: '400',
+    lineHeight: 18,
+    maxWidth: 320,
+  },
+  formArea: {
+    gap: 24,
+  },
+  footer: {
+    paddingTop: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
   },
 });

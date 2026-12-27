@@ -1,61 +1,45 @@
-/**
- * Quick Password Unlock — mockup "7c", for a device that already knows this trader.
- *
- * It replaces the phone-number login when two things are true: the app remembers who signed in last on
- * this handset, and they opened it within the last twenty days. The password is checked against the
- * device's salted PBKDF2 verifier, so it works with no signal at all — which is the point: a trader in
- * a dead zone still has to be able to open their own books.
- *
- * What this screen must not do is leak. It shows a name, a business and the last four digits of a number,
- * and nothing else: no takings, no unsynced totals, no order list. A lock screen is read over a shoulder
- * in a market. A wrong password costs progressively more time, and when the device has no verifier to
- * check against, it says so and sends the person to the real login rather than accepting them quietly.
- */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { StackActions, useNavigation } from '@react-navigation/native';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
-import { AnimatedInput } from '@components/common';
-import { useAuthTokens } from '@theme/auth-tokens';
-import { useResponsive } from '@utils/scaling';
+import { mockupPalette, WhiteAuthLayout } from './AuthShared';
 import {
-  attemptState, firstNameOf, initialsOf, maskPhone, waitMinutes,
+  attemptState, waitMinutes,
 } from '@utils/session-lock';
 import {
   clearLock, decideEntryPath, offlineUnlock, readAttemptState, readIdentity,
 } from '@services/sessionLock';
-import type { LockIdentity } from '@utils/session-lock';
-import { AuthLayout } from './AuthLayout';
-import { mockupPalette } from './AuthShared';
-import { useAppLocale } from '../../i18n';
 
 /**
- * `navigation` comes from the hook, not props: this screen is rendered by the container in `App.tsx`
- * as soon as the lock is decided, which is before the auth stack below it is mounted. `useNavigation`
- * resolves against whichever container is active; the explicit `NavigationProp` typing keeps the
- * `StackActions.replace` calls checked the same way `LoginScreen` types them.
+ * Quick Password Unlock — the "White" `QuickUnlockWhite` design, password-only.
+ *
+ * Same visual family as LoginScreen (shared WhiteAuthLayout, social row,
+ * divider, full-pill Sign In button) but without the email field: a device that
+ * already knows this trader types a password to open their books, checked
+ * against the device's salted PBKDF2 verifier so it works with no signal.
+ *
+ * What this screen must not do is leak. It shows the form and nothing else — no
+ * takings, no unsynced totals, no order list. A wrong password costs progressively
+ * more time, and when the device has no verifier to check against, it says so and
+ * sends the person to the real login rather than accepting them quietly.
  */
 interface QuickUnlockScreenProps {
   onUnlocked: (password: string, locallyVerified: boolean) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked }) => {
-  const authTokens = useAuthTokens();
-  const { t } = useAppLocale();
-  const { windowWidth } = useResponsive();
-  const isWide = windowWidth >= 700;
   const navigation = useNavigation<NavigationProp<ParamListBase>>();
-  // `replace`, not `navigate`: the lock screen must not stay on the stack behind the login form, or
-  // signing in and back out lands the trader on a screen whose verifier the app has already discarded.
+  // `replace`, not `navigate`: the lock screen must not stay on the stack behind
+  // the login form, or signing in and back out lands the trader on a screen whose
+  // verifier the app has already discarded.
   const toLogin = useCallback(() => navigation.dispatch(StackActions.replace('Login')), [navigation]);
 
-  const [identity, setIdentity] = useState<LockIdentity | null | undefined>(undefined);
   const [password, setPassword] = useState('');
   const [revealed, setRevealed] = useState(false);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | undefined>();
-  const [offlineHint, setOfflineHint] = useState(false);
+  const [passwordFocused, setPasswordFocused] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [attempts, setAttempts] = useState<{ failures: number; lockedUntilMs: number | null }>({
     failures: 0, lockedUntilMs: null,
@@ -70,16 +54,16 @@ export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked
   useEffect(() => {
     let mounted = true;
     (async () => {
-      // Re-decide on mount, not just on cold start: leaving the app open past the twenty-day boundary
-      // must not keep a lock screen alive that the spec says has expired.
+      // Re-decide on mount, not just on cold start: leaving the app open past the
+      // twenty-day boundary must not keep a lock screen alive that the spec says
+      // has expired.
       const path = await decideEntryPath();
       if (!mounted) return;
       if (path !== 'quick-unlock') {
-        setIdentity(null);
         toLogin();
         return;
       }
-      setIdentity(await readIdentity());
+      await readIdentity();
       await refreshAttempts(Date.now());
     })();
     return () => { mounted = false; };
@@ -94,14 +78,9 @@ export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked
     return () => clearInterval(timer);
   }, [gate.locked]);
 
-  const maskedPhone = useMemo(
-    () => (identity ? maskPhone(identity.phone, identity.countryCode) : ''),
-    [identity],
-  );
-
   const submit = async () => {
     if (checking || gate.locked) return;
-    if (!password) { setError(t('unlockEnterPasswordError')); return; }
+    if (!password) { setError('Enter your password.'); return; }
     setChecking(true);
     setError(undefined);
     const at = Date.now();
@@ -128,159 +107,256 @@ export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked
     }
     setChecking(false);
     setPassword('');
-    setOfflineHint(false);
     if (result.outcome === 'locked') {
-      setError(t('unlockLockedError', { minutes: waitMinutes(result.waitMs) }));
+      setError(`Too many wrong tries. You can try again in ${waitMinutes(result.waitMs)} minute(s).`);
       return;
     }
     setError(result.lockedForMs > 0
-      ? t('unlockLockedForError', { minutes: waitMinutes(result.lockedForMs) })
-      : t('unlockWrongPasswordError', {
-          tries: result.triesLeft,
-          unit: result.triesLeft === 1 ? t('unlockTrySingular') : t('unlockTryPlural'),
-        }));
+      ? `Locked for ${waitMinutes(result.lockedForMs)} minute(s) after too many wrong tries.`
+      : `Wrong password. ${result.triesLeft} try(ies) left before a wait.`);
   };
 
   const useAnotherAccount = async () => {
-    // Clears the lock only. The unsynced queue is a trader's record of money already taken, so it stays
-    // on the device and stays tagged to whoever wrote it — the next account can neither send nor delete it.
+    // Clears the lock only. The unsynced queue is a trader's record of money already
+    // taken, so it stays on the device and stays tagged to whoever wrote it — the
+    // next account can neither send nor delete it.
     await clearLock();
     toLogin();
   };
 
-  if (identity === undefined) {
-    return (
-      <View style={[styles.loading, { backgroundColor: authTokens.colors.background }]}>
-        <ActivityIndicator color={authTokens.colors.green} />
-      </View>
-    );
-  }
+  const m = mockupPalette;
+  const fieldBorder = passwordFocused ? m.fieldBorderFocus : m.fieldBorder;
 
-  const lockedLabel = t('unlockLockedBadge', { minutes: waitMinutes(gate.waitMs) });
+  const footer = (
+    <>
+      <Text style={styles.footerText}>Don&apos;t have an account? </Text>
+      <TouchableOpacity
+        onPress={() => navigation.dispatch(StackActions.replace('Signup'))}
+        hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+      >
+        <Text style={styles.footerLink}>Sign Up</Text>
+      </TouchableOpacity>
+    </>
+  );
 
   return (
-    <AuthLayout
-      title={t('unlockWelcomeTitle', { name: identity ? firstNameOf(identity.fullName) : t('unlockFallbackName') })}
-      subtitle={gate.locked
-        ? t('unlockSubtitleLocked', { minutes: waitMinutes(gate.waitMs) })
-        : t('unlockSubtitleDefault')}
-      footer={
-        <TouchableOpacity onPress={useAnotherAccount} hitSlop={8} accessibilityRole="link">
-          <Text style={[styles.another, { color: authTokens.colors.textSecondary }]}>
-            {t('unlockUseAnother')}
-          </Text>
-        </TouchableOpacity>
-      }
+    <WhiteAuthLayout
+      title="Welcome Back"
+      subtitle="Enter your password to continue to your store."
+      footer={footer}
+      onBack={useAnotherAccount}
     >
-      {identity ? (
-        <>
-          <View style={[styles.identity, { backgroundColor: authTokens.colors.field, borderColor: authTokens.colors.border }]}>
-            <View style={[styles.avatar, { borderColor: authTokens.colors.green }]}>
-              <Text style={[styles.avatarText, { color: authTokens.colors.green }]}>{initialsOf(identity.fullName)}</Text>
-            </View>
-            <View style={styles.identityBody}>
-              <Text style={[styles.identityName, { color: authTokens.colors.textPrimary }]} numberOfLines={1}>
-                {identity.fullName}
-              </Text>
-              <Text style={[styles.identityMeta, { color: authTokens.colors.textHint }]} numberOfLines={1}>
-                {identity.businessName ? `${identity.businessName} · ` : ''}{maskedPhone}
-              </Text>
-            </View>
+      {/* Social Auth Row */}
+      <View style={styles.socialRow}>
+        <View style={[styles.socialButton, { opacity: 0.5 }]}>
+          <Ionicons name="logo-google" size={16} color={m.onSurface} />
+          <Text style={styles.socialText}>Google</Text>
+        </View>
+        <View style={[styles.socialButton, { opacity: 0.5 }]}>
+          <Ionicons name="logo-apple" size={16} color={m.onSurface} />
+          <Text style={styles.socialText}>Apple</Text>
+        </View>
+      </View>
+
+      {/* Minimal Or Separator */}
+      <View style={styles.divider}>
+        <View style={styles.dividerRule} />
+        <Text style={styles.dividerLabel}>or</Text>
+        <View style={styles.dividerRule} />
+      </View>
+
+      {/* Password-only form */}
+      <View style={styles.form}>
+        <View style={styles.formGroup}>
+          <Text style={styles.fieldLabel}>Password</Text>
+          <View style={styles.passwordWrapper}>
+            <TextInput
+              style={[
+                styles.field,
+                styles.passwordInput,
+                { borderColor: fieldBorder },
+              ]}
+              value={password}
+              onChangeText={(text) => { setPassword(text); setError(undefined); }}
+              onFocus={() => setPasswordFocused(true)}
+              onBlur={() => setPasswordFocused(false)}
+              onSubmitEditing={submit}
+              placeholder="Enter your password"
+              placeholderTextColor={m.onSurfaceVariant}
+              secureTextEntry={!revealed}
+              autoCapitalize="none"
+              autoCorrect={false}
+              autoComplete="password"
+              returnKeyType="done"
+              testID="unlock-password"
+            />
+            <TouchableOpacity
+              style={styles.eyeButton}
+              onPress={() => setRevealed((v) => !v)}
+              accessibilityRole="button"
+              accessibilityLabel={revealed ? 'Hide password' : 'Show password'}
+              hitSlop={10}
+            >
+              <Ionicons
+                name={revealed ? 'eye-off-outline' : 'eye-outline'}
+                size={18}
+                color={m.onSurfaceVariant}
+              />
+            </TouchableOpacity>
           </View>
+          {error ? <Text style={styles.errorText}>{error}</Text> : null}
+        </View>
 
-          <AnimatedInput
-            label={t('unlockPasswordLabel')}
-            value={password}
-            onChangeText={(text: string) => { setPassword(text); setError(undefined); }}
-            onSubmitEditing={submit}
-            secureTextEntry={!revealed}
-            autoCapitalize="none"
-            autoCorrect={false}
-            autoComplete="password"
-            editable={!gate.locked && !checking}
-            error={error}
-            placeholder={t('unlockPasswordPlaceholder')}
-            returnKeyType="done"
-            testID="unlock-password"
-            labelAction={
-              <TouchableOpacity onPress={() => navigation.navigate('ForgotPassword')} hitSlop={8} accessibilityRole="link">
-                <Text style={[styles.link, { color: authTokens.colors.textLink }]}>{t('unlockForgotPassword')}</Text>
-              </TouchableOpacity>
-            }
-            leftAdornment={
-              <View style={styles.adornment}>
-                <Ionicons name="lock-closed-outline" size={19} color={authTokens.colors.icon} />
-              </View>
-            }
-            rightAdornment={
-              <TouchableOpacity onPress={() => setRevealed((v) => !v)} hitSlop={10} accessibilityRole="button"
-                accessibilityLabel={revealed ? t('unlockHidePassword') : t('unlockShowPassword')} style={styles.adornment}>
-                <Ionicons name={revealed ? 'eye-off-outline' : 'eye-outline'} size={19} color={authTokens.colors.icon} />
-              </TouchableOpacity>
-            }
-          />
-
+        {/* Forgot Password link */}
+        <View style={styles.formOptions}>
+          <View />
           <TouchableOpacity
-            onPress={submit}
-            disabled={gate.locked || checking || !password}
-            activeOpacity={0.95}
-            testID="unlock-button"
-            style={[
-              styles.button,
-              isWide && styles.buttonTablet,
-              (gate.locked || checking || !password) && styles.buttonDisabled,
-              { backgroundColor: mockupPalette.primaryContainer },
-            ]}
+            onPress={() => navigation.navigate('ForgotPassword')}
+            accessibilityRole="button"
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           >
-            <Text style={[styles.buttonText, { color: mockupPalette.onPrimaryContainer }]}>
-              {checking ? t('unlockChecking') : gate.locked ? lockedLabel : t('unlockButton')}
-            </Text>
-            {!checking && !gate.locked ? (
-              <Ionicons name="arrow-forward" size={16} color={mockupPalette.onPrimaryContainer} style={styles.buttonIcon} />
-            ) : null}
+            <Text style={styles.forgotText}>Forgot Password?</Text>
           </TouchableOpacity>
+        </View>
 
-          {offlineHint ? (
-            <Text style={[styles.offline, { color: authTokens.colors.textSecondary }]}>
-              {t('unlockOfflineHint')}
-            </Text>
-          ) : null}
-        </>
-      ) : (
-        <Text style={[styles.offline, { color: authTokens.colors.textSecondary }]}>
-          {t('unlockNoIdentityFallback')}
-        </Text>
-      )}
-    </AuthLayout>
+        {/* Primary Unlock Pill */}
+        <TouchableOpacity
+          style={[styles.signInButton, (gate.locked || checking || !password) && styles.disabled]}
+          onPress={submit}
+          disabled={gate.locked || checking || !password}
+          activeOpacity={0.95}
+          testID="unlock-button"
+        >
+          <Text style={styles.signInText}>
+            {checking ? 'Checking…' : gate.locked ? `Locked · ${waitMinutes(gate.waitMs)} min` : 'Unlock'}
+          </Text>
+          <Ionicons name="arrow-forward" size={18} color={m.onPrimaryContainer} />
+        </TouchableOpacity>
+      </View>
+    </WhiteAuthLayout>
   );
 };
 
 const styles = StyleSheet.create({
-  loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  identity: {
-    flexDirection: 'row', alignItems: 'center', gap: 12,
-    borderRadius: 16, borderWidth: StyleSheet.hairlineWidth, padding: 12, marginBottom: 22,
+  socialRow: {
+    flexDirection: 'row',
+    gap: 12,
   },
-  avatar: {
-    width: 42, height: 42, borderRadius: 21, borderWidth: 1.5,
-    alignItems: 'center', justifyContent: 'center',
+  socialButton: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: 9999,
+    borderWidth: 1,
+    borderColor: mockupPalette.gray200,
+    backgroundColor: mockupPalette.gray50,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
   },
-  avatarText: { fontSize: 16, fontWeight: '700' },
-  identityBody: { flex: 1 },
-  identityName: { fontSize: 15, fontWeight: '700' },
-  identityMeta: { fontSize: 12.5, marginTop: 2, letterSpacing: 0.3 },
-  adornment: { paddingHorizontal: 6, height: 44, justifyContent: 'center' },
-  link: { fontSize: 12.5, fontWeight: '600' },
-  button: {
-    minHeight: 54, borderRadius: 999, flexDirection: 'row',
-    alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 22,
+  socialText: {
+    color: mockupPalette.onSurface,
+    fontSize: 13,
+    fontWeight: '600',
   },
-  buttonTablet: { minHeight: 58, alignSelf: 'flex-start', minWidth: 320 },
-  buttonDisabled: { opacity: 0.55 },
-  buttonText: { fontSize: 15, fontWeight: '700' },
-  buttonIcon: { marginLeft: 2 },
-  offline: { fontSize: 12.5, marginTop: 12, lineHeight: 18 },
-  another: { fontSize: 13, textDecorationLine: 'underline' },
+  divider: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  dividerRule: {
+    flex: 1,
+    height: 1,
+    backgroundColor: mockupPalette.gray200,
+  },
+  dividerLabel: {
+    color: mockupPalette.onSurfaceVariant,
+    fontSize: 13,
+  },
+  form: {
+    gap: 16,
+  },
+  formGroup: {
+    gap: 8,
+  },
+  fieldLabel: {
+    color: mockupPalette.onSurfaceVariant,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  field: {
+    width: '100%',
+    height: 52,
+    borderRadius: 9999,
+    backgroundColor: mockupPalette.fieldBg,
+    borderWidth: 1,
+    borderColor: mockupPalette.fieldBorder,
+    paddingHorizontal: 20,
+    fontSize: 15,
+    lineHeight: 22,
+    color: mockupPalette.onSurface,
+  },
+  passwordWrapper: {
+    position: 'relative',
+  },
+  passwordInput: {
+    paddingRight: 48,
+  },
+  eyeButton: {
+    position: 'absolute',
+    right: 16,
+    top: 0,
+    bottom: 0,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  errorText: {
+    color: mockupPalette.error,
+    fontSize: 12,
+    fontWeight: '600',
+    paddingHorizontal: 8,
+    marginTop: -2,
+  },
+  formOptions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+    marginTop: -2,
+  },
+  forgotText: {
+    color: mockupPalette.primary,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  signInButton: {
+    width: '100%',
+    height: 48,
+    borderRadius: 9999,
+    backgroundColor: mockupPalette.primaryContainer,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  signInText: {
+    color: mockupPalette.onPrimaryContainer,
+    fontSize: 15,
+    fontWeight: '600',
+    lineHeight: 20,
+  },
+  disabled: {
+    opacity: 0.6,
+  },
+  footerText: {
+    color: mockupPalette.onSurfaceVariant,
+    fontSize: 13,
+  },
+  footerLink: {
+    color: mockupPalette.primary,
+    fontSize: 13,
+    fontWeight: '600',
+  },
 });
 
 export default QuickUnlockScreen;
