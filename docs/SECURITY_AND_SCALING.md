@@ -143,7 +143,45 @@ X-TF-Signature  HMAC-SHA256(key, METHOD\nPATH\nTIMESTAMP\nNONCE\nSHA256(body))
   signal against clients that never capture — proof of a genuine app
   remains attestation, and proof of a present person remains the
   biometric step-up. Privacy: features, not traces, cross the wire;
-  nothing is retained beyond the security-event reason.
+  nothing is retained beyond the security-event reason. **Motion v2**
+  adds a gyroscope stream and an on-device spectral bucket
+  (`v2.<digest>.<n>.<accel>.<gyro>.<spectral>`; v1 when no gyro answers):
+  spectral 2 (near-machine-perfect periodicity from zero-crossing
+  regularity) records a weak `motion_periodic` signal — synthetic
+  waveforms and emulator injection land there, and so do car mounts,
+  which is why it only ever accrues weight.
+
+- **Device claim (`X-TF-Device`):** on the same sensitive writes the app
+  folds `v1.<count>` of strong JS-heuristic compromise signals (emulator
+  model, Frida/Xposed traces, tampered `Function.toString`, attached
+  debugger — `utils/deviceSignals.ts`) into the canonical string after
+  motion. ≥ 2 strong signals refuses the sensitive write with the same
+  generic 401 as every other refusal — detection is never announced and
+  there is no fake UI (v1); exactly 1 records `device_signal` (weight 5)
+  and proceeds; malformed records `device_malformed`; absence is the
+  legacy path (old clients). Honest limit: claiming is voluntary, so a
+  determined RE client omits the header and signs the legacy canonical —
+  this catches stock hooked/emulator setups and feeds the PDP; it is not
+  proof of integrity. Backend must deploy before a client build that
+  asserts the claim (an old server cannot verify the extra line).
+
+- **Proof-of-work on bootstrap auth (login/register/password-reset):**
+  `POST /auth/pow-challenge` issues a stateless HMAC-bound challenge;
+  the client grinds a SHA-256 counter to a tiered difficulty (12/15/18
+  leading zero bits by account risk; block-tier accounts are refused
+  issuance so the PDP takes over past the ~2–3s cap) and presents
+  `X-TF-PoW` on the attempt. Verification is one HMAC + one hash +
+  single-use nonce claim — fast-verify by design, since a memory-hard
+  puzzle's verify costs what solving costs and would make login the
+  cheapest DoS amplifier on the platform. Rollout is optional mode
+  (`POW_REQUIRED=true` flips enforcement after the solver-bearing build
+  is fully out): absent claim proceeds with a weak `pow_absent` signal;
+  present-but-invalid/expired/replayed is refused generically in both
+  modes. Unknown identifiers get the base tier (no existence leak);
+  issuance is IP-rate-limited. Honest limit: SHA-256 grinding favours
+  GPUs, so asymmetry against an equipped attacker is small — the value
+  is the per-attempt tax on compliant clients, issuance friction, and
+  PDP escalation; lockout/IP-blocking/maze remain load-bearing.
 
 ## 4. The fast stack (load balancer, Redis, replicas)
 

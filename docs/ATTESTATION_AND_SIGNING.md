@@ -231,9 +231,25 @@ resolved value. Per-user signing keys are never persisted server-side
 (emulator model hints, `Constants.device.isDevice`, Frida/Xposed/tampered
 `Function.toString` tells, debugger attachment). Honesty rules: these raise
 the cost of the cheapest attacks and feed the server's refusal reasons; they
-are **not** proof of root/jailbreak, and on their own they only short-circuit
-attestation attempts (saving round-trips), never block a user. Root/jailbreak
-proof belongs to the platform verdicts in §1.
+are **not** proof of root/jailbreak. They short-circuit attestation attempts
+(saving round-trips), and they also feed the **device claim** (`X-TF-Device`,
+§3 of `SECURITY_AND_SCALING.md`): on sensitive writes the count of strong
+signals (each detection counted once) rides the signature, and ≥ 2 refuses
+the write with the generic verification surface — silently, with no fake UI
+in v1. A stock device counts 0 and is untouched. Root/jailbreak *proof*
+belongs to the platform verdicts in §1.
+
+**Future task — native key custody (not scheduled in v1).** Today the
+per-user HMAC lock lives in JS memory (`utils/signing.ts`), so a fully
+hooked runtime can read it and sign arbitrarily. The categorical fix is a
+small native module (TurboModule) holding the lock in Android Keystore
+(StrongBox where available) / iOS Keychain with Secure Enclave, signing
+on-device without the key ever entering JS — non-exportable, hardware-bound
+where the hardware exists. Until that lands, RE extraction can yield a
+*working signer* for that one account (bounded by attestation verdicts,
+risk accumulation, and per-user locks that rotate); the design in §2
+assumes this honestly. Tracked here so the gap is a decision, not an
+oversight.
 
 Camera hardening (`backend/app/core/uploads.py`): product photos must carry a
 real camera identity — EXIF Make/Model in the file, or the make/model the
