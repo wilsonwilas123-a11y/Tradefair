@@ -188,3 +188,29 @@ Watch-first bottlenecks as you grow: the single Postgres primary (add a read
 replica / PgBouncer when write load demands), then splitting services along
 the existing `*_SERVICE_URL` seams (`docs/KEY_MANAGEMENT.md` describes the
 multi-service direction already prepared in the code).
+
+
+## 5. Supply-chain scanning (CI)
+
+`.github/workflows/security.yml` runs on every push/PR plus a weekly sweep:
+gitleaks over full history (a secret committed long ago still counts),
+pip-audit against the backend, `ai_service` and `translation_service`
+requirement sets (environment-mode: install what would deploy, audit what
+got installed), and `npm audit --audit-level=high` for the frontend.
+Dependabot (`.github/dependabot.yml`) opens weekly update PRs.
+
+Baseline findings from the first local audits (Dec 2026, sandbox advisory
+data): frontend carries 2 high-severity transitives (`css-select`,
+`domutils`, 23 moderates besides); the backend environment has published
+advisories against `cryptography`, `pillow`, `pyjwt`, `python-multipart`
+and `starlette` among others. These are triage input for the first CI runs,
+not yet fixed — the gates exist so *new* findings surface immediately.
+
+Known limits and flagged follow-ups: audits are only as fresh as the
+advisory databases; `backend/requirements.txt` still mixes exact pins with
+ranges (full pins, eventually `--hash` pinning via pip-compile, would make
+pip-audit's `-r` mode and fresh installs reproducible — decision pending);
+`frontend/` currently carries both `package-lock.json` and `pnpm-lock.yaml`
+(npm is canonical for EAS builds; the dual lockfile invites drift — pick
+one). Gitleaks findings need an allowlist policy once the first run shows
+what history contains (example keys in docs/tests are the usual noise).

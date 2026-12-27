@@ -1,0 +1,46 @@
+# Dependency updates (Concept 4). Weekly PRs, capped so the queue stays
+# reviewable; minor/patch frontend updates are grouped into one PR.
+#
+# Notes:
+# - backend/requirements.txt mixes exact pins and ranges, so Dependabot
+#   proposes the latest allowed version there; ai_service is fully pinned
+#   by policy (see its header comment) — review those PRs by hand.
+# - frontend/ carries both package-lock.json and pnpm-lock.yaml;
+#   Dependabot (npm ecosystem) maintains package-lock.json. Picking one
+#   manager and deleting the other lockfile is a flagged follow-up.
+version: 2
+updates:
+  - package-ecosystem: "pip"
+    directory: "/backend"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+
+  - package-ecosystem: "pip"
+    directory: "/ai_service"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+
+  - package-ecosystem: "pip"
+    directory: "/translation_service"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+
+  - package-ecosystem: "npm"
+    directory: "/frontend"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    groups:
+      minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
