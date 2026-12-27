@@ -92,7 +92,7 @@ async def create_customer(
                 ) from exc
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A customer with this phone number already exists.",
+            detail="A customer with this phone number exists.",
         ) from exc
     await db.refresh(customer)
     return customer
@@ -163,7 +163,7 @@ async def update_customer(
         await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A customer with this phone number already exists.",
+            detail="A customer with this phone number exists.",
         ) from exc
     await db.refresh(customer)
     return customer
@@ -258,7 +258,7 @@ async def create_supplier(
                 ) from exc
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A supplier with this phone number already exists.",
+            detail="A supplier with this phone number exists.",
         ) from exc
     await db.refresh(supplier)
     return supplier
@@ -318,7 +318,7 @@ async def update_supplier(
         await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A supplier with this phone number already exists.",
+            detail="A supplier with this phone number exists.",
         ) from exc
     await db.refresh(supplier)
     return supplier

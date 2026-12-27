@@ -118,7 +118,7 @@ async def create_product(
                     },
                 ) from exc
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail="A product with this SKU already exists."
+            status_code=status.HTTP_409_CONFLICT, detail="A product with this SKU exists."
         ) from exc
     await db.refresh(product)
     await write_audit(
@@ -272,7 +272,7 @@ async def update_product(
     except IntegrityError as exc:
         await db.rollback()
         raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT, detail="A product with this SKU already exists."
+            status_code=status.HTTP_409_CONFLICT, detail="A product with this SKU exists."
         ) from exc
     await db.refresh(product)
     on_hand = await stock_on_hand(db, business_id, [product.id])
