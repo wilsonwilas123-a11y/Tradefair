@@ -9,7 +9,7 @@ from fastapi import HTTPException, status
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 import jwt
-from sqlalchemy import or_, select, update
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -947,6 +947,172 @@ async def revoke_push_token(db: AsyncSession, user: User, token: str) -> None:
         .where(PushToken.user_id == user.id, PushToken.token == token, PushToken.revoked_at.is_(None))
         .values(revoked_at=utc_now())
     )
+    await db.commit()
+
+
+# ------------------------------------------------------------ account deletion ----
+
+_DELETED_EMAIL = "deleted@tradefair.invalid"
+# Payment/audit records that survive deletion (owner decision: retain payment
+# records, scrubbed of identity) — their user references move to the tombstone.
+_RETAIN_USER_COLS = {
+    ("payments", "buyer_id"),
+    ("withdrawals", "user_id"),
+    ("marketplace_orders", "buyer_id"),
+    ("platform_admin_audit", "actor_id"),
+}
+_BUSINESS_HISTORY_TABLES = ("marketplace_orders", "payments", "withdrawals", "sales", "partner_charges")
+
+
+def _fk_columns_to(target_table: str) -> list[tuple[object, object, str | None]]:
+    """(table, column, ondelete) for every FK pointing at ``target_table``.
+
+    Deletion drives off live metadata instead of a hand-kept table list, so a
+    future model with a user/business FK is handled by the same rules — and
+    the explicit deletes work identically on engines with FK enforcement on
+    (Postgres) or off (SQLite in tests)."""
+    from app.db.base import Base
+
+    found = []
+    for table in Base.metadata.sorted_tables:
+        for fk in table.foreign_keys:
+            if fk.column.table.name == target_table:
+                found.append((table, fk.parent, fk.ondelete))
+    return found
+
+
+async def _tombstone_user(db: AsyncSession) -> User:
+    """The shared placeholder that retained payment records point at after
+    their owner deletes their account. Find-or-create; it can never sign in
+    (random unusable password, no phone)."""
+    tomb = await db.scalar(select(User).where(User.email == _DELETED_EMAIL))
+    if tomb is None:
+        tomb = User(email=_DELETED_EMAIL, full_name="Deleted user",
+                    password_hash=hash_secret(secrets.token_urlsafe(48)), is_phone_verified=False)
+        db.add(tomb)
+        await db.flush()
+    return tomb
+
+
+async def delete_account(db: AsyncSession, user: User, password: str) -> None:
+    """Permanently delete the caller's account (owner decision 2026-12-24:
+    delete everything, but retain payment records decoupled from identity).
+
+    - Password-confirmed; administrator accounts refuse (409) so the audit
+      trail of who administered the platform cannot be self-erased.
+    - Owned businesses: ownership transfers to the longest-standing active
+      member; with no successor the business becomes an anonymized shell if
+      it has order/payment history, otherwise it is deleted with its subtree.
+    - Payment records (payments, orders, withdrawals, sale ledger) and the
+      platform audit trail survive with user references moved to a tombstone
+      identity and free-text buyer notes scrubbed.
+    - Everything personal (sessions, devices/attestations, OTPs, consents,
+      push tokens, chat reads, ads, recommendations...) is hard-deleted;
+      SET NULL references elsewhere are nullified explicitly.
+    """
+    # Register every model module so metadata-driven sweeps see all tables.
+    import app.modules.admin.models  # noqa: F401
+    import app.modules.billing.models  # noqa: F401
+    import app.modules.businesses.models  # noqa: F401
+    import app.modules.communication.models  # noqa: F401
+    import app.modules.marketplace.models  # noqa: F401
+    import app.modules.markets.models  # noqa: F401
+    import app.modules.partners.models  # noqa: F401
+    import app.modules.payments.models  # noqa: F401
+    import app.modules.perks.models  # noqa: F401
+    import app.modules.recommendations.models  # noqa: F401
+    import app.modules.seller_ads.models  # noqa: F401
+    import app.modules.trade.models  # noqa: F401
+
+    from app.db.base import Base
+    from app.modules.admin.models import SecurityEvent
+    from app.modules.businesses.models import Business, BusinessMembership
+    from app.modules.marketplace.models import Listing
+
+    if user.is_admin:
+        raise HTTPException(409, "Administrator accounts cannot be deleted this way. Contact support.")
+    if not user.password_hash or not verify_secret(password, user.password_hash):
+        raise HTTPException(403, "Password confirmation failed.")
+    uid = user.id
+    tombstone = await _tombstone_user(db)
+    tables = Base.metadata.tables
+
+    # 1. Businesses this user owns: transfer, anonymize as shell, or delete.
+    owned = (await db.scalars(select(Business).where(Business.owner_id == uid))).all()
+    for biz in owned:
+        successor = await db.scalar(
+            select(BusinessMembership)
+            .where(BusinessMembership.business_id == biz.id, BusinessMembership.user_id != uid,
+                   BusinessMembership.is_active.is_(True))
+            .order_by(BusinessMembership.created_at)
+            .limit(1)
+        )
+        if successor is not None:
+            biz.owner_id = successor.user_id
+            successor.is_owner = True
+            continue
+        has_history = False
+        for name in _BUSINESS_HISTORY_TABLES:
+            table = tables[name]
+            hit = await db.scalar(select(table.c.id).where(table.c.business_id == biz.id).limit(1))
+            if hit is not None:
+                has_history = True
+                break
+        if has_history:
+            biz.owner_id = tombstone.id
+            biz.name = "Deleted business"
+            biz.is_active = False
+            biz.is_discoverable = False
+            for col in ("phone", "email", "address", "description", "tagline", "announcement",
+                        "social_links", "contact_whatsapp", "logo_url", "cover_image_url",
+                        "location_address", "market_name", "street_name", "line_block",
+                        "operating_hours", "bank_names", "location_lat", "location_lng"):
+                setattr(biz, col, None)
+            await db.execute(update(Listing).where(Listing.business_id == biz.id)
+                             .values(is_published=False))
+        else:
+            for table, col, _ondelete in reversed(_fk_columns_to("businesses")):
+                await db.execute(delete(table).where(col == biz.id))
+            await db.delete(biz)
+        await db.flush()
+
+    # 2. Retained payment/audit records move to the tombstone identity.
+    for table_name, column_name in _RETAIN_USER_COLS:
+        table = tables[table_name]
+        values = {table.c[column_name]: tombstone.id}
+        if table_name == "marketplace_orders":
+            values[table.c.buyer_note] = None  # free text can carry the buyer's own details
+        await db.execute(update(table).where(table.c[column_name] == uid).values(values))
+    invitations = tables["invitations"]
+    await db.execute(delete(invitations).where(invitations.c.inviter_id == uid))
+
+    # 3. Nullify SET NULL-style user references (both nullable-by-design FKs and
+    #    plain nullable FKs with no declared action).
+    for table, col, ondelete in _fk_columns_to("users"):
+        if (table.name, col.name) in _RETAIN_USER_COLS or ondelete == "CASCADE":
+            continue
+        if ondelete == "SET NULL" or (ondelete is None and col.nullable):
+            await db.execute(update(table).where(col == uid).values({col: None}))
+
+    # 4. The deleter's buyer-side conversations go with their contents.
+    conversations = tables["chat_conversations"]
+    conv_ids = (await db.scalars(
+        select(conversations.c.id).where(conversations.c.buyer_id == uid))).all()
+    if conv_ids:
+        for child in ("chat_messages", "chat_attachments", "chat_reads"):
+            child_table = tables[child]
+            await db.execute(delete(child_table).where(child_table.c.conversation_id.in_(conv_ids)))
+
+    # 5. CASCADE user children (sessions, tokens, grants, memberships, reads,
+    #    step-ups, ads, recommendations...), children before parents.
+    for table, col, ondelete in reversed(_fk_columns_to("users")):
+        if ondelete == "CASCADE":
+            await db.execute(delete(table).where(col == uid))
+
+    # 6. Record the deletion, then remove the user (every session dies with it).
+    db.add(SecurityEvent(reason="account_deleted", method="DELETE", path="/auth/me",
+                         user_id=tombstone.id, ip_address=""))
+    await db.delete(user)
     await db.commit()
 
 

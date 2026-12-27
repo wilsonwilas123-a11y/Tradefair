@@ -46,6 +46,7 @@ from app.modules.auth.schemas import (
     PhoneOtpRequestResponse,
     PhoneOtpVerifyRequest,
     PushTokenIn,
+    AccountDeleteIn,
     ProfileUpdate,
     PinSetRequest,
     PinVerifyRequest,
@@ -82,6 +83,7 @@ from app.modules.auth.service import (
     refresh_user_session,
     register_user,
     register_push_token,
+    delete_account,
     revoke_push_token,
     request_parental_consent,
     revoke_parental_consent,
@@ -433,6 +435,17 @@ async def delete_push_token(token: str,
                             db: AsyncSession = Depends(get_db)) -> Response:
     """Revoke one of the caller's tokens (device sign-out). Always 204."""
     await revoke_push_token(db, current_user, token)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_me(payload: AccountDeleteIn,
+                    current_user: User = Depends(get_current_user),
+                    db: AsyncSession = Depends(get_db)) -> Response:
+    """Permanently delete the caller's account. Password-confirmed; personal
+    data is hard-deleted, payment records are retained anonymized. This cannot
+    be undone."""
+    await delete_account(db, current_user, payload.password)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
