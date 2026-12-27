@@ -1,5 +1,6 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Alert, StyleSheet, Text, TouchableOpacity, View, Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 import { Ionicons } from '@expo/vector-icons';
 import { StackActions } from '@react-navigation/native';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
@@ -13,7 +14,7 @@ import { useAuthTokens, type AuthTokens } from '@theme/auth-tokens';
 import { useResponsive } from '@utils/scaling';
 import type { LoginCredentials, LoginIdentifierType } from '@services/api';
 import { AuthLayout } from './AuthLayout';
-import { GoogleLogo } from './AuthShared';
+import { GoogleLogo, mockupPalette } from './AuthShared';
 import { AgeAssuranceNotice } from './AgeAssuranceNotice';
 
 
@@ -47,6 +48,29 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [oauthLoading, setOauthLoading] = useState<'google' | 'apple' | null>(null);
+  const [remember, setRemember] = useState(true);
+
+  // "Remember me" persists the choice on the device so a returning trader is not
+  // forced to re-tick it every sign-in. SecureStore is already used by the rest
+  // of the auth flow, so this is the same secure, encrypted store.
+  useEffect(() => {
+    (async () => {
+      try {
+        const stored = await SecureStore.getItemAsync('login_remember_me');
+        if (stored !== null) setRemember(stored === '1');
+      } catch {
+        // Default on if the value cannot be read — the mockup ships it on.
+      }
+    })();
+  }, []);
+
+  const toggleRemember = () => {
+    setRemember((prev) => {
+      const next = !prev;
+      SecureStore.setItemAsync('login_remember_me', next ? '1' : '0').catch(() => {});
+      return next;
+    });
+  };
 
   const buildPhoneNumber = useCallback((raw: string): string => {
     const compact = raw.replace(/[\s\-()]/g, '');
@@ -168,7 +192,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         }
         hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
       >
-        <Text style={styles.footerLink}>Get started free</Text>
+        <Text style={styles.footerLink}>Sign Up</Text>
       </TouchableOpacity>
     </>
   );
@@ -179,11 +203,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         headerAction={{ label: 'Create account', onPress: () => navigation.dispatch(StackActions.replace(isBuyer ? 'BuyerSignup' : 'Signup')) }}
         introBadge="Lagos & Global"
         title="Welcome back"
-        subtitle={
-          isBuyer
-            ? 'Sign in to continue shopping with TradeFair.'
-            : 'Sign in to check your orders, chats, and store sales.'
-        }
+        subtitle="Stay connected by signing in with your email and password to access your store."
         footer={footer}
       >
         <View style={styles.form} testID="login-form">
@@ -255,9 +275,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           <View style={styles.passwordBlock}>
           <AnimatedInput
             label="Password"
-            labelAction={<TouchableOpacity onPress={() => navigation.navigate('ForgotPassword')} accessibilityRole="button" hitSlop={8}>
-              <Text style={styles.forgotText}>Forgot password?</Text>
-            </TouchableOpacity>}
             value={password}
             error={passwordError}
             placeholder="Enter your password"
@@ -294,26 +311,47 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             }
           />
 
+          <View style={styles.accountRow}>
+            <TouchableOpacity
+              onPress={toggleRemember}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: remember }}
+              accessibilityLabel="Remember me"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <View style={[styles.rememberTrack, remember && styles.rememberTrackOn]}>
+                <View style={[styles.rememberThumb, remember && styles.rememberThumbOn]} />
+              </View>
+              <Text style={styles.rememberLabel}>Remember me</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => navigation.navigate('ForgotPassword')}
+              accessibilityRole="button"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Text style={styles.forgotText}>Forgot password?</Text>
+            </TouchableOpacity>
+          </View>
           </View>
 
           <TouchableOpacity
             style={[styles.primaryButton, loading && styles.disabled]}
             onPress={handleLogin}
             disabled={loading}
-            activeOpacity={0.82}
+            activeOpacity={0.95}
             testID="signin-button"
           >
             <Text style={styles.primaryButtonText}>
-              {loading ? 'Signing in…' : 'Sign In to TradeFair'}
+              {loading ? 'Signing in…' : 'Sign In'}
             </Text>
             {!loading && (
-              <Ionicons name="arrow-forward" size={scaleFont(16)} color={authTokens.colors.buttonPrimaryText} />
+              <Ionicons name="arrow-forward" size={scaleFont(16)} color={mockupPalette.onPrimaryContainer} />
             )}
           </TouchableOpacity>
 
           <View style={styles.divider}>
             <View style={styles.dividerRule} />
-            <Text style={styles.dividerLabel}>or continue with</Text>
+            <Text style={styles.dividerLabel}>or</Text>
             <View style={styles.dividerRule} />
           </View>
 
@@ -432,17 +470,41 @@ const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
   },
   passwordBlock: { gap: 12 },
   forgotPassword: { alignSelf: 'flex-end', paddingVertical: 2 },
-  forgotText: { color: authTokens.colors.textLink, fontSize: 13, fontWeight: '600', marginBottom: 6 },
+  forgotText: { color: mockupPalette.primary, fontSize: 13, fontWeight: '600', marginBottom: 6 },
+  accountRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: -4,
+  },
+  rememberTrack: {
+    width: 40,
+    height: 24,
+    borderRadius: 12,
+    backgroundColor: mockupPalette.gray200,
+    padding: 2.5,
+    justifyContent: 'center',
+  },
+  rememberTrackOn: { backgroundColor: mockupPalette.primaryContainer },
+  rememberThumb: {
+    width: 19,
+    height: 19,
+    borderRadius: 9.5,
+    backgroundColor: mockupPalette.white,
+    transform: [{ translateX: 0 }],
+  },
+  rememberThumbOn: { transform: [{ translateX: 16 }] },
+  rememberLabel: { color: authTokens.colors.textSecondary, fontSize: 13, marginLeft: 8 },
   primaryButton: {
     minHeight: 54,
-    borderRadius: 12,
-    backgroundColor: authTokens.colors.buttonPrimary,
+    borderRadius: 999,
+    backgroundColor: mockupPalette.primaryContainer,
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
     gap: 9,
   },
-  primaryButtonText: { color: authTokens.colors.buttonPrimaryText, fontSize: 16, fontWeight: '700' },
+  primaryButtonText: { color: mockupPalette.onPrimaryContainer, fontSize: 16, fontWeight: '700' },
   disabled: { opacity: 0.65 },
   divider: {
     flexDirection: 'row',
@@ -456,13 +518,13 @@ const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
     flex: 1,
     minHeight: 54,
     borderWidth: 1,
-    borderColor: authTokens.colors.dividerLine,
-    borderRadius: 12,
-    backgroundColor: authTokens.colors.buttonSecondaryBg,
+    borderColor: mockupPalette.gray200,
+    borderRadius: 999,
+    backgroundColor: mockupPalette.gray50,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 9,
+    gap: 8,
   },
   socialText: { color: authTokens.colors.textPrimary, fontSize: 16, fontWeight: '600' },
   footerText: { color: authTokens.colors.textSecondary, fontSize: 15 },

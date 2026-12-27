@@ -23,6 +23,32 @@ export const authPalette = {
 };
 
 /**
+ * Quick Unlock / Sign-In mockup palette ("White" variant).
+ *
+ * Scoped to the two auth screens this redesign covers. These values match the
+ * exported mockup tokens (light-primary-container #00D96F, light-on-primary-
+ * container #00210B, etc.) and are applied locally so the global theme palette
+ * in `theme/colors.ts` is untouched — `primaryContainer`/`onPrimaryContainer`
+ * are used by dozens of non-auth screens and must not shift.
+ */
+export const mockupPalette = {
+  white: '#FFFFFF',
+  fieldBg: '#F9FAFB',
+  fieldBorder: '#E5E7EB',
+  fieldBorderFocus: '#006D35',
+  primary: '#006D35',
+  primaryContainer: '#00D96F',
+  onPrimaryContainer: '#00210B',
+  onSurface: '#111F14',
+  onSurfaceVariant: '#263428',
+  error: '#BA1A1A',
+  outlineVariant: '#9FAF9F',
+  gray50: '#F9FAFB',
+  gray100: '#F3F4F6',
+  gray200: '#E5E7EB',
+};
+
+/**
  * TradeFair mark — the Stall.
  * A market stall roof over a counter, with a mint coin above: stock, counter, trade.
  */

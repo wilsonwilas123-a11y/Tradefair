@@ -27,6 +27,7 @@ import {
 } from '@services/sessionLock';
 import type { LockIdentity } from '@utils/session-lock';
 import { AuthLayout } from './AuthLayout';
+import { mockupPalette } from './AuthShared';
 import { useAppLocale } from '../../i18n';
 
 /**
@@ -222,20 +223,20 @@ export const QuickUnlockScreen: React.FC<QuickUnlockScreenProps> = ({ onUnlocked
           <TouchableOpacity
             onPress={submit}
             disabled={gate.locked || checking || !password}
-            activeOpacity={0.82}
+            activeOpacity={0.95}
             testID="unlock-button"
             style={[
               styles.button,
               isWide && styles.buttonTablet,
               (gate.locked || checking || !password) && styles.buttonDisabled,
-              { backgroundColor: authTokens.colors.buttonPrimary },
+              { backgroundColor: mockupPalette.primaryContainer },
             ]}
           >
-            <Text style={[styles.buttonText, { color: authTokens.colors.buttonPrimaryText }]}>
+            <Text style={[styles.buttonText, { color: mockupPalette.onPrimaryContainer }]}>
               {checking ? t('unlockChecking') : gate.locked ? lockedLabel : t('unlockButton')}
             </Text>
             {!checking && !gate.locked ? (
-              <Ionicons name="lock-closed" size={16} color={authTokens.colors.buttonPrimaryText} style={styles.buttonIcon} />
+              <Ionicons name="arrow-forward" size={16} color={mockupPalette.onPrimaryContainer} style={styles.buttonIcon} />
             ) : null}
           </TouchableOpacity>
 
@@ -271,7 +272,7 @@ const styles = StyleSheet.create({
   adornment: { paddingHorizontal: 6, height: 44, justifyContent: 'center' },
   link: { fontSize: 12.5, fontWeight: '600' },
   button: {
-    minHeight: 54, borderRadius: 12, flexDirection: 'row',
+    minHeight: 54, borderRadius: 999, flexDirection: 'row',
     alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 22,
   },
   buttonTablet: { minHeight: 58, alignSelf: 'flex-start', minWidth: 320 },
