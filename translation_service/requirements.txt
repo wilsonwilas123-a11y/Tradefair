@@ -5,7 +5,7 @@ ctranslate2==4.6.0
 setuptools<81
 transformers==4.48.3
 huggingface-hub==0.28.1
-sentencepiece>=0.2.0
+sentencepiece>=0.2.3
 cachetools==5.5.2
 slowapi==0.1.9
 
