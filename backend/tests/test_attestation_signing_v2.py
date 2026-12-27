@@ -178,8 +178,14 @@ _SA_PEM = _RSA_KEY.private_bytes(
     serialization.NoEncryption()).decode()
 
 
+# The "official release" signing-certificate digest the pin expects
+# (bare lowercase hex; Google reports colon-separated uppercase).
+OFFICIAL_CERT_DIGEST = "aa" * 32
+
+
 def _configure_play(monkeypatch) -> None:
     monkeypatch.setattr(get_settings(), "PLAY_INTEGRITY_PACKAGE_NAME", "com.tradefair.app")
+    monkeypatch.setattr(get_settings(), "PLAY_INTEGRITY_CERT_SHA256", OFFICIAL_CERT_DIGEST)
     monkeypatch.setattr(get_settings(), "GOOGLE_SERVICE_ACCOUNT_JSON", json.dumps({
         "client_email": "svc@tradefair.iam.gserviceaccount.com",
         "private_key": _SA_PEM,
@@ -193,7 +199,10 @@ def _play_payload(request_hash: str, now_ms: int, **over) -> dict:
             "requestHash": request_hash,
             "timestampMillis": now_ms,
         },
-        "appIntegrity": {"appRecognitionVerdict": "PLAY_RECOGNIZED"},
+        "appIntegrity": {
+            "appRecognitionVerdict": "PLAY_RECOGNIZED",
+            "certificateSha256Digest": [":".join(OFFICIAL_CERT_DIGEST[i:i + 2] for i in range(0, 64, 2)).upper()],
+        },
         "deviceIntegrity": {"deviceRecognitionVerdict": ["MEETS_DEVICE_INTEGRITY"]},
     }
     payload.update(over)
@@ -221,6 +230,7 @@ async def test_play_integrity_verdicts(monkeypatch) -> None:
 
     verdict = await att.verify_play_integrity("tok", expected_request_hash=action_hash, http=http, now_ms=now_ms)
     assert verdict["package_name"] == "com.tradefair.app"
+    assert verdict["cert_sha256_digest"] == OFFICIAL_CERT_DIGEST
     assert "MEETS_DEVICE_INTEGRITY" in verdict["device_labels"]
 
     async def reason(**over) -> str:
@@ -239,6 +249,17 @@ async def test_play_integrity_verdicts(monkeypatch) -> None:
     assert await reason(testingDetails={"isTestingResponse": True}) == "testing_response"
     assert await reason(appIntegrity={"appRecognitionVerdict": "UNRECOGNIZED_APP"}) == "app_not_recognized"
     assert await reason(deviceIntegrity={"deviceRecognitionVerdict": ["MEETS_BASIC_INTEGRITY"]}) == "device_not_integrity"
+    # Identity pinning: a genuine token from a differently-signed build
+    # (the rebuilt-clone case) is refused on the certificate digest...
+    assert await reason(appIntegrity={
+        "appRecognitionVerdict": "PLAY_RECOGNIZED",
+        "certificateSha256Digest": ["BB:" * 31 + "BB"],
+    }) == "cert_digest_mismatch"
+    # ...and with no pin configured at all, verification fails closed
+    # instead of degrading to generic token validity.
+    monkeypatch.setattr(get_settings(), "PLAY_INTEGRITY_CERT_SHA256", "")
+    assert await reason() == "cert_digest_pin_missing"
+
 
     failing = _mock_google(holder, fail_decode=True)
     with pytest.raises(att.AttestationError) as caught:
@@ -511,10 +532,14 @@ async def test_app_attest_http_round_trip_and_grant_gate(client, session_factory
     assert status.json()["app_attest_configured"] is True
 
 
-async def test_attestation_gate_is_noop_until_enforced(client, session_factory) -> None:
+async def test_attestation_gate_is_noop_until_enforced(client, session_factory, monkeypatch) -> None:
     owner = await register_verified(client, phone="08067000777", email="gate-off@example.com")
+    # Shipped default is ON (fail-closed); the suite pins it off in
+    # conftest, so prove the code default with a clean environment.
+    monkeypatch.delenv("ATTESTATION_REQUIRED", raising=False)
+    get_settings.cache_clear()
+    assert get_settings().ATTESTATION_REQUIRED is True
+    monkeypatch.setattr(get_settings(), "ATTESTATION_REQUIRED", False)
     async with session_factory() as db:
         user = await db.scalar(select(User).where(User.id == owner["user"]["id"]))
-        # ATTESTATION_REQUIRED defaults False: nothing changes for users.
-        assert get_settings().ATTESTATION_REQUIRED is False
         await att.require_attestation(db, user, att.PAYMENT_CHECKOUT_ACTION)

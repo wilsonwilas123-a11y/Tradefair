@@ -454,6 +454,18 @@ async def get_avatar(key: str) -> Response:
 # (the age-provider pattern) so the app can degrade gracefully.
 
 
+async def _refuse_attestation(db: AsyncSession, user_id, path: str) -> None:
+    """Tarpit (delay + risk signal), then the one generic refusal.
+
+    Every attestation failure — bad verdict, wrong identity, replay,
+    emulator-claimed — takes this path so probing costs wall-clock time
+    maze-style instead of returning a clean fast rejection to iterate
+    against. The response body never changes.
+    """
+    await att.tarpit_delay(db, user_id, path=path)
+    raise att.generic_refusal()
+
+
 def _decode_b64(value: str) -> bytes:
     try:
         return base64.b64decode(value + "=" * (-len(value) % 4), validate=False)
@@ -471,6 +483,7 @@ async def attestation_status(
     return {
         "required": get_settings().ATTESTATION_REQUIRED,
         "play_integrity_configured": att.play_integrity_configured(),
+        "play_cert_pin_configured": att.play_cert_pin_configured(),
         "app_attest_configured": att.app_attest_configured(),
         "grants": await att.recent_grant_actions(db, current_user.id),
     }
@@ -484,7 +497,7 @@ async def attest_play_integrity(
 ) -> dict[str, Any]:
     """Verify a Play Integrity token bound to `action` and mint a grant."""
     if payload.emulator:
-        raise att.generic_refusal()
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/play-integrity")
     if not att.play_integrity_configured():
         raise att.not_configured()
     try:
@@ -493,7 +506,7 @@ async def attest_play_integrity(
             expected_request_hash=att.attestation_request_hash(payload.action),
         )
     except att.AttestationError:
-        raise att.generic_refusal() from None
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/play-integrity")
     await att.upsert_attestation(
         db, user_id=current_user.id, platform="android", key_id=payload.device_id,
         app_package=verdict["package_name"],
@@ -525,12 +538,12 @@ async def app_attest_attest(
 ) -> dict[str, Any]:
     """Register a new App Attest credential and mint the action's grant."""
     if payload.emulator:
-        raise att.generic_refusal()
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/app-attest/attest")
     if not att.app_attest_configured():
         raise att.not_configured()
     nonce = _decode_b64(payload.nonce)
     if not await att.consume_challenge(db, current_user.id, payload.action, nonce):
-        raise att.generic_refusal()
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/app-attest/attest")
     try:
         credential = att.verify_app_attest_attestation(
             _decode_b64(payload.attestation_object),
@@ -539,7 +552,7 @@ async def app_attest_attest(
             root_ca_pem=att.root_ca_pem() or b"",
         )
     except att.AttestationError:
-        raise att.generic_refusal() from None
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/app-attest/attest")
     await att.upsert_attestation(
         db, user_id=current_user.id, platform="ios", key_id=credential["key_id"],
         public_key_pem=credential["public_key_pem"], counter=credential["counter"],
@@ -558,7 +571,7 @@ async def app_attest_assert(
 ) -> dict[str, Any]:
     """Verify a per-action assertion from a registered credential."""
     if payload.emulator:
-        raise att.generic_refusal()
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/app-attest/assert")
     if not att.app_attest_configured():
         raise att.not_configured()
     row = await db.scalar(select(DeviceAttestation).where(
@@ -567,10 +580,10 @@ async def app_attest_assert(
         DeviceAttestation.platform == "ios",
     ))
     if row is None or not row.public_key_pem:
-        raise att.generic_refusal()
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/app-attest/assert")
     nonce = _decode_b64(payload.nonce)
     if not await att.consume_challenge(db, current_user.id, payload.action, nonce):
-        raise att.generic_refusal()
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/app-attest/assert")
     try:
         new_counter = att.verify_app_attest_assertion(
             _decode_b64(payload.assertion_object),
@@ -579,7 +592,7 @@ async def app_attest_assert(
             stored_counter=row.counter,
         )
     except att.AttestationError:
-        raise att.generic_refusal() from None
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/app-attest/assert")
     row.counter = new_counter
     row.last_attested_at = utc_now()
     await db.commit()

@@ -4,21 +4,25 @@ Binds sensitive actions to a genuine, untampered app binary on a genuine
 device. The client obtains a platform proof bound to an action
 (``attestation_request_hash``), the server verifies it against the platform
 (Google's decode endpoint / Apple's attestation-object cryptography), and a
-short-lived, action-scoped grant is recorded. Sensitive endpoints consult
-grants only while ``ATTESTATION_REQUIRED`` is enabled, so this layer rolls
-out without ever locking legitimate users out during the transition: no
-provider configured -> endpoints answer an honest 503; proof unavailable on
-a device (Expo Go, sideloads, spotty networks) -> no grant, and actions keep
-working until enforcement is flipped on with store keys in place.
+short-lived, action-scoped grant is recorded. Enforcement is ON by default
+(``ATTESTATION_REQUIRED``): sensitive endpoints demand a fresh grant, and
+the layer fails closed — no provider configured -> endpoints answer an
+honest 503 and gated actions refuse; a token clears only when its identity
+matches the pinned official values (Play: package name + signing-certificate
+SHA-256 digest; App Attest: rpIdHash over the pinned app id), never on
+generic token validity alone. Failed attempts are tarpitted (jittered delay
+plus a risk signal), maze-style, so probing costs time.
 
 Full design, diagrams and failure-mode table: docs/ATTESTATION_AND_SIGNING.md.
 Attestation failure reasons are server-side taxonomy only; clients receive
 one generic refusal, matching the request-signing checker.
 """
 
+import asyncio
 import base64
 import hashlib
 import json
+import random
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
@@ -71,6 +75,53 @@ def not_configured() -> HTTPException:
         status.HTTP_503_SERVICE_UNAVAILABLE,
         "Device verification is not available on this server yet.",
     )
+
+
+def _normalize_cert_digest(value: str) -> str:
+    return (value or "").replace(":", "").replace(" ", "").strip().lower()
+
+
+def pinned_cert_digests() -> list[str]:
+    """Official Play signing-certificate SHA-256 digests (config-pinned).
+
+    Comma-separated in PLAY_INTEGRITY_CERT_SHA256 so an app-signing key
+    rotation can pin old + new during the overlap. Normalised to bare
+    lowercase hex — the form Google reports is colon-separated uppercase.
+    """
+    raw = get_settings().PLAY_INTEGRITY_CERT_SHA256 or ""
+    return [d for d in (_normalize_cert_digest(part) for part in raw.split(",")) if d]
+
+
+def play_cert_pin_configured() -> bool:
+    return bool(pinned_cert_digests())
+
+
+async def tarpit_delay(db: AsyncSession, user_id: Any, *, path: str = "") -> None:
+    """Make a failed attestation attempt cost time, maze-style.
+
+    Records an ``attestation_failed`` risk signal (weight 10), then sleeps
+    a jittered delay within the configured bounds. The refusal that
+    follows is byte-identical either way — only the attacker's clock
+    notices. Never raises: recording/delay problems must not change the
+    refusal outcome (and a 0 bound disables the sleep, as in tests).
+    """
+    try:
+        from app.core.risk import record_risk_signal
+
+        await record_risk_signal(
+            db,
+            reason="attestation_failed",
+            user_id=str(user_id) if user_id else None,
+            path=path,
+        )
+    except Exception:  # noqa: BLE001 - telemetry must never break the refusal
+        pass
+    settings = get_settings()
+    lo = max(float(settings.ATTESTATION_FAIL_DELAY_MIN_SECONDS or 0.0), 0.0)
+    hi = max(float(settings.ATTESTATION_FAIL_DELAY_MAX_SECONDS or 0.0), lo)
+    delay = lo if hi == lo else random.uniform(lo, hi)
+    if delay > 0:
+        await asyncio.sleep(delay)
 
 
 # ------------------------------------------------------------ grant binding ----
@@ -227,11 +278,28 @@ async def verify_play_integrity(integrity_token: str, *, expected_request_hash: 
     app = payload.get("appIntegrity") or {}
     if app.get("appRecognitionVerdict") != "PLAY_RECOGNIZED":
         raise AttestationError("app_not_recognized")
+    # Identity pinning: generic validity is not enough — the token must come
+    # from OUR official release binary, i.e. a build signed with the pinned
+    # certificate. A decompiled-and-rebuilt clone (byte-identical logic,
+    # attacker-held signing key) produces a cryptographically genuine token
+    # with a different certificateSha256Digest and dies here. No pin
+    # configured fails closed: accepting unpinned tokens would silently
+    # downgrade this check to "any Play-recognized app".
+    pinned = pinned_cert_digests()
+    if not pinned:
+        raise AttestationError("cert_digest_pin_missing")
+    reported = {
+        _normalize_cert_digest(str(d)) for d in (app.get("certificateSha256Digest") or [])
+    }
+    matched_digest = next((d for d in pinned if d in reported), None)
+    if matched_digest is None:
+        raise AttestationError("cert_digest_mismatch")
     labels = (payload.get("deviceIntegrity") or {}).get("deviceRecognitionVerdict") or []
     if any(label not in labels for label in PLAY_REQUIRED_DEVICE_LABELS):
         raise AttestationError("device_not_integrity")
     return {
         "package_name": package,
+        "cert_sha256_digest": matched_digest,
         "app_recognition_verdict": app.get("appRecognitionVerdict"),
         "device_labels": list(labels),
         "timestamp_millis": minted_ms,
@@ -504,9 +572,9 @@ async def recent_grant_actions(db: AsyncSession, user_id: str) -> list[str]:
 
 
 async def require_attestation(db: AsyncSession, user: Any, action: str) -> None:
-    """Gate a sensitive action on a fresh attestation grant. No-op until
-    ATTESTATION_REQUIRED is enabled (store keys + native modules live);
-    then a missing/expired grant refuses with one generic message."""
+    """Gate a sensitive action on a fresh attestation grant. Enabled by
+    default; a missing/expired grant is tarpitted (delay + risk signal)
+    and refused with one generic message."""
     if not get_settings().ATTESTATION_REQUIRED:
         return
     now = utc_now()
@@ -516,6 +584,7 @@ async def require_attestation(db: AsyncSession, user: Any, action: str) -> None:
         AttestationGrant.expires_at > now,
     ).order_by(AttestationGrant.created_at.desc()).limit(1))
     if grant is None:
+        await tarpit_delay(db, user.id, path=f"attestation:{action}")
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,
             "Device verification is required for this action. Update the app and try again.",

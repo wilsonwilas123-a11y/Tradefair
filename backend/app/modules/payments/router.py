@@ -8,7 +8,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.age_policy import require_service_access
-from app.core.attestation import PAYOUT_ACCOUNT_ACTION, require_attestation
+from app.core.attestation import (
+    PAYMENT_CHECKOUT_ACTION,
+    PAYOUT_ACCOUNT_ACTION,
+    require_attestation,
+)
 from app.core.deps import BusinessContext, get_current_user, require_admin, require_business_access
 from app.db.session import get_db
 from app.modules.auth.models import User
@@ -81,6 +85,11 @@ async def payment_channels(order_id: str, user: User = Depends(get_current_user)
 async def pay(order_id: str, payload: PayIn | None = None, user: User = Depends(get_current_user),
               db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Start an online payment. Open `authorization_url` to pay, then call `verify`."""
+    # Initiating a payment is checkout-equivalent money movement, so it
+    # carries the same device-attestation gate as billing checkout (a
+    # subscription grant and an order-payment grant are the same action
+    # scope by design: "this device may move money now").
+    await require_attestation(db, user, PAYMENT_CHECKOUT_ACTION)
     return await service.start_payment(db, user, order_id, payload.channel if payload else "paystack")
 
 

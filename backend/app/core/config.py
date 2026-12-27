@@ -315,17 +315,33 @@ class Settings(BaseSettings):
     TELEGRAM_CHAT_ID: str = ""
 
     # --- Device attestation (Play Integrity / App Attest) -------------------
-    # Both providers are honest-off until their keys/certs are issued (the
-    # endpoints then answer 503 attestation_not_configured, like the age
-    # provider). ATTESTATION_REQUIRED flips sensitive actions (checkout,
-    # payout account) to demand a fresh attestation grant — enable only
-    # after the native client modules ship in a store build.
-    ATTESTATION_REQUIRED: bool = False
-    PLAY_INTEGRITY_PACKAGE_NAME: str | None = None
+    # ON by default (fail-closed): sensitive actions (billing checkout,
+    # marketplace order-payment initiation, payout-account change) demand
+    # a fresh attestation grant. "Configured" still needs the store keys
+    # below in the environment — endpoints answer an honest 503 until
+    # then, gated actions refuse — so flipping this default never fakes a
+    # pass; the general test suite pins it False (tests/conftest.py) and
+    # attestation tests opt in. Identity pinning is part of "configured":
+    # a Play token clears only when its package name AND one of its
+    # signing-certificate SHA-256 digests match the pinned official
+    # values (PLAY_INTEGRITY_CERT_SHA256, comma-separated to survive key
+    # rotation). Play configured with NO cert pin fails closed rather
+    # than accepting unpinned tokens. The official digest is the Play
+    # App Signing certificate SHA-256 from Play Console (App integrity);
+    # it is not derivable from this repo (EAS holds the upload key) and
+    # the committed debug keystore must never be pinned. Failed
+    # attestation attempts are tarpitted (jittered delay + risk signal),
+    # maze-style.
+    ATTESTATION_REQUIRED: bool = True
+    PLAY_INTEGRITY_PACKAGE_NAME: str = "com.wilson10k.tradefair"
+    PLAY_INTEGRITY_CERT_SHA256: str = ""
     GOOGLE_SERVICE_ACCOUNT_JSON: str | None = None
     GOOGLE_SERVICE_ACCOUNT_FILE: str | None = None
     APP_ATTEST_APP_ID: str | None = None  # "<TeamID>.<bundle id>"
     APP_ATTEST_ROOT_CA_PATH: str | None = None  # Apple root CA (PEM) file
+    # Failed-attestation tarpit bounds (seconds; jittered between them).
+    ATTESTATION_FAIL_DELAY_MIN_SECONDS: float = 1.0
+    ATTESTATION_FAIL_DELAY_MAX_SECONDS: float = 3.0
 
     # Admin-facing logs (platform admin audit + request-signing security
     # flags) are operational noise with a short useful life: rows older than

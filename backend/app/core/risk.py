@@ -67,6 +67,10 @@ WEIGHTS: dict[str, int] = {
     # >= 2 strong signals: sensitive writes are refused outright, and the
     # signal carries real weight toward PDP decisions elsewhere.
     "device_strong_signals": 20,
+    # Failed device-attestation attempt (bad verdict, wrong identity, or a
+    # gated action presented without a grant): probing the attestation
+    # layer accrues real weight on top of the tarpit delay.
+    "attestation_failed": 10,
 }
 
 #: Rolling window the score looks back over.
