@@ -1,8 +1,18 @@
+import base64
+import binascii
 import re
 from fastapi import APIRouter, Depends, File, HTTPException, Request, Response, UploadFile, status
 from typing import Any
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core import attestation as att
+from app.core.proof_of_work import (
+    PowRefused,
+    enforce_pow,
+    issue_pow_challenge,
+    subject_for_identifier,
+)
 from app.core import throttle, uploads
 from app.core.config import get_settings
 from app.core.deps import get_current_session_id, get_current_user, require_full_access
@@ -14,9 +24,14 @@ from app.core.security_middleware import (
 )
 from app.db.session import get_db
 from app.modules.auth.identifiers import login_rate_key, resolve_identifier_type
-from app.modules.auth.models import User
+from app.modules.auth.models import DeviceAttestation, User
+from app.modules.auth.schemas import PowChallengeRequest, PowChallengeResponse
 from app.modules.auth.schemas import (
     AgePolicyFields,
+    AppAttestAssertIn,
+    AppAttestAttestIn,
+    AppAttestChallengeIn,
+    PlayIntegrityIn,
     AgeVerificationCallbackIn,
     AgeVerificationSessionIn,
     LoginRequest,
@@ -30,6 +45,8 @@ from app.modules.auth.schemas import (
     PhoneOtpRequest,
     PhoneOtpRequestResponse,
     PhoneOtpVerifyRequest,
+    PushTokenIn,
+    AccountDeleteIn,
     ProfileUpdate,
     PinSetRequest,
     PinVerifyRequest,
@@ -65,6 +82,9 @@ from app.modules.auth.service import (
     parental_consent_by_token,
     refresh_user_session,
     register_user,
+    register_push_token,
+    delete_account,
+    revoke_push_token,
     request_parental_consent,
     revoke_parental_consent,
     revoke_parental_consent_by_token,
@@ -128,6 +148,10 @@ async def register(
 ) -> TokenResponse:
     ip = request.client.host if request.client else None
 
+    refusal = await enforce_pow(request, db)
+    if refusal is not None:
+        return refusal
+
     # Validate password strength
     is_valid, errors = validate_password_strength(payload.password)
     if not is_valid:
@@ -185,6 +209,13 @@ async def login(
             detail="Too many failed attempts. Please try again later.",
         )
 
+    refusal = await enforce_pow(
+        request, db,
+        user_id=await subject_for_identifier(db, identifier, identifier_type, payload.country_code),
+    )
+    if refusal is not None:
+        return refusal
+
     try:
         result = await authenticate_user(db, payload, ip_address=ip)
     except HTTPException as exc:
@@ -210,6 +241,33 @@ async def login(
     if ip:
         await ip_blocker.record_success(db, ip)
     return result
+
+
+@router.post("/pow-challenge", response_model=PowChallengeResponse)
+async def pow_challenge(
+    payload: PowChallengeRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> PowChallengeResponse:
+    """Issue a proof-of-work challenge for a bootstrap auth attempt.
+
+    Bootstrap-exempt like login itself (no key exists yet). Difficulty
+    tiers by the identified account's risk score; a block-tier account
+    or a rate-limited IP is refused issuance with the same generic 429
+    shape as login lockout.
+    """
+    ip = request.client.host if request.client else ""
+    try:
+        issued = await issue_pow_challenge(
+            db, payload.identifier, payload.identifier_type, ip, payload.country_code
+        )
+    except PowRefused as refused:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed attempts. Please try again later.",
+            headers={"Retry-After": str(refused.retry_after or 60)},
+        ) from refused
+    return PowChallengeResponse(**issued)
 
 
 @router.post(
@@ -285,8 +343,17 @@ async def verify_phone_otp(
 @router.post("/password/reset", response_model=PasswordResetResponse, status_code=status.HTTP_202_ACCEPTED)
 async def password_reset_request(
     payload: PasswordResetRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> PasswordResetResponse:
+    refusal = await enforce_pow(
+        request, db,
+        user_id=await subject_for_identifier(
+            db, payload.identifier, payload.identifier_type, payload.country_code
+        ),
+    )
+    if refusal is not None:
+        return refusal
     return await request_password_reset(db, payload)
 
 
@@ -353,6 +420,35 @@ async def patch_me(
     return to_user_out(updated, await evaluate_entitlements(db, updated))
 
 
+@router.put("/me/push-tokens")
+async def put_push_token(payload: PushTokenIn,
+                         current_user: User = Depends(get_current_user),
+                         db: AsyncSession = Depends(get_db)) -> dict:
+    """Register (or refresh) this device's Expo push token for notifications."""
+    await register_push_token(db, current_user, payload.token, payload.platform, payload.device_id)
+    return {"registered": True}
+
+
+@router.delete("/me/push-tokens/{token}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_push_token(token: str,
+                            current_user: User = Depends(get_current_user),
+                            db: AsyncSession = Depends(get_db)) -> Response:
+    """Revoke one of the caller's tokens (device sign-out). Always 204."""
+    await revoke_push_token(db, current_user, token)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete("/me", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_me(payload: AccountDeleteIn,
+                    current_user: User = Depends(get_current_user),
+                    db: AsyncSession = Depends(get_db)) -> Response:
+    """Permanently delete the caller's account. Password-confirmed; personal
+    data is hard-deleted, payment records are retained anonymized. This cannot
+    be undone."""
+    await delete_account(db, current_user, payload.password)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.post("/me/avatar", response_model=UserOut)
 async def post_avatar(
     file: UploadFile = File(...),
@@ -383,6 +479,160 @@ async def get_avatar(key: str) -> Response:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Photo not found.")
     return Response(data, media_type="image/jpeg", headers={
         "X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=86400"})
+
+
+# ------------------------------------------------------- device attestation ----
+# Genuine-device proofs for sensitive actions (docs/ATTESTATION_AND_SIGNING.md).
+# Verification itself lives in app/core/attestation.py; every failure here is
+# the same generic refusal, and unconfigured providers answer an honest 503
+# (the age-provider pattern) so the app can degrade gracefully.
+
+
+async def _refuse_attestation(db: AsyncSession, user_id, path: str) -> None:
+    """Tarpit (delay + risk signal), then the one generic refusal.
+
+    Every attestation failure — bad verdict, wrong identity, replay,
+    emulator-claimed — takes this path so probing costs wall-clock time
+    maze-style instead of returning a clean fast rejection to iterate
+    against. The response body never changes.
+    """
+    await att.tarpit_delay(db, user_id, path=path)
+    raise att.generic_refusal()
+
+
+def _decode_b64(value: str) -> bytes:
+    try:
+        return base64.b64decode(value + "=" * (-len(value) % 4), validate=False)
+    except (binascii.Error, ValueError):
+        raise att.generic_refusal() from None
+
+
+@router.get("/attestation/status")
+async def attestation_status(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Honest state, like /age-assurance/status: what the server could verify
+    right now, and which recent grants this user holds."""
+    return {
+        "required": get_settings().ATTESTATION_REQUIRED,
+        "play_integrity_configured": att.play_integrity_configured(),
+        "play_cert_pin_configured": att.play_cert_pin_configured(),
+        "app_attest_configured": att.app_attest_configured(),
+        "grants": await att.recent_grant_actions(db, current_user.id),
+    }
+
+
+@router.post("/attestation/play-integrity")
+async def attest_play_integrity(
+    payload: PlayIntegrityIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Verify a Play Integrity token bound to `action` and mint a grant."""
+    if payload.emulator:
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/play-integrity")
+    if not att.play_integrity_configured():
+        raise att.not_configured()
+    try:
+        verdict = await att.verify_play_integrity(
+            payload.token,
+            expected_request_hash=att.attestation_request_hash(payload.action),
+        )
+    except att.AttestationError:
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/play-integrity")
+    await att.upsert_attestation(
+        db, user_id=current_user.id, platform="android", key_id=payload.device_id,
+        app_package=verdict["package_name"],
+    )
+    expires = await att.issue_grant(db, current_user.id, "android", payload.action)
+    return {"attested": True, "platform": "android", "action": payload.action,
+            "expires_at": expires}
+
+
+@router.post("/attestation/app-attest/challenge")
+async def app_attest_challenge(
+    payload: AppAttestChallengeIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Issue the single-use nonce an App Attest attestation/assertion signs."""
+    if not att.app_attest_configured():
+        raise att.not_configured()
+    nonce = await att.issue_challenge(db, current_user.id, payload.action)
+    return {"nonce": base64.b64encode(nonce).decode(),
+            "expires_in_seconds": int(att.CHALLENGE_TTL.total_seconds())}
+
+
+@router.post("/attestation/app-attest/attest")
+async def app_attest_attest(
+    payload: AppAttestAttestIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Register a new App Attest credential and mint the action's grant."""
+    if payload.emulator:
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/app-attest/attest")
+    if not att.app_attest_configured():
+        raise att.not_configured()
+    nonce = _decode_b64(payload.nonce)
+    if not await att.consume_challenge(db, current_user.id, payload.action, nonce):
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/app-attest/attest")
+    try:
+        credential = att.verify_app_attest_attestation(
+            _decode_b64(payload.attestation_object),
+            challenge_nonce=nonce,
+            app_id=get_settings().APP_ATTEST_APP_ID or "",
+            root_ca_pem=att.root_ca_pem() or b"",
+        )
+    except att.AttestationError:
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/app-attest/attest")
+    await att.upsert_attestation(
+        db, user_id=current_user.id, platform="ios", key_id=credential["key_id"],
+        public_key_pem=credential["public_key_pem"], counter=credential["counter"],
+        app_package=get_settings().APP_ATTEST_APP_ID,
+    )
+    expires = await att.issue_grant(db, current_user.id, "ios", payload.action)
+    return {"attested": True, "platform": "ios", "action": payload.action,
+            "expires_at": expires, "key_id": credential["key_id"]}
+
+
+@router.post("/attestation/app-attest/assert")
+async def app_attest_assert(
+    payload: AppAttestAssertIn,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Verify a per-action assertion from a registered credential."""
+    if payload.emulator:
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/app-attest/assert")
+    if not att.app_attest_configured():
+        raise att.not_configured()
+    row = await db.scalar(select(DeviceAttestation).where(
+        DeviceAttestation.user_id == current_user.id,
+        DeviceAttestation.key_id == payload.key_id,
+        DeviceAttestation.platform == "ios",
+    ))
+    if row is None or not row.public_key_pem:
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/app-attest/assert")
+    nonce = _decode_b64(payload.nonce)
+    if not await att.consume_challenge(db, current_user.id, payload.action, nonce):
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/app-attest/assert")
+    try:
+        new_counter = att.verify_app_attest_assertion(
+            _decode_b64(payload.assertion_object),
+            expected_client_data_hash=att.grant_client_data_hash(payload.action, nonce),
+            public_key_pem=row.public_key_pem,
+            stored_counter=row.counter,
+        )
+    except att.AttestationError:
+        await _refuse_attestation(db, current_user.id, "/auth/attestation/app-attest/assert")
+    row.counter = new_counter
+    row.last_attested_at = utc_now()
+    await db.commit()
+    expires = await att.issue_grant(db, current_user.id, "ios", payload.action)
+    return {"attested": True, "platform": "ios", "action": payload.action,
+            "expires_at": expires}
 
 
 @router.get("/me/age-policy/status")

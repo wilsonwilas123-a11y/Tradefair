@@ -19,6 +19,7 @@ import { apiService } from '../../services/api';
 import type { EntitlementView, PlanView } from '../../services/api';
 import { invalidateEntitlements, loadEntitlements } from '../../utils/entitlements';
 import { formPostHtml, PROVIDER_LABELS, resolveCheckoutAction } from '../../utils/checkout';
+import { ATTESTATION_ACTIONS, attestForAction } from '../../utils/attestation';
 
 const FEATURE_LABELS: Record<string, string> = {
   'chat:persist': 'Chats stay saved (no 5-hour clearing)',
@@ -107,6 +108,10 @@ export const BillingPanel: React.FC = () => {
     setError('');
     setNote('');
     const channel = Platform.OS === 'ios' ? 'ios' : Platform.OS === 'android' ? 'android' : 'web';
+    // Genuine-device proof before money moves (no-op while the server has
+    // enforcement off — see utils/attestation.ts and the server's generic
+    // refusal when a grant is required but missing).
+    await attestForAction(ATTESTATION_ACTIONS.paymentCheckout).catch(() => false);
     const res = await apiService.startCheckout(plan.key, provider ?? undefined, channel);
     setBuyingKey(null);
     if (!res.success || !res.data) {

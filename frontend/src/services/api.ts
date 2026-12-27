@@ -4,7 +4,7 @@
  * HTTP client for backend API communication
  */
 
-import axios, { AxiosInstance, AxiosError } from 'axios';
+import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig } from 'axios';
 import * as SecureStore from 'expo-secure-store';
 import type { BusinessSetupFormData } from '../types/design-system.types';
 import type {
@@ -23,8 +23,19 @@ import {
 } from './outbox';
 import { logRecEvent } from './reclog';
 import { readThrough } from './cache';
-import { MULTIPART_BODY_MARKER, signRequest } from '../utils/signing';
-import { clampOccurredAt, type OpKind, type OutboxOp } from '../utils/outbox';
+import { pullChanges, type SyncChangesPage, type SyncPullResult } from './syncFeed';
+import {
+  MULTIPART_BODY_MARKER,
+  canonicalQueryFromPairs,
+  estimateServerOffsetMs,
+  queryPairsFromParams,
+  queryPairsFromRaw,
+  signRequest,
+} from '../utils/signing';
+import { captureMotionClaim, isMotionSensitive } from '../utils/motion';
+import { computeDeviceClaim } from '../utils/deviceSignals';
+import { buildPowHeader, POW_HEADER, solvePowChallenge, type PowChallenge } from '../utils/proofOfWork';
+import { clampOccurredAt, existingRecordId, type OpKind, type OutboxOp } from '../utils/outbox';
 import type { SavedLocation } from '../maps/html';
 export type { SavedLocation };
 
@@ -61,6 +72,8 @@ export interface AuthResponse {
   session_id: string;
   /** Per-user request-signing key issued by the server at login (see utils/signing). */
   signing_key?: string;
+  /** Master-secret version that issued signing_key (rotation visibility). */
+  signing_key_id?: string;
   // 'link_phone_only' / 'verify_phone_or_subscribe' are legacy spellings of 'limited'.
   access_scope: 'full' | 'limited' | 'link_phone_only' | 'verify_phone_or_subscribe';
   user: User;
@@ -428,6 +441,21 @@ export interface PayoutAccount {
   bank_name?: string;
   account_last4?: string;
   account_name?: string | null;
+  // A step-up-authorized change inside its 48h hold: payouts still route to
+  // the configured account until effective_at.
+  pending?: {
+    bank_name: string;
+    account_last4: string;
+    account_name?: string | null;
+    effective_at: string;
+  } | null;
+  frozen?: boolean;
+}
+
+export interface PayoutStepUpRequest {
+  sent: boolean;
+  extra_verification_required: boolean;
+  expires_in_seconds: number;
 }
 
 export interface Perk {
@@ -1189,6 +1217,14 @@ class APIService {
   private client: AxiosInstance;
   private accessToken: string | null = null;
   private signingKey: string | null = null;
+  private signingKeyId: string | null = null;
+  /** In-flight token refresh, shared so concurrent callers (interceptor
+   *  retry + cold-start user fetch) refresh — and rotate the lock — once. */
+  private refreshInFlight: Promise<boolean> | null = null;
+  /** Device-clock offset learned from X-TF-Server-Time/Date response headers,
+   *  so signing timestamps stay inside the server's validity window even when
+   *  the phone clock is skewed. */
+  private serverTimeOffsetMs = 0;
   private sessionExpiredHandler: (() => void) | null = null;
   private sessionExpiredNotified = false;
   private suppressSessionExpired = false;
@@ -1203,6 +1239,7 @@ class APIService {
     this.accessToken = response.access_token;
     this.sessionExpiredNotified = false;
     if (response.signing_key) this.signingKey = response.signing_key;
+    if (response.signing_key_id) this.signingKeyId = response.signing_key_id;
     await Promise.all([
       SecureStore.setItemAsync('tradefair_access_token', response.access_token),
       SecureStore.setItemAsync('tradefair_refresh_token', response.refresh_token),
@@ -1210,6 +1247,9 @@ class APIService {
       // The signing key is a credential like the tokens: SecureStore only, never AsyncStorage.
       ...(response.signing_key
         ? [SecureStore.setItemAsync('tradefair_signing_key', response.signing_key)]
+        : []),
+      ...(response.signing_key_id
+        ? [SecureStore.setItemAsync('tradefair_signing_key_id', response.signing_key_id)]
         : []),
     ]);
   }
@@ -1236,15 +1276,40 @@ class APIService {
           this.signingKey = signingKey;
           const path = requestSigningPath(config);
           if (path) {
+            // Canonical v2: the query (from the URL and from axios params,
+            // decoded then sorted/re-encoded identically on both sides) is
+            // inside the signature, so parameters are tamper-evident.
+            const urlQuery = (config.url ?? '').split('?')[1] ?? '';
+            const query = canonicalQueryFromPairs([
+              ...queryPairsFromRaw(urlQuery),
+              ...queryPairsFromParams(config.params as Record<string, unknown> | undefined),
+            ]);
+            // Sensitive writes (checkout, order, payout change) carry a motion
+            // claim folded into the signature — see utils/motion.ts. Capture is
+            // best-effort and time-boxed: any failure signs without a claim and
+            // the server records the absence as a weak risk signal, never a
+            // refusal, so a resting phone or a sensor-less device still checks out.
+            const sensitive = isMotionSensitive(config.method ?? 'GET', path);
+            const motion = sensitive ? await captureMotionClaim() : null;
+            // Device-compromise claim: cheap synchronous JS heuristics
+            // (emulator model, hook traces, debugger), folded in after
+            // motion. >= 2 strong signals makes the server refuse this
+            // sensitive write with its generic surface — the detection
+            // is never announced to the device (D3).
+            const device = sensitive ? computeDeviceClaim() : null;
             const signed = signRequest(
               signingKey,
               config.method ?? 'GET',
               path,
               requestSigningBody(config.data),
+              { query, canonicalVersion: 2, offsetMs: this.serverTimeOffsetMs, ...(motion ? { motion } : {}), ...(device ? { device } : {}) },
             );
             config.headers['X-TF-Timestamp'] = signed.timestamp;
             config.headers['X-TF-Nonce'] = signed.nonce;
             config.headers['X-TF-Signature'] = signed.signature;
+            config.headers['X-TF-Canonical'] = 'v2';
+            if (motion) config.headers['X-TF-Motion'] = motion;
+            if (device) config.headers['X-TF-Device'] = device;
           }
         }
         return config;
@@ -1255,6 +1320,14 @@ class APIService {
     // Response interceptor for error handling
     this.client.interceptors.response.use(
       (response) => {
+        // Learn the server clock from every response (X-TF-Server-Time is
+        // unix seconds; Date is the fallback) and offset future signing
+        // timestamps by it — a skewed phone clock must not lock the user out.
+        const headers = (response?.headers ?? {}) as Record<string, string | string[] | undefined>;
+        const serverTime =
+          headers['x-tf-server-time'] ?? headers['X-TF-Server-Time'] ?? headers['date'] ?? headers['Date'];
+        const offset = estimateServerOffsetMs(Array.isArray(serverTime) ? serverTime[0] : serverTime);
+        if (offset !== null) this.serverTimeOffsetMs = offset;
         // A response of any kind - 200 or 409 - means the network works. Clearing the offline hint
         // here rather than only in handleError is the difference between "the shop has signal again"
         // and an app that keeps queueing sales for minutes because the last thing it saw was a blip.
@@ -1266,9 +1339,29 @@ class APIService {
         // nothing about a request or response (headers, signatures, bodies —
         // validation errors echo submitted input) is ever written to the
         // device log, in any build. The rejection itself is the signal.
+        const config = error.config as
+          | (InternalAxiosRequestConfig & { _tfSignRetry?: boolean })
+          | undefined;
+        const code = (error.response?.data as { code?: string } | undefined)?.code;
+        const url = config?.url ?? '';
+        const isBootstrap = [
+          '/auth/login', '/auth/register', '/auth/refresh', '/auth/oauth',
+          'request-otp', 'verify-otp', '/webhooks/',
+        ].some((p) => url.includes(p));
+        if (config && code === 'request_signature_invalid' && !config._tfSignRetry && !isBootstrap) {
+          // Our lock no longer matches the server's (master kid retired, or
+          // the token re-bound at a refresh we missed). Refresh is bootstrap-
+          // exempt and returns a fresh lock; replay the request once and let
+          // the request interceptor re-sign it. A second refusal is real —
+          // no loop.
+          config._tfSignRetry = true;
+          return this.refreshTokens().then((ok) =>
+            ok ? this.client.request(config) : Promise.reject(error),
+          );
+        }
         const request = error.config;
-        const url = request?.url ?? '';
-        const credentialExchange = /^\/auth\/(?:login|oauth\/login|register|refresh|sessions\/)/.test(url);
+        const reqUrl = request?.url ?? '';
+        const credentialExchange = /^\/auth\/(?:login|oauth\/login|register|refresh|sessions\/)/.test(reqUrl);
         const sentAuthorization = request?.headers?.Authorization;
         if (error.response?.status === 401 && sentAuthorization && !credentialExchange &&
             !this.suppressSessionExpired && !this.sessionExpiredNotified &&
@@ -1284,14 +1377,44 @@ class APIService {
   /**
    * Authentication API
    */
+
+  /**
+   * Fetch + solve a proof-of-work challenge for a bootstrap auth call.
+   * Returns the X-TF-PoW header value, or undefined when anything fails —
+   * sign-in must never break because the solver did. In the server's
+   * optional rollout mode a missing claim is recorded as a weak
+   * pow_absent signal; a present-but-invalid claim is refused, so we
+   * only ever send a claim we actually solved.
+   */
+  async powHeaderFor(
+    identifier?: string,
+    identifierType?: string,
+    countryCode?: string,
+  ): Promise<Record<string, string> | undefined> {
+    try {
+      const { data } = await this.client.post<PowChallenge>('/auth/pow-challenge', {
+        ...(identifier ? { identifier } : {}),
+        ...(identifierType ? { identifier_type: identifierType } : {}),
+        ...(countryCode ? { country_code: countryCode } : {}),
+      });
+      const counter = await solvePowChallenge(data);
+      return counter ? { [POW_HEADER]: buildPowHeader(data, counter) } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   async login(credentials: LoginCredentials): Promise<APIResponse<AuthResponse>> {
     try {
+      const powHeaders = await this.powHeaderFor(
+        credentials.identifier, credentials.identifierType, credentials.countryCode,
+      );
       const response = await this.client.post('/auth/login', {
         phone_or_email: credentials.identifier,
         password: credentials.password,
         identifier_type: credentials.identifierType,
         ...(credentials.countryCode ? { country_code: credentials.countryCode } : {}),
-      });
+      }, { headers: powHeaders });
 
       await this.saveAuth(response.data);
 
@@ -1306,6 +1429,7 @@ class APIService {
 
   async signup(data: SignupData): Promise<APIResponse<AuthResponse>> {
     try {
+      const powHeaders = await this.powHeaderFor(data.phone, 'phone', data.countryCode);
       const response = await this.client.post('/auth/register', {
         full_name: data.fullName,
         password: data.password,
@@ -1315,7 +1439,7 @@ class APIService {
         terms_accepted: data.terms_accepted,
         privacy_accepted: data.privacy_accepted,
         ...(data.countryCode ? { country_code: data.countryCode } : {}),
-      });
+      }, { headers: powHeaders });
 
       await this.saveAuth(response.data);
 
@@ -1470,12 +1594,15 @@ class APIService {
     }
     this.accessToken = null;
     this.signingKey = null;
+    this.signingKeyId = null;
+    this.serverTimeOffsetMs = 0;
     this.sessionExpiredNotified = false;
     await Promise.all([
       SecureStore.deleteItemAsync('tradefair_access_token'),
       SecureStore.deleteItemAsync('tradefair_refresh_token'),
       SecureStore.deleteItemAsync('tradefair_session_id'),
       SecureStore.deleteItemAsync('tradefair_signing_key'),
+      SecureStore.deleteItemAsync('tradefair_signing_key_id'),
     ]);
   }
 
@@ -1493,9 +1620,34 @@ class APIService {
     return buyerScopeFor(this.actorId);
   }
 
+  /** Refresh the token pair (and with it, the signing lock — every refresh
+   *  re-binds the lock to the new access token). Concurrent callers share
+   *  one in-flight refresh. Returns false when no refresh token exists or
+   *  the server refuses; never throws. */
+  async refreshTokens(): Promise<boolean> {
+    if (this.refreshInFlight) return this.refreshInFlight;
+    this.refreshInFlight = (async () => {
+      try {
+        const refreshToken = await SecureStore.getItemAsync('tradefair_refresh_token');
+        if (!refreshToken) return false;
+        const response = await this.client.post<AuthResponse>('/auth/refresh', {
+          refresh_token: refreshToken,
+        });
+        await this.saveAuth(response.data);
+        return true;
+      } catch {
+        return false;
+      } finally {
+        this.refreshInFlight = null;
+      }
+    })();
+    return this.refreshInFlight;
+  }
+
   async restoreSession(options: { requirePasswordUnlock?: boolean } = {}): Promise<User | null> {
     this.accessToken = await SecureStore.getItemAsync('tradefair_access_token');
     this.signingKey = await SecureStore.getItemAsync('tradefair_signing_key');
+    this.signingKeyId = await SecureStore.getItemAsync('tradefair_signing_key_id');
     if (!this.accessToken) return null;
     try {
       const response = await this.client.get<User>('/auth/me');
@@ -1661,11 +1813,12 @@ class APIService {
     countryCode?: string,
   ): Promise<APIResponse<{ message: string }>> {
     try {
+      const powHeaders = await this.powHeaderFor(identifier, identifierType, countryCode);
       const response = await this.client.post('/auth/password/reset', {
         identifier,
         identifier_type: identifierType,
         ...(countryCode ? { country_code: countryCode } : {}),
-      });
+      }, { headers: powHeaders });
       return {
         success: true,
         data: response.data,
@@ -2130,13 +2283,15 @@ class APIService {
   async uploadListingPhoto(
     businessId: string,
     productId: string,
-    photo: { uri: string; fileName: string; mimeType: string; capturedAt: string | null },
+    photo: { uri: string; fileName: string; mimeType: string; capturedAt: string | null; cameraMake?: string | null; cameraModel?: string | null },
   ): Promise<APIResponse<{ id: string; url: string }>> {
     try {
       const form = new FormData();
       // React Native's FormData takes a file descriptor object rather than a Blob.
       form.append('file', { uri: photo.uri, name: photo.fileName, type: photo.mimeType } as unknown as Blob);
       if (photo.capturedAt) form.append('captured_at', photo.capturedAt);
+      if (photo.cameraMake) form.append('exif_make', photo.cameraMake);
+      if (photo.cameraModel) form.append('exif_model', photo.cameraModel);
       const response = await this.client.post(
         `/businesses/${businessId}/listings/${productId}/photos`,
         form,
@@ -2198,9 +2353,28 @@ class APIService {
   getPayoutAccount(businessId: string) {
     return this.call<PayoutAccount>(() => this.client.get(`/businesses/${businessId}/payout-account`));
   }
-  setPayoutAccount(businessId: string, bankCode: string, accountNumber: string) {
+  setPayoutAccount(businessId: string, bankCode: string, accountNumber: string,
+                     stepUpCode?: string, password?: string) {
     return this.call<PayoutAccount>(() =>
-      this.client.put(`/businesses/${businessId}/payout-account`, { bank_code: bankCode, account_number: accountNumber }),
+      this.client.put(`/businesses/${businessId}/payout-account`, {
+        bank_code: bankCode, account_number: accountNumber,
+        step_up_code: stepUpCode ?? null, password: password ?? null,
+      }),
+    );
+  }
+  requestPayoutStepUp(businessId: string) {
+    return this.call<PayoutStepUpRequest>(() =>
+      this.client.post(`/businesses/${businessId}/payout-account/step-up`, {}),
+    );
+  }
+  cancelPendingPayout(businessId: string) {
+    return this.call<PayoutAccount>(() =>
+      this.client.post(`/businesses/${businessId}/payout-account/cancel-pending`, {}),
+    );
+  }
+  reportPayoutCompromise(businessId: string) {
+    return this.call<{ frozen: boolean; sessions_revoked: number }>(() =>
+      this.client.post(`/businesses/${businessId}/payout-account/report-compromise`, {}),
     );
   }
   listPerks() {
@@ -2385,9 +2559,14 @@ class APIService {
     return this.call<Supplier[]>(() =>
       this.client.get(`/businesses/${businessId}/suppliers`));
   }
-  createSupplier(businessId: string, body: { name: string; phone?: string; contact_name?: string; category?: string }) {
+  createSupplier(businessId: string, body: { name: string; phone?: string; contact_name?: string; category?: string; client_reference?: string }) {
     return this.call<Supplier>(() =>
       this.client.post(`/businesses/${businessId}/suppliers`, body));
+  }
+  /** Add a supplier, offline-first (Stage 6b). See recordProduct. */
+  recordSupplier(businessId: string, body: { name: string; phone?: string; contact_name?: string; category?: string; client_reference: string }, label: string): Promise<RecordOutcome> {
+    return recordOfflineFirst('supplier', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+      this.createSupplier(businessId, body));
   }
   updateSupplier(businessId: string, supplierId: string, patch: {
     name?: string; phone?: string | null; email?: string | null;
@@ -2409,9 +2588,14 @@ class APIService {
     return this.call<Customer[]>(() =>
       this.client.get(`/businesses/${businessId}/customers`));
   }
-  createCustomer(businessId: string, body: { name: string; phone?: string }) {
+  createCustomer(businessId: string, body: { name: string; phone?: string; client_reference?: string }) {
     return this.call<Customer>(() =>
       this.client.post(`/businesses/${businessId}/customers`, body));
+  }
+  /** Add a customer, offline-first (Stage 6b). See recordProduct. */
+  recordCustomer(businessId: string, body: { name: string; phone?: string; client_reference: string }, label: string): Promise<RecordOutcome> {
+    return recordOfflineFirst('customer', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+      this.createCustomer(businessId, body));
   }
   updateCustomer(businessId: string, customerId: string, patch: {
     name?: string; phone?: string | null; email?: string | null;
@@ -2547,7 +2731,7 @@ class APIService {
   }
   receiveStock(
     businessId: string,
-    body: { lines: { product_id: string; quantity: number; unit_price_minor?: number | null }[]; note?: string },
+    body: { lines: { product_id: string; quantity: number; unit_price_minor?: number | null }[]; note?: string; client_reference?: string },
   ) {
     return this.call<unknown>(() =>
       this.client.post(`/businesses/${businessId}/stock/receive`, body));
@@ -2619,7 +2803,10 @@ class APIService {
     if (token && signingKey) {
       const path = requestSigningPath({ url: `/chat/attachments/${attachmentId}` });
       if (path) {
-        const signed = signRequest(signingKey, 'GET', path, '');
+        const signed = signRequest(signingKey, 'GET', path, '', {
+          query: '', canonicalVersion: 2, offsetMs: this.serverTimeOffsetMs,
+        });
+        headers['X-TF-Canonical'] = 'v2';
         headers['X-TF-Timestamp'] = signed.timestamp;
         headers['X-TF-Nonce'] = signed.nonce;
         headers['X-TF-Signature'] = signed.signature;
@@ -2629,6 +2816,79 @@ class APIService {
       uri: `${API_BASE_URL}/chat/attachments/${attachmentId}`,
       headers,
     };
+  }
+
+  // ---------------------------------------------------------- device attestation ----
+  // Genuine-device proofs for sensitive actions (utils/deviceSignals.ts owns
+  // the platform calls; these methods own the wire). Every failure here is
+  // distinguishable only internally — the server's refusal is generic by
+  // design, common to tampered and merely unsupported devices alike.
+
+  async getAttestationStatus(): Promise<{
+    required: boolean;
+    play_integrity_configured: boolean;
+    app_attest_configured: boolean;
+    grants: string[];
+  } | null> {
+    try {
+      const response = await this.client.get('/auth/attestation/status');
+      return response.data;
+    } catch {
+      return null;
+    }
+  }
+
+  async submitPlayIntegrityProof(action: string, token: string, deviceId: string, emulator: boolean): Promise<boolean> {
+    try {
+      await this.client.post('/auth/attestation/play-integrity', {
+        token, action, device_id: deviceId, emulator,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async requestAppAttestChallenge(action: string): Promise<string | null> {
+    try {
+      const response = await this.client.post('/auth/attestation/app-attest/challenge', { action });
+      return typeof response.data?.nonce === 'string' ? response.data.nonce : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async submitAppAttestAttestation(args: {
+    action: string; attestationObject: string; nonce: string; emulator: boolean;
+  }): Promise<{ ok: boolean; keyId?: string }> {
+    try {
+      const response = await this.client.post('/auth/attestation/app-attest/attest', {
+        action: args.action,
+        attestation_object: args.attestationObject,
+        nonce: args.nonce,
+        emulator: args.emulator,
+      });
+      return { ok: true, keyId: typeof response.data?.key_id === 'string' ? response.data.key_id : undefined };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  async submitAppAttestAssertion(args: {
+    action: string; keyId: string; assertionObject: string; nonce: string; emulator: boolean;
+  }): Promise<boolean> {
+    try {
+      await this.client.post('/auth/attestation/app-attest/assert', {
+        action: args.action,
+        key_id: args.keyId,
+        assertion_object: args.assertionObject,
+        nonce: args.nonce,
+        emulator: args.emulator,
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async markConversationRead(conversationId: string): Promise<void> {
@@ -2669,7 +2929,7 @@ class APIService {
 
   async createProduct(
     businessId: string,
-    body: { name: string; sale_price_minor: number; track_stock: boolean },
+    body: { name: string; sale_price_minor: number; track_stock: boolean; client_reference?: string },
   ): Promise<APIResponse<Product>> {
     try {
       const response = await this.client.post(`/businesses/${businessId}/products`, body);
@@ -2680,6 +2940,13 @@ class APIService {
   }
 
   /** `client_reference` makes a retried upload return 409 instead of a second invoice. */
+  /** Add a product, offline-first (Stage 6b): on no network it queues and replays
+   *  with the same client_reference, so a connectivity retry cannot double-create. */
+  recordProduct(businessId: string, body: { name: string; sale_price_minor: number; track_stock: boolean; client_reference: string }, label: string): Promise<RecordOutcome> {
+    return recordOfflineFirst('product', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+      this.createProduct(businessId, body));
+  }
+
   /** Record a sale. Queues on the device if the network cannot be reached. */
   recordSale(businessId: string, body: SaleBody, label: string): Promise<RecordOutcome> {
     return recordOfflineFirst('sale', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
@@ -2785,6 +3052,39 @@ class APIService {
     return readThrough('debts', businessId, null as DebtsSummary | null, () => this.getDebts(businessId));
   }
 
+  /**
+   * One page of the Stage 6 change feed (docs/OFFLINE_SYNC.md). The signing
+   * interceptor applies as to any other GET; the cursor is opaque and is only
+   * ever handed back, never constructed here.
+   */
+  async getSyncChanges(
+    businessId: string,
+    cursor?: string,
+    limit = 100,
+  ): Promise<APIResponse<SyncChangesPage>> {
+    try {
+      const response = await this.client.get(`/businesses/${businessId}/sync/changes`, {
+        params: { ...(cursor ? { cursor } : {}), limit },
+      });
+      return { success: true, data: response.data };
+    } catch (error) {
+      return this.handleError(error);
+    }
+  }
+
+  /**
+   * Pull the change feed for a business and drop every local cache it makes
+   * stale (see services/syncFeed.ts for the cursor rules). Scoped to the
+   * signed-in account: two traders sharing a handset must not resume each
+   * other's feed position. Never throws.
+   */
+  async pullBusinessChanges(businessId: string): Promise<SyncPullResult> {
+    return pullChanges(businessId, {
+      scope: this.actorId ? `user:${this.actorId}` : 'account',
+      fetcher: (bid, cursor, limit) => this.getSyncChanges(bid, cursor, limit),
+    });
+  }
+
   async createSale(businessId: string, body: SaleBody): Promise<APIResponse<{ id: string; total_minor: number }>> {
     try {
       const response = await this.client.post(`/businesses/${businessId}/sales`, body);
@@ -2826,7 +3126,7 @@ class APIService {
   /** Physical stock count correction; the backend derives the delta from movements. */
   async adjustStock(
     businessId: string,
-    body: { product_id: string; counted_quantity: number; reason: string },
+    body: { product_id: string; counted_quantity: number; reason: string; client_reference?: string },
   ): Promise<APIResponse<unknown>> {
     try {
       const response = await this.client.post(`/businesses/${businessId}/stock/adjust`, body);
@@ -2834,6 +3134,21 @@ class APIService {
     } catch (error) {
       return this.handleError(error);
     }
+  }
+
+  /** Physical stock-count correction, offline-first (Stage 6b): the replay
+   *  check runs before any delta maths server-side, so a retried count adopts
+   *  the first movement instead of recomputing against the new figure. */
+  recordStockAdjust(businessId: string, body: { product_id: string; counted_quantity: number; reason: string; client_reference: string }, label: string): Promise<RecordOutcome> {
+    return recordOfflineFirst('stock_adjust', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+      this.adjustStock(businessId, body));
+  }
+
+  /** Stock receive, offline-first (Stage 6b): one reference covers all lines;
+   *  a replay adopts the first delivery's movements instead of booking twice. */
+  recordStockReceive(businessId: string, body: { lines: { product_id: string; quantity: number; unit_price_minor?: number | null }[]; note?: string; client_reference: string }, label: string): Promise<RecordOutcome> {
+    return recordOfflineFirst('stock_receive', businessId, body as unknown as Record<string, unknown>, label, body.client_reference, () =>
+      this.receiveStock(businessId, body));
   }
 
   private handleError(error: any): APIResponse {
@@ -2875,11 +3190,11 @@ class APIService {
  * safe on the device and will reach the ledger on its own.
  */
 export type RecordOutcome =
-  | { state: 'synced'; sale?: unknown; order?: unknown }
+  | { state: 'synced'; sale?: unknown; order?: unknown; data?: unknown }
   /** Held on the device with no network answer yet. */
   | { state: 'queued'; opId: string }
   /** The server already has this exact record (same client_reference). */
-  | { state: 'already' }
+  | { state: 'already'; id?: string }
   /** The server answered and refused. Not queued: retrying a live refusal just delays the same 409. */
   | { state: 'rejected'; error: string };
 
@@ -2946,7 +3261,7 @@ async function recordOfflineFirst(
   if (res.success) {
     await supersede(clientReference, businessId);
     if (kind === 'sale') noteLocalSale(body);
-    return { state: 'synced', ...(kind === 'sale' ? { sale: res.data } : { order: res.data }) };
+    return { state: 'synced', data: res.data, ...(kind === 'sale' ? { sale: res.data } : { order: res.data }) };
   }
 
   const gotAnswer = res.status !== undefined;
@@ -2969,11 +3284,13 @@ async function recordOfflineFirst(
   }
 
   // A live 409 whose detail carries an id means our row exists already: treat it as recorded.
-  const detail = res.detail as Record<string, unknown> | undefined;
-  const already = Boolean(detail && ['sale_id', 'expense_id', 'bill_id', 'order_id'].some((k) => typeof detail[k] === 'string'));
-  if (res.status === 409 && (already || /already|duplicate/i.test(res.error ?? ''))) {
+  // The SKU/phone guard: a clash with a *different* row under a new reference names no id, but an
+  // older build's wording ("...already exists") would match the regex below — never adopt that.
+  const existingId = res.status === 409 ? existingRecordId(res.detail) : null;
+  const clashWithAnotherRow = /sku|phone number/i.test(res.error ?? '');
+  if (res.status === 409 && !clashWithAnotherRow && (existingId || /already|duplicate/i.test(res.error ?? ''))) {
     await supersede(clientReference, businessId);
-    return { state: 'already' };
+    return { state: 'already', ...(existingId ? { id: existingId } : {}) };
   }
   return { state: 'rejected', error: res.error ?? 'The server refused this sale.' };
 }
@@ -2999,13 +3316,28 @@ function installSenders(): void {
           ? apiService.createExpense(op.businessId, op.body as unknown as ExpenseCreateBody)
           : op.kind === 'bill'
             ? apiService.createBill(op.businessId, op.body as unknown as BillCreateBody)
-            : apiService.createSale(op.businessId, op.body as unknown as SaleBody);
+            : op.kind === 'product'
+              ? apiService.createProduct(op.businessId, op.body as unknown as { name: string; sale_price_minor: number; track_stock: boolean; client_reference?: string })
+              : op.kind === 'customer'
+                ? apiService.createCustomer(op.businessId, op.body as unknown as { name: string; phone?: string; client_reference?: string })
+                : op.kind === 'supplier'
+                  ? apiService.createSupplier(op.businessId, op.body as unknown as { name: string; phone?: string; contact_name?: string; category?: string; client_reference?: string })
+                  : op.kind === 'stock_receive'
+                    ? apiService.receiveStock(op.businessId, op.body as unknown as { lines: { product_id: string; quantity: number; unit_price_minor?: number | null }[]; note?: string; client_reference?: string })
+                    : op.kind === 'stock_adjust'
+                      ? apiService.adjustStock(op.businessId, op.body as unknown as { product_id: string; counted_quantity: number; reason: string; client_reference?: string })
+                      : apiService.createSale(op.businessId, op.body as unknown as SaleBody);
     return res.then((r) => ({ success: r.success, status: r.status, error: r.error, detail: r.detail }));
   };
   registerSender('sale', attempt);
   registerSender('order', attempt);
   registerSender('expense', attempt);
   registerSender('bill', attempt);
+  registerSender('product', attempt);
+  registerSender('customer', attempt);
+  registerSender('supplier', attempt);
+  registerSender('stock_receive', attempt);
+  registerSender('stock_adjust', attempt);
 }
 
 // Coverage note: senders exist for every kind this build can make — sale, order, expense and bill.

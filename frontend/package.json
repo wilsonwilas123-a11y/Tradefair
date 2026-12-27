@@ -36,6 +36,7 @@
     "expo-linking": "^58.0.18",
     "expo-localization": "^58.0.5",
     "expo-secure-store": "^58.0.4",
+    "expo-sensors": "~58.0.5",
     "expo-sharing": "^58.0.25",
     "expo-speech": "^58.0.4",
     "expo-system-ui": "~58.0.7",
@@ -58,6 +59,7 @@
     "@babel/core": "^7.23.6",
     "@babel/preset-env": "^7.23.6",
     "@babel/runtime": "^7.23.6",
+    "@expo/metro-runtime": "^58.0.19",
     "@react-native/eslint-config": "^0.88.2",
     "@react-native/metro-config": "^0.88.2",
     "@react-native/typescript-config": "^0.88.2",
@@ -69,6 +71,7 @@
     "babel-plugin-module-resolver": "^5.0.0",
     "babel-preset-expo": "~58.0.29",
     "eslint": "^8.56.0",
+    "javascript-obfuscator": "^5.12.3",
     "jest": "^30.5.2",
     "prettier": "^3.1.1",
     "typescript": "^6.0.3"
@@ -76,5 +79,20 @@
   "engines": {
     "node": ">=18",
     "npm": ">=9"
+  },
+  "overrides": {
+    "css-select": "^7.0.0",
+    "glob": {
+      "minimatch": "^11.0.28"
+    },
+    "javascript-obfuscator": {
+      "minimatch": "^11.0.28"
+    },
+    "@expo/fingerprint": {
+      "minimatch": "^11.0.28"
+    },
+    "test-exclude": {
+      "minimatch": "^11.0.28"
+    }
   }
 }

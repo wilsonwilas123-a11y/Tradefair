@@ -42,11 +42,22 @@ def shared_test_keyset(tmp_path_factory) -> Generator[str, None, None]:
     # the pre-lock verify-if-present mode; the signing tests flip
     # REQUEST_SIGNING_REQUIRED on themselves.
     os.environ["REQUEST_SIGNING_REQUIRED"] = "false"
+    # Enforcement ships ON by default; the general suite drives checkout /
+    # payout flows without device grants, so it pins the flag off the same
+    # way (attestation suites flip it on themselves). Tarpit delays pin to
+    # 0 here too — timing sleeps have no place in the bulk suite; the
+    # pinning suite sets its own bounds where it measures them.
+    os.environ["ATTESTATION_REQUIRED"] = "false"
+    os.environ["ATTESTATION_FAIL_DELAY_MIN_SECONDS"] = "0"
+    os.environ["ATTESTATION_FAIL_DELAY_MAX_SECONDS"] = "0"
     get_settings.cache_clear()
     reset_keyset_cache()
     yield str(directory)
     os.environ.pop("JWT_KEYSET_DIR", None)
     os.environ.pop("REQUEST_SIGNING_REQUIRED", None)
+    os.environ.pop("ATTESTATION_REQUIRED", None)
+    os.environ.pop("ATTESTATION_FAIL_DELAY_MIN_SECONDS", None)
+    os.environ.pop("ATTESTATION_FAIL_DELAY_MAX_SECONDS", None)
     reset_keyset_cache()
     get_settings.cache_clear()
 
@@ -127,6 +138,27 @@ async def client(
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as async_client:
         yield async_client
+
+
+@pytest.fixture
+def client_at(session_factory: async_sessionmaker[AsyncSession]):
+    """Factory for extra clients whose requests arrive from a chosen
+    source IP (ASGITransport ``client=``). The default test client
+    shares one IP across a whole test - exactly the shared-NAT case
+    maze/block policies must distinguish from a second caller."""
+    def _make(ip: str) -> AsyncClient:
+        app = create_app()
+        app.state.session_factory = session_factory
+
+        async def override_get_db() -> AsyncGenerator[AsyncSession, None]:
+            async with session_factory() as session:
+                yield session
+
+        app.dependency_overrides[get_db] = override_get_db
+        transport = ASGITransport(app=app, client=(ip, 50000))
+        return AsyncClient(transport=transport, base_url="http://test")
+
+    return _make
 
 
 # Fixed OTP for tests: app.modules.auth.service.secrets.randbelow is patched so

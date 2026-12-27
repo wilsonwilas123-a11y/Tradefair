@@ -1,14 +1,19 @@
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.age_policy import require_service_access
-from app.core.deps import BusinessContext, get_current_user, require_admin, require_business_access
+from app.core.attestation import (
+    PAYMENT_CHECKOUT_ACTION,
+    PAYOUT_ACCOUNT_ACTION,
+    require_attestation,
+)
+from app.core.deps import BusinessContext, get_current_session_id, get_current_user, require_admin, require_business_access
 from app.db.session import get_db
 from app.modules.auth.models import User
 from app.modules.payments import channels, opay, paystack, service
@@ -27,6 +32,26 @@ class PayoutIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     bank_code: str = Field(..., min_length=2, max_length=10, pattern=r"^[0-9A-Za-z-]+$")
     account_number: str = Field(..., pattern=r"^\d{10}$")  # NUBAN
+    # One-time SMS step-up code (payments.service.request_payout_stepup).
+    # Required in effect: the service refuses without a valid, unconsumed code.
+    step_up_code: str | None = Field(default=None, max_length=16)
+    # Re-confirmation demanded after a recent password reset / phone change.
+    password: str | None = Field(default=None, max_length=128)
+
+
+class StepUpIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    # Which money action the code authorizes. Codes are purpose-bound.
+    purpose: str = Field(default="payout_change", pattern=r"^(payout_change|withdrawal)$")
+
+
+class WithdrawIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    amount_minor: int = Field(..., ge=1)
+    # Re-entered full account number (never stored); last4 must match the
+    # payout account on file.
+    account_number: str = Field(..., pattern=r"^\d{10}$")
+    step_up_code: str = Field(..., min_length=4, max_length=16)
 
 
 @router.get("/payments/banks")
@@ -37,8 +62,7 @@ async def banks(_: User = Depends(get_current_user)) -> list[dict[str, str]]:
 @router.get("/businesses/{business_id}/payout-account")
 async def get_payout(ctx: BusinessContext = Depends(require_business_access("financials:read")),
                      db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
-    row = await db.scalar(select(PayoutAccount).where(PayoutAccount.business_id == ctx.business.id))
-    return service.payout_out(row)
+    return await service.load_payout_out(db, ctx.business.id)
 
 
 @router.put("/businesses/{business_id}/payout-account")
@@ -48,7 +72,76 @@ async def put_payout(payload: PayoutIn, ctx: BusinessContext = Depends(require_b
     # Directing money to a bank account is an adult service in
     # strict-age countries — 18+, or a verified parent/guardian consent.
     await require_service_access(db, user, "payout_account")
-    return await service.set_payout_account(db, ctx.business, payload.bank_code, payload.account_number)
+    # Redirecting payouts is the highest-value account-takeover target:
+    # under enforcement it demands its own fresh device-attestation grant
+    # (a checkout grant does not transfer). No-op until ATTESTATION_REQUIRED.
+    await require_attestation(db, user, PAYOUT_ACCOUNT_ACTION)
+    return await service.set_payout_account(db, user, ctx.business, payload.bank_code, payload.account_number,
+                                                step_up_code=payload.step_up_code, password=payload.password)
+
+
+@router.post("/businesses/{business_id}/payout-account/step-up")
+async def request_payout_stepup(payload: StepUpIn = Body(default_factory=StepUpIn),
+                                ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
+                                user: User = Depends(get_current_user),
+                                db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Send the one-time SMS code that authorizes a payout-account change.
+    Requires a verified phone; the code itself is verified (and burned) by
+    the PUT, not here."""
+    await require_service_access(db, user, "payout_account")
+    return await service.request_payout_stepup(db, user, ctx.business, purpose=payload.purpose)
+
+
+@router.post("/businesses/{business_id}/payout-account/cancel-pending")
+async def cancel_pending_payout(ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
+                                user: User = Depends(get_current_user),
+                                db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    await require_service_access(db, user, "payout_account")
+    return await service.cancel_pending_payout(db, user, ctx.business)
+
+
+@router.post("/businesses/{business_id}/payout-account/report-compromise")
+async def report_payout(ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
+                        user: User = Depends(get_current_user),
+                        session_id: str = Depends(get_current_session_id),
+                        db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """'This change wasn't me': freezes payouts, drops any pending change and
+    revokes every other session (the reporter's own device stays signed in).
+    Deliberately no attestation/age friction — the person reporting may be
+    locked out of their own device."""
+    return await service.report_payout_compromise(db, user, ctx.business, keep_session_id=session_id)
+
+
+@router.get("/businesses/{business_id}/withdrawals/balance")
+async def withdrawal_balance(ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
+                             user: User = Depends(get_current_user),
+                             db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Withdrawable remit_by_tradefair balance for this business."""
+    await require_service_access(db, user, "payout_account")
+    return await service.withdrawal_balance_out(db, ctx.business.id)
+
+
+@router.get("/businesses/{business_id}/withdrawals")
+async def list_withdrawals(ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
+                           user: User = Depends(get_current_user),
+                           db: AsyncSession = Depends(get_db)) -> list[dict[str, Any]]:
+    await require_service_access(db, user, "payout_account")
+    return await service.list_withdrawals(db, ctx.business.id)
+
+
+@router.post("/businesses/{business_id}/withdrawals")
+async def create_withdrawal(payload: WithdrawIn,
+                            ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
+                            user: User = Depends(get_current_user),
+                            db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    """Withdraw a remit_by_tradefair balance to the effective payout account.
+    Step-up OTP (purpose=withdrawal) and device attestation both gate it,
+    exactly like a payout-account change."""
+    await require_service_access(db, user, "payout_account")
+    await require_attestation(db, user, PAYOUT_ACCOUNT_ACTION)
+    return await service.create_withdrawal(db, user, ctx.business, amount_minor=payload.amount_minor,
+                                           account_number=payload.account_number,
+                                           step_up_code=payload.step_up_code)
 
 
 @router.get("/businesses/{business_id}/payments")
@@ -60,13 +153,15 @@ async def my_payments(ctx: BusinessContext = Depends(require_business_access("fi
 
 
 @router.get("/marketplace/orders/{order_id}/payment-channels")
-async def payment_channels(order_id: str, _: User = Depends(get_current_user)) -> dict[str, Any]:
+async def payment_channels(order_id: str, user: User = Depends(get_current_user),
+                           db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """What this buyer can actually pay with right now, and where the money goes on each option.
 
     Unconfigured rails are absent rather than listed-and-broken, and `settlement` is part of the
     answer because "paid into your bank" and "paid to TradeFair, to be paid out" are not the same
     promise to a trader waiting for cash.
     """
+    await service.require_buyer_order(db, user, order_id)
     return {"items": [c.public() for c in channels.available()]}
 
 
@@ -74,6 +169,11 @@ async def payment_channels(order_id: str, _: User = Depends(get_current_user)) -
 async def pay(order_id: str, payload: PayIn | None = None, user: User = Depends(get_current_user),
               db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Start an online payment. Open `authorization_url` to pay, then call `verify`."""
+    # Initiating a payment is checkout-equivalent money movement, so it
+    # carries the same device-attestation gate as billing checkout (a
+    # subscription grant and an order-payment grant are the same action
+    # scope by design: "this device may move money now").
+    await require_attestation(db, user, PAYMENT_CHECKOUT_ACTION)
     return await service.start_payment(db, user, order_id, payload.channel if payload else "paystack")
 
 
@@ -101,10 +201,14 @@ async def paystack_webhook(request: Request, x_paystack_signature: str = Header(
         event = json.loads(body)
     except ValueError as exc:
         raise HTTPException(422, "Invalid body.") from exc
-    # Acknowledge everything signed; only charge.success changes anything. Paystack retries on non-2xx.
-    if event.get("event") == "charge.success":
-        data = event.get("data") or {}
+    # Acknowledge everything signed; only charge.success and transfer
+    # outcomes change anything. Paystack retries on non-2xx.
+    name = event.get("event")
+    data = event.get("data") or {}
+    if name == "charge.success":
         await service.confirm(db, str(data.get("reference", "")), data)
+    elif name in ("transfer.success", "transfer.failed"):
+        await service.apply_transfer_event(db, name, data)
     return {"received": True}
 
 

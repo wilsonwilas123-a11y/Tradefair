@@ -9,7 +9,7 @@ from fastapi import HTTPException, status
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token as google_id_token
 import jwt
-from sqlalchemy import or_, select
+from sqlalchemy import delete, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,6 +33,11 @@ from app.core.sms import SmsDeliveryError, send_sms, sms_is_configured
 from app.core.time import utc_now
 from app.core import uploads
 from app.core import age_verification as age_verification_provider
+from app.core.request_signing import (
+    current_signing_kid,
+    encrypt_signing_lock,
+    generate_signing_lock,
+)
 from app.core.age_policy import assess as assess_age
 from app.modules.billing.models import EligibilityAuditLog
 from app.modules.auth.identifiers import resolve_identifier_type
@@ -109,6 +114,24 @@ def to_user_out(user: User, decision: EntitlementDecision | None = None) -> User
     )
 
 
+def _issue_random_lock(session: UserSession) -> tuple[str, str] | None:
+    """Fresh TRUE-RANDOM signing lock for this session under the current
+    master kid (v2+): generated, encrypted onto the session row, and
+    returned for the device. The previous generation is kept one refresh
+    so requests in flight during rotation still verify; an extracted lock
+    dies at the following refresh. Returns None under the legacy v1
+    master, where TokenResponse derives the frozen per-user lock.
+    """
+    kid = current_signing_kid()
+    if kid == "v1":
+        return None
+    lock = generate_signing_lock()
+    session.signing_key_prev_enc = session.signing_key_enc
+    session.signing_key_enc = encrypt_signing_lock(lock, kid)
+    session.signing_kid = kid
+    return lock, kid
+
+
 async def _issue_session_tokens(
     db: AsyncSession,
     user: User,
@@ -140,6 +163,7 @@ async def _issue_session_tokens(
         extra_claims={"scope": scope},
     )
     refresh_token = create_refresh_token(subject=user.id, session_id=session.id, jti=jti)
+    issued = _issue_random_lock(session)
     await db.commit()
     await db.refresh(user)
 
@@ -149,6 +173,7 @@ async def _issue_session_tokens(
         session_id=session.id,
         access_scope=scope,
         user=to_user_out(user, decision),
+        **({"signing_key": issued[0], "signing_key_id": issued[1]} if issued else {}),
     )
 
 
@@ -529,6 +554,8 @@ async def verify_phone_link_otp(
     user.phone = payload.phone
     user.is_phone_verified = True
     user.phone_verified_at = now
+    if was_verified and previous_phone != payload.phone:
+        user.phone_changed_at = now
     _clear_phone_otp(user)
     # A verified phone change recalculates eligibility immediately and records
     # both the previous number and the resulting tier: +234 <-> international
@@ -713,6 +740,7 @@ async def confirm_password_reset(
         )
 
     user.password_hash = hash_secret(payload.new_password)
+    user.password_changed_at = utc_now()
     user.password_reset_hash = None
     user.password_reset_expires_at = None
     user.password_reset_attempts = 0
@@ -758,6 +786,22 @@ async def refresh_user_session(
     session = await db.scalar(select(UserSession).where(UserSession.id == session_id))
     now = utc_now()
     if (
+        session is not None
+        and session.user_id == user_id
+        and session.revoked_at is None
+        and session.refresh_jti != jti
+    ):
+        # A rotated-away refresh token presented again. Either the response
+        # to the legitimate rotation was lost (that device already cannot
+        # continue with this token and must sign in again) or a copied
+        # token is being replayed. Treat it as theft: revoke the session
+        # family so the current token, in whoever's hands, stops working.
+        session.revoked_at = now
+        await db.commit()
+        logger.warning(
+            "Refresh-token reuse detected for session %s; session revoked", session.id
+        )
+    if (
         session is None
         or session.user_id != user_id
         or session.revoked_at is not None
@@ -799,10 +843,12 @@ async def refresh_user_session(
             detail="User not found or inactive.",
         )
 
-    # Rotate refresh JTI
+    # Rotate refresh JTI — and with it the signing lock: fresh random
+    # lock under the current master, previous generation kept one cycle.
     new_jti = str(uuid.uuid4())
     session.refresh_jti = new_jti
     session.last_used_at = now
+    issued = _issue_random_lock(session)
     await db.commit()
 
     access_token = create_access_token(subject=user.id, session_id=session.id)
@@ -812,6 +858,7 @@ async def refresh_user_session(
         refresh_token=new_refresh_token,
         session_id=session.id,
         user=to_user_out(user),
+        **({"signing_key": issued[0], "signing_key_id": issued[1]} if issued else {}),
     )
 
 
@@ -851,6 +898,222 @@ async def revoke_all_sessions(db: AsyncSession, user_id: str) -> int:
             count += 1
     await db.commit()
     return count
+
+
+async def revoke_other_sessions(db: AsyncSession, user_id: str, keep_session_id: str | None) -> int:
+    """Revoke every session except one (the caller's own, when reported).
+    Used by the payout-compromise report: a victim reporting from their own
+    device keeps that session while every other device is signed out."""
+    sessions = await list_user_sessions(db, user_id)
+    now = utc_now()
+    count = 0
+    for s in sessions:
+        if s.revoked_at is None and s.id != keep_session_id:
+            s.revoked_at = now
+            count += 1
+    await db.commit()
+    return count
+
+
+async def register_push_token(db: AsyncSession, user: User, token: str,
+                              platform: str | None, device_id: str | None) -> None:
+    """Upsert a device push token for this user. A token already registered
+    under another account moves to this one (device re-login / hand-me-down);
+    registering also clears any previous revocation."""
+    from app.modules.auth.models import PushToken
+
+    now = utc_now()
+    row = await db.scalar(select(PushToken).where(PushToken.token == token))
+    if row is None:
+        row = PushToken(user_id=user.id, token=token)
+        db.add(row)
+    row.user_id = user.id
+    row.revoked_at = None
+    row.last_seen_at = now
+    if platform:
+        row.platform = platform
+    if device_id:
+        row.device_id = device_id
+    await db.commit()
+
+
+async def revoke_push_token(db: AsyncSession, user: User, token: str) -> None:
+    """Revoke one of the caller's own tokens (device sign-out). Idempotent and
+    scoped to the caller: revoking someone else's token is a no-op."""
+    from app.modules.auth.models import PushToken
+
+    await db.execute(
+        update(PushToken)
+        .where(PushToken.user_id == user.id, PushToken.token == token, PushToken.revoked_at.is_(None))
+        .values(revoked_at=utc_now())
+    )
+    await db.commit()
+
+
+# ------------------------------------------------------------ account deletion ----
+
+_DELETED_EMAIL = "deleted@tradefair.invalid"
+# Payment/audit records that survive deletion (owner decision: retain payment
+# records, scrubbed of identity) — their user references move to the tombstone.
+_RETAIN_USER_COLS = {
+    ("payments", "buyer_id"),
+    ("withdrawals", "user_id"),
+    ("marketplace_orders", "buyer_id"),
+    ("platform_admin_audit", "actor_id"),
+}
+_BUSINESS_HISTORY_TABLES = ("marketplace_orders", "payments", "withdrawals", "sales", "partner_charges")
+
+
+def _fk_columns_to(target_table: str) -> list[tuple[object, object, str | None]]:
+    """(table, column, ondelete) for every FK pointing at ``target_table``.
+
+    Deletion drives off live metadata instead of a hand-kept table list, so a
+    future model with a user/business FK is handled by the same rules — and
+    the explicit deletes work identically on engines with FK enforcement on
+    (Postgres) or off (SQLite in tests)."""
+    from app.db.base import Base
+
+    found = []
+    for table in Base.metadata.sorted_tables:
+        for fk in table.foreign_keys:
+            if fk.column.table.name == target_table:
+                found.append((table, fk.parent, fk.ondelete))
+    return found
+
+
+async def _tombstone_user(db: AsyncSession) -> User:
+    """The shared placeholder that retained payment records point at after
+    their owner deletes their account. Find-or-create; it can never sign in
+    (random unusable password, no phone)."""
+    tomb = await db.scalar(select(User).where(User.email == _DELETED_EMAIL))
+    if tomb is None:
+        tomb = User(email=_DELETED_EMAIL, full_name="Deleted user",
+                    password_hash=hash_secret(secrets.token_urlsafe(48)), is_phone_verified=False)
+        db.add(tomb)
+        await db.flush()
+    return tomb
+
+
+async def delete_account(db: AsyncSession, user: User, password: str) -> None:
+    """Permanently delete the caller's account (owner decision 2026-12-24:
+    delete everything, but retain payment records decoupled from identity).
+
+    - Password-confirmed; administrator accounts refuse (409) so the audit
+      trail of who administered the platform cannot be self-erased.
+    - Owned businesses: ownership transfers to the longest-standing active
+      member; with no successor the business becomes an anonymized shell if
+      it has order/payment history, otherwise it is deleted with its subtree.
+    - Payment records (payments, orders, withdrawals, sale ledger) and the
+      platform audit trail survive with user references moved to a tombstone
+      identity and free-text buyer notes scrubbed.
+    - Everything personal (sessions, devices/attestations, OTPs, consents,
+      push tokens, chat reads, ads, recommendations...) is hard-deleted;
+      SET NULL references elsewhere are nullified explicitly.
+    """
+    # Register every model module so metadata-driven sweeps see all tables.
+    import app.modules.admin.models  # noqa: F401
+    import app.modules.billing.models  # noqa: F401
+    import app.modules.businesses.models  # noqa: F401
+    import app.modules.communication.models  # noqa: F401
+    import app.modules.marketplace.models  # noqa: F401
+    import app.modules.markets.models  # noqa: F401
+    import app.modules.partners.models  # noqa: F401
+    import app.modules.payments.models  # noqa: F401
+    import app.modules.perks.models  # noqa: F401
+    import app.modules.recommendations.models  # noqa: F401
+    import app.modules.seller_ads.models  # noqa: F401
+    import app.modules.trade.models  # noqa: F401
+
+    from app.db.base import Base
+    from app.modules.admin.models import SecurityEvent
+    from app.modules.businesses.models import Business, BusinessMembership
+    from app.modules.marketplace.models import Listing
+
+    if user.is_admin:
+        raise HTTPException(409, "Administrator accounts cannot be deleted this way. Contact support.")
+    if not user.password_hash or not verify_secret(password, user.password_hash):
+        raise HTTPException(403, "Password confirmation failed.")
+    uid = user.id
+    tombstone = await _tombstone_user(db)
+    tables = Base.metadata.tables
+
+    # 1. Businesses this user owns: transfer, anonymize as shell, or delete.
+    owned = (await db.scalars(select(Business).where(Business.owner_id == uid))).all()
+    for biz in owned:
+        successor = await db.scalar(
+            select(BusinessMembership)
+            .where(BusinessMembership.business_id == biz.id, BusinessMembership.user_id != uid,
+                   BusinessMembership.is_active.is_(True))
+            .order_by(BusinessMembership.created_at)
+            .limit(1)
+        )
+        if successor is not None:
+            biz.owner_id = successor.user_id
+            successor.is_owner = True
+            continue
+        has_history = False
+        for name in _BUSINESS_HISTORY_TABLES:
+            table = tables[name]
+            hit = await db.scalar(select(table.c.id).where(table.c.business_id == biz.id).limit(1))
+            if hit is not None:
+                has_history = True
+                break
+        if has_history:
+            biz.owner_id = tombstone.id
+            biz.name = "Deleted business"
+            biz.is_active = False
+            biz.is_discoverable = False
+            for col in ("phone", "email", "address", "description", "tagline", "announcement",
+                        "social_links", "contact_whatsapp", "logo_url", "cover_image_url",
+                        "location_address", "market_name", "street_name", "line_block",
+                        "operating_hours", "bank_names", "location_lat", "location_lng"):
+                setattr(biz, col, None)
+            await db.execute(update(Listing).where(Listing.business_id == biz.id)
+                             .values(is_published=False))
+        else:
+            for table, col, _ondelete in reversed(_fk_columns_to("businesses")):
+                await db.execute(delete(table).where(col == biz.id))
+            await db.delete(biz)
+        await db.flush()
+
+    # 2. Retained payment/audit records move to the tombstone identity.
+    for table_name, column_name in _RETAIN_USER_COLS:
+        table = tables[table_name]
+        values = {table.c[column_name]: tombstone.id}
+        if table_name == "marketplace_orders":
+            values[table.c.buyer_note] = None  # free text can carry the buyer's own details
+        await db.execute(update(table).where(table.c[column_name] == uid).values(values))
+    invitations = tables["invitations"]
+    await db.execute(delete(invitations).where(invitations.c.inviter_id == uid))
+
+    # 3. Nullify SET NULL-style user references (both nullable-by-design FKs and
+    #    plain nullable FKs with no declared action).
+    for table, col, ondelete in _fk_columns_to("users"):
+        if (table.name, col.name) in _RETAIN_USER_COLS or ondelete == "CASCADE":
+            continue
+        if ondelete == "SET NULL" or (ondelete is None and col.nullable):
+            await db.execute(update(table).where(col == uid).values({col: None}))
+
+    # 4. The deleter's buyer-side conversations go with their contents.
+    conversations = tables["chat_conversations"]
+    conv_ids = (await db.scalars(
+        select(conversations.c.id).where(conversations.c.buyer_id == uid))).all()
+    if conv_ids:
+        for child in ("chat_messages", "chat_attachments", "chat_reads"):
+            child_table = tables[child]
+            await db.execute(delete(child_table).where(child_table.c.conversation_id.in_(conv_ids)))
+
+    # 5. CASCADE user children (sessions, tokens, grants, memberships, reads,
+    #    step-ups, ads, recommendations...), children before parents.
+    for table, col, ondelete in reversed(_fk_columns_to("users")):
+        if ondelete == "CASCADE":
+            await db.execute(delete(table).where(col == uid))
+
+    # 6. Record the deletion, then remove the user (every session dies with it).
+    db.add(SecurityEvent(reason="account_deleted", method="DELETE", path="/auth/me",
+                         user_id=tombstone.id, ip_address=""))
+    await db.delete(user)
+    await db.commit()
 
 
 async def set_user_pin(

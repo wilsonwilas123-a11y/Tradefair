@@ -10,3 +10,12 @@
  */
 
 global.__DEV__ = true;
+
+// expo-constants (like react-native) needs native modules the node
+// environment lacks; suites that import utils/deviceSignals (via
+// services/api) would otherwise fail to load entirely. Mirrors the
+// mock attestation.test.ts already declares locally.
+jest.mock('expo-constants', () => ({
+  __esModule: true,
+  default: { deviceName: 'Test Phone' },
+}));

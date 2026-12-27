@@ -65,10 +65,20 @@ def test_require_fresh_camera_capture_windows():
 def test_require_fresh_camera_capture_fallback_and_garbage():
     now = datetime.now(timezone.utc)
     # Picker re-encoded the file (no EXIF): the reported capture time is the
-    # fallback — the documented friction-not-proof path.
-    assert uploads.require_fresh_camera_capture(_jpeg(), now.isoformat(), now=now)
+    # fallback — the documented friction-not-proof path. The fallback still
+    # demands a real camera identity: a bare timestamp with no make/model is
+    # exactly what gallery restampers/stamping tools send.
+    assert uploads.require_fresh_camera_capture(
+        _jpeg(), now.isoformat(), exif_make="CamPhone", exif_model="CamPhone 12", now=now)
+    with pytest.raises(HTTPException) as no_identity:
+        uploads.require_fresh_camera_capture(_jpeg(), now.isoformat(), now=now)
+    assert no_identity.value.status_code == 422
+    with pytest.raises(HTTPException) as virtual:
+        uploads.require_fresh_camera_capture(
+            _jpeg(), now.isoformat(), exif_make="Generic", exif_model="Virtual Camera", now=now)
+    assert virtual.value.status_code == 422
     with pytest.raises(HTTPException):
-        uploads.require_fresh_camera_capture(_jpeg(), "not-a-date", now=now)
+        uploads.require_fresh_camera_capture(_jpeg(), "not-a-date", exif_make="CamPhone", now=now)
 
 
 def test_clean_image_strips_exif_and_shrinks():
@@ -150,6 +160,8 @@ def _gradient_jpeg(seed: int, *, size: tuple[int, int] = (64, 48), quality: int 
     exif = Image.Exif()
     exif[306] = stamp
     exif[36867] = stamp
+    exif[271] = "CamPhone"
+    exif[272] = "CamPhone 12"
     if software:
         exif[305] = software
     buf = BytesIO()
@@ -165,6 +177,10 @@ def _restamped(data: bytes, *, quality: int = 55) -> bytes:
     exif = Image.Exif()
     exif[306] = stamp
     exif[36867] = stamp
+    # The determined forger stamps a plausible camera identity too — which is
+    # exactly why the perceptual fingerprint, not EXIF, carries this test.
+    exif[271] = "CamPhone"
+    exif[272] = "CamPhone 12"
     buf = BytesIO()
     img.save(buf, "JPEG", quality=quality, exif=exif.tobytes())
     return buf.getvalue()

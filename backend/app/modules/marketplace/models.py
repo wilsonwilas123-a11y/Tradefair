@@ -74,6 +74,9 @@ class ListingPhoto(UUIDPrimaryKeyMixin, Base):
     # Perceptual hash of the stored pixels: a near-identical hash on another
     # seller's listing means the copied photo, however it was re-saved.
     phash: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Camera identity from EXIF ("Make Model") when the file carried it;
+    # falls back to the make/model the camera picker reported.
+    device_model: Mapped[str | None] = mapped_column(String(120), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)
 
 

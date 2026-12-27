@@ -362,6 +362,20 @@ def matches_user(invitation: Invitation, user: User) -> bool:
     )
 
 
+def _addressed_to(invitation: Invitation, user: User) -> bool:
+    """The invitation names this account's contact value (verified or
+    not). The split between this and `matches_user` is the disclosure
+    boundary: the addressee may be told what to verify (403); everyone
+    else must see the same 404 as a nonexistent invitation."""
+    if invitation.channel == "email":
+        return bool(
+            user.email
+            and invitation.invitee_email
+            and user.email.strip().lower() == invitation.invitee_email
+        )
+    return bool(user.phone and invitation.invitee_phone and user.phone == invitation.invitee_phone)
+
+
 async def list_for_user(db: AsyncSession, user: User):
     """Pending, unexpired invitations addressed to this account's verified contacts."""
     contact_clauses = []
@@ -426,6 +440,13 @@ async def accept_invitation(db: AsyncSession, user: User, invitation_id: str) ->
         )
 
     if not matches_user(invitation, user):
+        if not _addressed_to(invitation, user):
+            # Not the addressee at all: indistinguishable from a nonexistent
+            # invitation. (An invitation id is not a secret — it rides in
+            # links — so existence must never turn on presenting one.)
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found."
+            )
         # 403, not 404: the invitee legitimately holds this id — it came from their own list or
         # their own link. What they lack is the verified contact, and telling them to verify it
         # is the only useful answer.
@@ -621,6 +642,10 @@ async def decline_invitation(db: AsyncSession, user: User, invitation_id: str) -
             status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found."
         )
     if not matches_user(invitation, user):
+        if not _addressed_to(invitation, user):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="Invitation not found."
+            )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This invitation was not sent to your verified contact.",

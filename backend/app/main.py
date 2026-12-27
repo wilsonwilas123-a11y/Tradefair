@@ -10,6 +10,8 @@ import time
 
 from app.core.config import LOCAL_ENVIRONMENTS, get_settings, secret_is_dev_default
 from app.core.keys import KeySetError, get_keyset, refresh_remote_jwks
+from app.core.behavioral import BehavioralMiddleware
+from app.core.maze import MazeMiddleware
 from app.core.request_signing import RequestSigningMiddleware
 from app.core.security_middleware import SecurityMiddleware, rate_limit_middleware
 from app.core.time import lagos_now
@@ -94,6 +96,27 @@ async def _admin_log_retention_loop(app: FastAPI) -> None:
         await asyncio.sleep(3600)
 
 
+async def _payout_reminder_sweep_loop(app: FastAPI) -> None:
+    """Periodically remind owners whose pending payout change is about to
+    take effect (the timely path; effective_payout also arms it lazily on
+    reads). Housekeeping failures are logged, never fatal."""
+    from app.modules.payments.service import remind_due_payout_changes
+
+    factory = getattr(app.state, "session_factory", None) or AsyncSessionLocal
+    interval = max(30, get_settings().PAYOUT_REMINDER_SWEEP_INTERVAL_SECONDS)
+    while True:
+        try:
+            async with factory() as session:
+                reminded = await remind_due_payout_changes(session)
+            if reminded:
+                log.info("payout hold reminder sweep reminded %d owner(s)", reminded)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - housekeeping must not kill the app
+            log.warning("payout reminder sweep failed: %s", exc)
+        await asyncio.sleep(interval)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
@@ -112,11 +135,16 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     retention_task: asyncio.Task | None = None
     if settings.ADMIN_LOG_RETENTION_HOURS > 0:
         retention_task = asyncio.create_task(_admin_log_retention_loop(_app))
+    reminder_task: asyncio.Task | None = None
+    if settings.PAYOUT_REMINDER_SWEEP_INTERVAL_SECONDS > 0:
+        reminder_task = asyncio.create_task(_payout_reminder_sweep_loop(_app))
     yield
     if task is not None:
         task.cancel()
     if retention_task is not None:
         retention_task.cancel()
+    if reminder_task is not None:
+        reminder_task.cancel()
 
 
 def create_app() -> FastAPI:
@@ -236,6 +264,19 @@ def create_app() -> FastAPI:
     # traffic until REQUEST_SIGNING_REQUIRED is flipped (see
     # app/core/request_signing.py for the rollout contract).
     app.add_middleware(RequestSigningMiddleware)
+
+    # Behavioral detection: added before the maze so it sits INSIDE it —
+    # an account enumerating distinct unseen resources (authenticated
+    # 404 probing) is flagged into the risk feed, while decoy responses
+    # the maze serves itself never reach this layer. Flag-only: it never
+    # alters a response (see app/core/behavioral.py).
+    app.add_middleware(BehavioralMiddleware)
+
+    # The maze (decoy endpoints): added after the signing checker so it is
+    # the outermost layer — decoy paths terminate here with responses whose
+    # headers are cloned from real twin routes inside, and never reach
+    # routing or the checker. All other traffic falls through untouched.
+    app.add_middleware(MazeMiddleware)
 
     @app.get("/health", tags=["System"])
     async def health_check() -> dict[str, str]:

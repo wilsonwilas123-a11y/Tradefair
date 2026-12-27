@@ -120,6 +120,7 @@ class Customer(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "customers"
     __table_args__ = (
         UniqueConstraint("business_id", "phone", name="uq_customers_business_phone"),
+        UniqueConstraint("business_id", "client_reference", name="uq_customers_business_client_ref"),
         Index("ix_customers_business_name", "business_id", "name"),
     )
 
@@ -130,6 +131,9 @@ class Customer(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     address: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Offline-sync Stage 6b: the creating device's op id; unique per business
+    # so an outbox replay answers 409-with-this-id instead of double-creating.
+    client_reference: Mapped[str | None] = mapped_column(String(60), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -143,6 +147,7 @@ class Supplier(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "suppliers"
     __table_args__ = (
         UniqueConstraint("business_id", "phone", name="uq_suppliers_business_phone"),
+        UniqueConstraint("business_id", "client_reference", name="uq_suppliers_business_client_ref"),
         Index("ix_suppliers_business_name", "business_id", "name"),
     )
 
@@ -154,6 +159,7 @@ class Supplier(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     contact_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     category: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    client_reference: Mapped[str | None] = mapped_column(String(60), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -181,6 +187,7 @@ class Product(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "products"
     __table_args__ = (
         UniqueConstraint("business_id", "sku", name="uq_products_business_sku"),
+        UniqueConstraint("business_id", "client_reference", name="uq_products_business_client_ref"),
         Index("ix_products_business_active_name", "business_id", "is_active", "name"),
     )
 
@@ -199,6 +206,7 @@ class Product(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     avg_cost_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
     reorder_level: Mapped[Decimal | None] = mapped_column(Numeric(14, 3), nullable=True)
+    client_reference: Mapped[str | None] = mapped_column(String(60), nullable=True)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -220,6 +228,7 @@ class StockMovement(UUIDPrimaryKeyMixin, Base):
     __table_args__ = (
         Index("ix_stock_movements_product_branch", "product_id", "branch_id", "occurred_at"),
         Index("ix_stock_movements_business_occurred", "business_id", "occurred_at"),
+        Index("ix_stock_movements_business_client_ref", "business_id", "client_reference"),
     )
 
     business_id: Mapped[str] = mapped_column(
@@ -252,6 +261,12 @@ class StockMovement(UUIDPrimaryKeyMixin, Base):
     reverses_movement_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("stock_movements.id", ondelete="SET NULL"), nullable=True
     )
+    # Offline-sync Stage 6b: the creating device's op id for manual receives /
+    # adjustments. Indexed, not unique: one receive writes one movement per
+    # line under a single reference, so dedup is check-then-write in the
+    # service (the outbox replays serially; refs are per-op device UUIDs, so
+    # two devices cannot mint the same one). NULL on sale/bill movements.
+    client_reference: Mapped[str | None] = mapped_column(String(60), nullable=True)
 
 
 # --------------------------------------------------------------- sales -----

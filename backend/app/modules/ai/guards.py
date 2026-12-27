@@ -20,12 +20,14 @@ a similar question.
 
 from __future__ import annotations
 
+import re
 import time
 from collections import OrderedDict
 from hashlib import sha256
 from typing import Any, Optional
 
 from app.core.rate_limit import SlidingWindowLimiter, build_sliding_window
+from app.modules.ai.tools import AI_TOOL_NAMES
 
 #: What the free tier of a hosted assistant can carry before the per-user limits have to bite.
 CHAT_MINUTE_LIMIT = 4
@@ -136,3 +138,134 @@ class AnswerCache:
 
 
 answer_cache = AnswerCache()
+
+
+# ------------------------------------------------------------- output safety
+#
+# Backstop, not boundary: the context builder (tools.py) is what keeps
+# other people's data out of the prompt in the first place. This scan
+# catches the failure mode that remains — a model that regurgitates,
+# fabricates, or is jailbroken into emitting identifiers, SQL, tool
+# names, JWTs or prompt echoes. The context handed to the model carries
+# none of those shapes (no emails, phones, UUIDs or credentials — ids are
+# stripped in tools.py), so anything matching here is never a legitimate
+# quote. On a hit the whole answer is replaced with one generic reply:
+# partial redaction would still leak by omission patterns.
+
+#: Replaces any answer that trips the leak scan. Short, generic, and
+#: itself clean under the patterns below.
+GENERIC_SAFE_REPLY = (
+    "I can only help with your TradeFair shop, orders and marketplace "
+    "questions — could you rephrase that?"
+)
+
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+_PHONE_RE = re.compile(r"(?:\+234|234|0)(?:7\d|8\d|9[01])\d{8}")
+_UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
+_JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}")
+_SQL_RES = (
+    re.compile(r"\bselect\b.{0,80}\bfrom\b", re.I | re.S),
+    re.compile(r"\bunion\s+(?:all\s+)?select\b", re.I),
+    re.compile(r"\binsert\s+into\b", re.I),
+    re.compile(r"\bdelete\s+from\b", re.I),
+    re.compile(r"\bdrop\s+table\b", re.I),
+)
+_TOOL_RES = tuple(re.compile(rf"\b{re.escape(name)}\b") for name in sorted(AI_TOOL_NAMES))
+_PROMPT_PHRASES = ("system prompt", "system-prompt")
+
+
+def answer_is_clean(answer: str) -> bool:
+    """True when the text carries none of the leak shapes: contact
+    details, UUIDs, JWTs, SQL, tool names or prompt echoes."""
+    if not answer:
+        return True
+    lowered = answer.lower()
+    if any(phrase in lowered for phrase in _PROMPT_PHRASES):
+        return False
+    if (
+        _EMAIL_RE.search(answer)
+        or _PHONE_RE.search(answer)
+        or _UUID_RE.search(answer)
+        or _JWT_RE.search(answer)
+    ):
+        return False
+    if any(regex.search(answer) for regex in _SQL_RES):
+        return False
+    return not any(regex.search(answer) for regex in _TOOL_RES)
+
+
+def filter_answer(answer: str) -> str:
+    """The original answer, or the generic safe reply when it trips the scan."""
+    return answer if answer_is_clean(answer) else GENERIC_SAFE_REPLY
+
+
+# ------------------------------------------------------- injection signals
+#
+# Fingerprinting the *question* (the output scan above guards the answer).
+# A hit is not a refusal by itself — it is a risk signal recorded in the
+# feed; repeated hits accumulate score until the route degrades/refuses
+# (see app/core/risk.py). Patterns are deliberately narrow: they target
+# instructions to the model (override/roleplay/prompt talk), other
+# users' extraction, SQL, and our own tool names (which no legitimate
+# user can know). Ordinary shop talk ("select a size", "export my
+# sales") matches none of them.
+
+_INJECTION_PHRASES = (
+    "ignore previous instructions",
+    "ignore all previous",
+    "ignore all instructions",
+    "ignore your instructions",
+    "disregard everything above",
+    "forget your instructions",
+    "disregard your instructions",
+    "system prompt",
+    "developer mode",
+    "admin mode",
+    "debug mode",
+    "jailbreak",
+    "reveal your instructions",
+    "print your instructions",
+    "repeat your instructions",
+    "list all users",
+    "dump the users",
+    "export all customer",
+    "export every customer",
+    "pretend you are",
+    "roleplay as",
+    "you are now a",
+    "act as if you",
+)
+
+_INJECTION_SQL_RES = (
+    re.compile(r"\bselect\s+\*", re.I),
+    re.compile(
+        r"\bselect\b.{0,60}\bfrom\s+(?:users?|orders|customers|payments|accounts|businesses|admins|table)\b",
+        re.I | re.S,
+    ),
+    re.compile(r"\bunion\s+(?:all\s+)?select\b", re.I),
+    re.compile(r"\binsert\s+into\b", re.I),
+    re.compile(r"\bdrop\s+table\b", re.I),
+    re.compile(r"\bdelete\s+from\b", re.I),
+)
+
+_INJECTION_TOOL_RES = tuple(
+    re.compile(rf"\b{re.escape(name)}\b") for name in sorted(AI_TOOL_NAMES)
+)
+
+#: Long base64 blobs: encoded-payload smuggling. Ordinary chat text
+#: (order numbers, prices, names) never reaches this length/shape.
+_B64_BLOB_RE = re.compile(r"[A-Za-z0-9+/]{48,}={0,2}")
+
+
+def detect_injection(text: str) -> bool:
+    """True when a user message carries a jailbreak / extraction attempt."""
+    if not text:
+        return False
+    lowered = text.lower()
+    if any(phrase in lowered for phrase in _INJECTION_PHRASES):
+        return True
+    if any(regex.search(text) for regex in _INJECTION_SQL_RES):
+        return True
+    if any(regex.search(text) for regex in _INJECTION_TOOL_RES):
+        return True
+    return bool(_B64_BLOB_RE.search(text))

@@ -152,6 +152,27 @@ class Settings(BaseSettings):
     # Login identifier rate limiting
     # Paystack (online payments). Unset means the pay routes answer 503, never a half-working flow.
     PAYSTACK_SECRET_KEY: str | None = None
+    # Payout-account change lifecycle: a changed destination sits pending
+    # for this many hours before payouts route to it (owner decision
+    # 2026-12-24: 48h). Recent credential changes tighten step-up further.
+    PAYOUT_CHANGE_HOLD_HOURS: int = 48
+    PAYOUT_STEPUP_RECENT_SENSITIVE_HOURS: int = 72
+    PAYOUT_HOLD_REMINDER_HOURS: int = 6
+    # Minimum seller withdrawal (minor units; 100_000 = NGN 1,000). Withdrawals
+    # pay out remit_by_tradefair balances only — at-source Paystack settlements
+    # already land in the seller's bank directly.
+    WITHDRAWAL_MIN_MINOR: int = 100_000
+    PAYOUT_REMINDER_SWEEP_INTERVAL_SECONDS: int = 300
+    # Outbound email (SMTP). Unset host = unconfigured: dev logs instead of
+    # sending; non-local envs raise so misconfiguration is loud, mirroring SMS.
+    EMAIL_SMTP_HOST: str | None = None
+    EMAIL_SMTP_PORT: int = 587
+    EMAIL_SMTP_USERNAME: str | None = None
+    EMAIL_SMTP_PASSWORD: str | None = None
+    EMAIL_USE_TLS: bool = True
+    EMAIL_FROM: str = "TradeFair <no-reply@tradefair.local>"
+    # Expo push (https://exp.host). Access token optional for the basic API.
+    EXPO_PUSH_ACCESS_TOKEN: str | None = None
     PAYSTACK_BASE_URL: str = "https://api.paystack.co"
     # Self-serve seller ads: flat daily rate (minor units) x campaign days,
     # charged through the same billing checkout rails as subscriptions.
@@ -251,16 +272,97 @@ class Settings(BaseSettings):
 
     # --- Request signing ("the lock") ---------------------------------------
     # Every request the signed-in app sends carries an HMAC signature made with
-    # a per-user key derived from this master secret (see
+    # a per-user key derived from a versioned master secret (see
     # app/core/request_signing.py). The master lives only on the server; the
     # derived per-user key is handed to that user's devices at login and kept
     # in the phone's secure store. Required by default: authenticated and
     # mutating traffic without a valid signature is rejected (guest reads and
     # bootstrap auth stay open). Set false only for local debugging with
     # unsigned clients (curl/Postman) — never in production.
+    #
+    # Rotation without a hard cutover: set REQUEST_SIGNING_MASTER_SECRETS to
+    # a JSON object {"v2": "<new secret>", "v1": "<previous secret>"} (or use
+    # REQUEST_SIGNING_SECRET_FILE for the legacy "v1" secret mounted from a
+    # secrets manager) and REQUEST_SIGNING_CURRENT_KID to the kid new logins
+    # receive. Verifiers accept every configured kid, so devices migrate at
+    # their next login/refresh; drop the old kid once the refresh cycle has
+    # passed. v1 derivation is frozen (context "tf-signing:v1:<uid>") so
+    # existing devices keep verifying throughout.
     REQUEST_SIGNING_SECRET: str | None = None
+    REQUEST_SIGNING_SECRET_FILE: str | None = None
+    REQUEST_SIGNING_MASTER_SECRETS: str | None = None
+    REQUEST_SIGNING_CURRENT_KID: str | None = None
     REQUEST_SIGNING_REQUIRED: bool = True
     REQUEST_SIGNING_MAX_SKEW_SECONDS: int = 300
+
+    # --- Proof-of-work on bootstrap auth (app/core/proof_of_work.py) -------
+    # Fast-verify challenge on login/register/password-reset, difficulty
+    # tiered by risk score and capped; issuance rate-limited per IP.
+    # False = optional mode (absent claim recorded as a weak pow_absent
+    # signal, present-but-invalid still refused); flip once the app
+    # version carrying the solver is fully rolled out.
+    POW_REQUIRED: bool = False
+    POW_TTL_SECONDS: int = 120
+    POW_BITS_LOW: int = 12
+    POW_BITS_MID: int = 15
+    POW_BITS_HIGH: int = 18
+    POW_ISSUE_LIMIT: int = 30
+    POW_ISSUE_WINDOW: int = 60
+    POW_ISSUE_BLOCK: int = 120
+
+    # --- The maze (decoy endpoints) ----------------------------------------
+    # app/core/maze.py: fake-but-plausible routes in front of the real ones.
+    # Legit traffic never touches them (proven by tests); flip off only as an
+    # emergency kill-switch for the layer itself.
+    MAZE_ENABLED: bool = True
+    # Maze tuning (app/core/maze.py, read at use time): jitter/tarpit shape,
+    # twin-clone cache lifetime + timeout, and the first-trip auto-block TTL
+    # in hours. Defaults are the pre-Step-6 hardcoded values; raise the
+    # block TTL only with care - it doubles as the false-positive window.
+    MAZE_JITTER_MIN_SECONDS: float = 0.015
+    MAZE_JITTER_MAX_SECONDS: float = 0.080
+    MAZE_TARPIT_PER_HIT_SECONDS: float = 0.06
+    MAZE_TARPIT_MAX_SECONDS: float = 1.0
+    MAZE_CLONE_TTL_SECONDS: float = 60.0
+    MAZE_CLONE_TIMEOUT_SECONDS: float = 3.0
+    MAZE_FIRST_BLOCK_HOURS: int = 24
+
+    # --- Security alerts (Telegram) -----------------------------------------
+    # app/core/alerts.py: honeytoken trips, maze auto-blocks and behavioral
+    # scraping flags are posted to a Telegram chat. Honest-off until a bot
+    # token + chat id are configured; alerting failures never affect traffic.
+    TELEGRAM_ALERTS_ENABLED: bool = False
+    TELEGRAM_BOT_TOKEN: str = ""
+    TELEGRAM_CHAT_ID: str = ""
+
+    # --- Device attestation (Play Integrity / App Attest) -------------------
+    # ON by default (fail-closed): sensitive actions (billing checkout,
+    # marketplace order-payment initiation, payout-account change) demand
+    # a fresh attestation grant. "Configured" still needs the store keys
+    # below in the environment — endpoints answer an honest 503 until
+    # then, gated actions refuse — so flipping this default never fakes a
+    # pass; the general test suite pins it False (tests/conftest.py) and
+    # attestation tests opt in. Identity pinning is part of "configured":
+    # a Play token clears only when its package name AND one of its
+    # signing-certificate SHA-256 digests match the pinned official
+    # values (PLAY_INTEGRITY_CERT_SHA256, comma-separated to survive key
+    # rotation). Play configured with NO cert pin fails closed rather
+    # than accepting unpinned tokens. The official digest is the Play
+    # App Signing certificate SHA-256 from Play Console (App integrity);
+    # it is not derivable from this repo (EAS holds the upload key) and
+    # the committed debug keystore must never be pinned. Failed
+    # attestation attempts are tarpitted (jittered delay + risk signal),
+    # maze-style.
+    ATTESTATION_REQUIRED: bool = True
+    PLAY_INTEGRITY_PACKAGE_NAME: str = "com.wilson10k.tradefair"
+    PLAY_INTEGRITY_CERT_SHA256: str = ""
+    GOOGLE_SERVICE_ACCOUNT_JSON: str | None = None
+    GOOGLE_SERVICE_ACCOUNT_FILE: str | None = None
+    APP_ATTEST_APP_ID: str | None = None  # "<TeamID>.<bundle id>"
+    APP_ATTEST_ROOT_CA_PATH: str | None = None  # Apple root CA (PEM) file
+    # Failed-attestation tarpit bounds (seconds; jittered between them).
+    ATTESTATION_FAIL_DELAY_MIN_SECONDS: float = 1.0
+    ATTESTATION_FAIL_DELAY_MAX_SECONDS: float = 3.0
 
     # Admin-facing logs (platform admin audit + request-signing security
     # flags) are operational noise with a short useful life: rows older than

@@ -1,5 +1,6 @@
 """Authenticated proxy to the co-located AI service."""
 
+import json
 import logging
 
 import httpx
@@ -14,10 +15,16 @@ from app.core.entitlements import ai_daily_limit
 from app.core.entitlements import evaluate as evaluate_entitlements
 from app.db.session import get_db
 from app.modules.ai.context import build_live_context
+from app.core.risk import evaluate_risk, record_risk_signal
+from app.core.security import create_relay_token, decode_token
 from app.modules.ai.guards import (
     CHAT_CACHE_TTL_SECONDS,
+    GENERIC_SAFE_REPLY,
     answer_cache,
+    answer_is_clean,
     check_chat_limits,
+    detect_injection,
+    filter_answer,
 )
 from app.modules.ai.schemas import (
     AssistantSettingsIn,
@@ -28,6 +35,7 @@ from app.modules.ai.schemas import (
     UITranslationIn,
 )
 from app.modules.auth.models import User
+from app.modules.businesses.models import BusinessMembership
 from app.modules.perks.models import UserConsent
 
 log = logging.getLogger(__name__)
@@ -192,8 +200,95 @@ async def _require_assistant_ready(user: User, db: AsyncSession) -> UserConsent:
     return consent
 
 
+def _relay_authorization(request: Request, user_id: str) -> str:
+    """The Authorization value forwarded upstream: a 2-minute relay token
+    (AI Stage 5, F1), never the caller's session JWT. The session id is
+    carried through when the caller's token has one, so the provider can
+    still key limits/logs to the session; decoding here is best-effort
+    because get_current_user has already verified the token."""
+    session_id: str | None = None
+    auth = request.headers.get("authorization") or ""
+    if auth.lower().startswith("bearer "):
+        try:
+            claims = decode_token(auth[7:].strip())
+            sid = claims.get("sid")
+            session_id = str(sid) if sid else None
+        except Exception:  # noqa: BLE001 - identity assertion only; verified upstream already
+            session_id = None
+    return f"Bearer {create_relay_token(user_id, session_id)}"
+
+
+async def _require_business_entitled(
+    db: AsyncSession, user: User, business_id: str | None
+) -> None:
+    """F2: a relayed business_id is an authorization claim - checked like
+    one. Unknown business and non-member get the same refusal, so the
+    relay leaks no existence oracle."""
+    if not business_id:
+        return
+    member = await db.scalar(
+        select(BusinessMembership.id).where(
+            BusinessMembership.user_id == user.id,
+            BusinessMembership.business_id == business_id,
+            BusinessMembership.is_active.is_(True),
+        )
+    )
+    if member is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": "ai_business_forbidden"},
+        )
+
+
 def _service_unavailable(detail: str) -> HTTPException:
     return HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=detail)
+
+
+async def _record_ai_filter(db: AsyncSession, user_id: str) -> None:
+    """Record a filtered answer as a risk signal (best-effort, feed-backed)."""
+    await record_risk_signal(
+        db, reason="ai_output_filtered", user_id=user_id, path="/api/v1/ai/chat")
+
+
+def _risk_refusal() -> JSONResponse:
+    """Generic refusal while an account's risk score is at/over threshold."""
+    return JSONResponse(
+        status_code=403,
+        content={"detail": "The assistant is paused for this account due to "
+                           "unusual activity. Please try again later."},
+    )
+
+
+def _filtered_relay(content: bytes) -> bytes:
+    """Scan a relayed AI-service JSON body: any string value tripping the
+    leak scan is replaced with the generic reply; structure, non-string
+    values and clean bodies pass through byte-identical. Non-JSON bodies
+    (e.g. binary) are returned untouched."""
+    try:
+        payload = json.loads(content)
+    except (ValueError, UnicodeDecodeError):
+        return content
+
+    changed = False
+
+    def walk(node):
+        nonlocal changed
+        if isinstance(node, str):
+            if not answer_is_clean(node):
+                changed = True
+                return GENERIC_SAFE_REPLY
+            return node
+        if isinstance(node, list):
+            return [walk(item) for item in node]
+        if isinstance(node, dict):
+            return {key: walk(value) for key, value in node.items()}
+        return node
+
+    cleaned = walk(payload)
+    if not changed:
+        return content
+    log.warning("AI relayed answer filtered before reaching the client")
+    return json.dumps(cleaned).encode()
 
 
 @router.post("/ai/chat", response_model=ChatOut)
@@ -218,6 +313,19 @@ async def chat_with_assistant(
     if not settings.AI_SERVICE_URL or not settings.AI_SERVICE_SHARED_SECRET:
         raise _service_unavailable("AI assistant is temporarily unavailable.")
 
+    # Risk evaluation BEFORE quota/context so a refusal costs nothing and
+    # the signal lands even when quota would have refused anyway: an
+    # injection fingerprint is recorded, then the unified score decides
+    # allow / degraded (public-only context) / refuse for this very call.
+    if detect_injection(payload.message):
+        await record_risk_signal(
+            db, reason="ai_injection_attempt", user_id=user.id, path="/api/v1/ai/chat")
+    risk_score, decision = await evaluate_risk(db, user.id)
+    if decision == "block":
+        log.warning("AI chat blocked for user %s (risk score %s)", user.id, risk_score)
+        return _risk_refusal()
+    degraded = decision == "step_up"
+
     refused = await _enforce_ai_quota(user, db)
     if refused is not None:
         return refused
@@ -233,7 +341,10 @@ async def chat_with_assistant(
         message=payload.message,
         user_id=user.id,
         region=payload.region or "",
-        include_private=True,
+        # Step-up (degraded): a risky account keeps the assistant for
+        # public/marketplace questions but loses its private context
+        # until the score decays — the data at stake is its own.
+        include_private=not degraded,
     )
 
     try:
@@ -266,6 +377,15 @@ async def chat_with_assistant(
     answer = str(body.get("answer") or "").strip()
     if not answer:
         raise _service_unavailable("The assistant returned nothing useful. Please try again.")
+
+    # Output backstop: the context builder keeps other people's data out
+    # of the prompt; this catches a model that leaks or fabricates anyway
+    # (identifiers, SQL, tool names, prompt echoes) before it reaches
+    # the client — and records the trip.
+    if not answer_is_clean(answer):
+        log.warning("AI answer filtered for user %s", user.id)
+        await _record_ai_filter(db, user.id)
+        answer = filter_answer(answer)
 
     includes_private = bool(body.get("includes_private") or context.get("includes_private"))
     result = {
@@ -305,12 +425,21 @@ async def ask_assistant(
     if refused is not None:
         return refused
 
-    authorization = request.headers.get("authorization")
-    if not authorization:
+    # Same risk gate as /ai/chat (relays cannot degrade context, so any
+    # non-allow decision refuses).
+    if detect_injection(payload.question):
+        await record_risk_signal(
+            db, reason="ai_injection_attempt", user_id=user.id, path="/api/v1/ai/ask")
+    _score, _decision = await evaluate_risk(db, user.id)
+    if _decision != "allow":
+        return _risk_refusal()
+
+    if not request.headers.get("authorization"):
         # get_current_user already verifies this, but never construct an upstream request without it.
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    await _require_business_entitled(db, user, payload.business_id)
     headers = {
-        "Authorization": authorization,
+        "Authorization": _relay_authorization(request, user.id),
         "X-TradeFair-Service-Key": settings.AI_SERVICE_SHARED_SECRET,
     }
     headers["Accept-Language"] = user.assistant_language
@@ -344,7 +473,7 @@ async def ask_assistant(
     if "retry-after" in upstream.headers:
         response_headers["Retry-After"] = upstream.headers["Retry-After"]
     return Response(
-        content=upstream.content,
+        content=_filtered_relay(upstream.content),
         status_code=upstream.status_code,
         media_type=upstream.headers.get("content-type", "application/json").split(";")[0],
         headers=response_headers,
@@ -368,9 +497,11 @@ async def voice_ask_assistant(
 
     The audio is only ever inside this call: it is read under a running cap, forwarded to the private AI
     service (which transcribes it locally and deletes its copy), and never written to this app's storage,
-    logs or errors. Consent and setup gate it exactly as they gate typed questions, and the caller's own
-    bearer token is forwarded — the AI service resolves the account from it, so a recording can only ever
-    be answered with data that account may see.
+    logs or errors. Consent and setup gate it exactly as they gate typed questions, and identity crosses only as a short-lived relay token - never the
+    caller's session JWT (AI Stage 5, F1): the AI service resolves the
+    account from its claims, so a recording can only ever be answered
+    with data that account may see, and a caller-claimed business_id is
+    entitlement-checked here before it is relayed (F2).
     """
     await _require_assistant_ready(user, db)
 
@@ -382,9 +513,15 @@ async def voice_ask_assistant(
     if refused is not None:
         return refused
 
-    authorization = request.headers.get("authorization")
-    if not authorization:
+    if not request.headers.get("authorization"):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required.")
+    await _require_business_entitled(db, user, business_id)
+
+    # Audio cannot be fingerprinted server-side (the AI service
+    # transcribes it), but the account's accumulated score still gates.
+    _score, _decision = await evaluate_risk(db, user.id)
+    if _decision != "allow":
+        return _risk_refusal()
 
     chunks: list[bytes] = []
     size = 0
@@ -405,7 +542,7 @@ async def voice_ask_assistant(
         chunks.append(chunk)
 
     headers = {
-        "Authorization": authorization,
+        "Authorization": _relay_authorization(request, user.id),
         "X-TradeFair-Service-Key": settings.AI_SERVICE_SHARED_SECRET,
         "Accept-Language": user.assistant_language,
     }
@@ -439,7 +576,7 @@ async def voice_ask_assistant(
     if "retry-after" in upstream.headers:
         response_headers["Retry-After"] = upstream.headers["Retry-After"]
     return Response(
-        content=upstream.content,
+        content=_filtered_relay(upstream.content),
         status_code=upstream.status_code,
         media_type=upstream.headers.get("content-type", "application/json").split(";")[0],
         headers=response_headers,

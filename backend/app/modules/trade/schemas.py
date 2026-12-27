@@ -40,6 +40,7 @@ class CustomerCreate(_Strict):
     email: str | None = Field(default=None, max_length=255)
     address: str | None = Field(default=None, max_length=255)
     note: str | None = Field(default=None, max_length=2000)
+    client_reference: str | None = Field(default=None, min_length=1, max_length=60)
 
 
 class CustomerUpdate(_Strict):
@@ -58,6 +59,7 @@ class SupplierCreate(_Strict):
     contact_name: str | None = Field(default=None, max_length=120)
     category: str | None = Field(default=None, max_length=80)
     note: str | None = Field(default=None, max_length=2000)
+    client_reference: str | None = Field(default=None, min_length=1, max_length=60)
 
 
 class SupplierUpdate(_Strict):
@@ -79,6 +81,7 @@ class CustomerOut(BaseModel):
     email: str | None = None
     address: str | None = None
     note: str | None = None
+    client_reference: str | None = None
     is_active: bool
     created_at: datetime
 
@@ -93,6 +96,7 @@ class SupplierOut(BaseModel):
     contact_name: str | None = None
     category: str | None = None
     note: str | None = None
+    client_reference: str | None = None
     is_active: bool
     created_at: datetime
 
@@ -111,6 +115,7 @@ class ProductCreate(_Strict):
     cost_price_minor: int | None = Field(default=None, ge=0)
     reorder_level: float | None = Field(default=None, ge=0)
     note: str | None = Field(default=None, max_length=2000)
+    client_reference: str | None = Field(default=None, min_length=1, max_length=60)
 
 
 class ProductUpdate(_Strict):
@@ -138,6 +143,7 @@ class StockReceive(_Strict):
     branch_id: str | None = Field(default=None, max_length=36)
     note: str | None = Field(default=None, max_length=255)
     occurred_at: str | None = Field(default=None, max_length=40)
+    client_reference: str | None = Field(default=None, min_length=1, max_length=60)
 
 
 class StockAdjust(_Strict):
@@ -147,6 +153,7 @@ class StockAdjust(_Strict):
     reason: str = Field(..., min_length=3, max_length=255)
     branch_id: str | None = Field(default=None, max_length=36)
     occurred_at: str | None = Field(default=None, max_length=40)
+    client_reference: str | None = Field(default=None, min_length=1, max_length=60)
 
 
 class ProductOut(BaseModel):
@@ -165,6 +172,7 @@ class ProductOut(BaseModel):
     reorder_level: float | None = None
     on_hand: float | None = None
     note: str | None = None
+    client_reference: str | None = None
     is_active: bool
     created_at: datetime
 
@@ -180,6 +188,7 @@ class MovementOut(BaseModel):
     unit_cost_minor: int | None = None
     reference_type: str | None = None
     reference_id: str | None = None
+    client_reference: str | None = None
     note: str | None = None
     actor_id: str | None = None
     occurred_at: datetime
@@ -394,6 +403,46 @@ class AuditEventOut(BaseModel):
     actor_label: str | None = None
     detail: dict[str, Any] | None = None
     created_at: datetime
+
+
+class SyncMovementOut(BaseModel):
+    """A stock movement as the sync feed carries it.
+
+    `MovementOut` is the movements-page shape; the feed additionally
+    publishes `created_at` — the instant the server learned of the
+    movement — because that, not `occurred_at`, is the order the
+    device must apply changes in.
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    product_id: str
+    branch_id: str
+    kind: str
+    quantity: float
+    unit_cost_minor: int | None = None
+    reference_type: str | None = None
+    reference_id: str | None = None
+    client_reference: str | None = None
+    note: str | None = None
+    actor_id: str | None = None
+    occurred_at: datetime
+    created_at: datetime
+
+
+class SyncChangesOut(BaseModel):
+    """One page of `GET /sync/changes` (offline-sync Stage 6).
+
+    `next_cursor` is opaque: store it verbatim and hand it back next
+    time. `has_more` means at least one stream filled its page —
+    keep pulling until it is false.
+    """
+
+    audit_events: list[AuditEventOut]
+    stock_movements: list[SyncMovementOut]
+    next_cursor: str
+    has_more: bool
 
 
 class DashboardOut(BaseModel):

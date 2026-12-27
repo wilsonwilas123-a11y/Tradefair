@@ -1,6 +1,21 @@
 import { readFileSync } from 'fs';
 import { join } from 'path';
-import { bodyHashHex, computeSignature, createNonce, signRequest, verifySignature } from '../signing';
+import {
+  bodyHashHex,
+  canonicalQueryFromPairs,
+  computeSignature,
+  computeSignatureV2,
+  createNonce,
+  estimateServerOffsetMs,
+  queryPairsFromParams,
+  queryPairsFromRaw,
+  signRequest,
+  verifySignature,
+  verifySignatureV2,
+} from '../signing';
+import { hmac } from '@noble/hashes/hmac.js';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 
 // Vector computed independently (Python hmac/hashlib) from the documented
 // canonical form, so a drift on either platform fails here:
@@ -42,6 +57,47 @@ describe('request signing', () => {
     const seen = new Set(Array.from({ length: 500 }, () => createNonce()));
     expect(seen.size).toBe(500);
   });
+
+  it('folds a motion claim in as the final canonical line, and only then', () => {
+    const motion = 'v1.0123456789abcdef.12.1';
+    const withMotion = computeSignature(KEY_HEX, { ...PARTS, motion });
+    expect(withMotion).not.toBe(computeSignature(KEY_HEX, PARTS));
+    expect(verifySignature(KEY_HEX, { ...PARTS, motion }, withMotion)).toBe(true);
+    // Stripped or altered claim: verification fails (the binding's whole point).
+    expect(verifySignature(KEY_HEX, PARTS, withMotion)).toBe(false);
+    expect(verifySignature(KEY_HEX, { ...PARTS, motion: 'v1.fedcba9876543210.12.1' }, withMotion)).toBe(false);
+    // Independent pin of the extended canonical form.
+    const canonical = [
+      PARTS.method, PARTS.path, String(PARTS.timestamp), PARTS.nonce, bodyHashHex(PARTS.body), motion,
+    ].join('\n');
+    expect(withMotion).toBe(bytesToHex(hmac(sha256, hexToBytes(KEY_HEX), utf8ToBytes(canonical))));
+  });
+
+  it('folds a device claim after motion, and only then', () => {
+    const motion = 'v2.0123456789abcdef.37.1.0.0';
+    const device = 'v1.2';
+    const withBoth = computeSignature(KEY_HEX, { ...PARTS, motion, device });
+    expect(verifySignature(KEY_HEX, { ...PARTS, motion, device }, withBoth)).toBe(true);
+    // Claim order matters: device before motion is a different canonical.
+    expect(verifySignature(KEY_HEX, { ...PARTS, motion: device, device: motion }, withBoth)).toBe(false);
+    // Absent device claim = byte-identical legacy signature.
+    const legacy = computeSignature(KEY_HEX, { ...PARTS, motion });
+    expect(legacy).not.toBe(withBoth);
+    expect(
+      verifySignature(KEY_HEX, { ...PARTS, motion, device: '' }, legacy),
+    ).toBe(true);
+  });
+
+  it('signRequest carries a motion claim into the signature', () => {
+    const motion = 'v1.0123456789abcdef.12.1';
+    const signed = signRequest(KEY_HEX, 'POST', '/api/v1/businesses/b1/sales', '{}', { motion });
+    expect(signed.motion).toBe(motion);
+    expect(verifySignature(KEY_HEX, {
+      method: 'POST', path: '/api/v1/businesses/b1/sales', timestamp: signed.timestamp, nonce: signed.nonce, body: '{}', motion,
+    }, signed.signature)).toBe(true);
+    const plain = signRequest(KEY_HEX, 'POST', '/api/v1/businesses/b1/sales', '{}');
+    expect(plain.motion).toBe(undefined);
+  });
 });
 
 // The checker is server-side: nothing in the signing or HTTP layer may write
@@ -53,5 +109,61 @@ describe('checker stays off the device', () => {
     const api = readFileSync(join(__dirname, '..', '..', 'services', 'api.ts'), 'utf8');
     expect(signing).not.toContain('console.');
     expect(api).not.toContain('console.');
+  });
+});
+
+// Canonical v2 (query inside the signature) must byte-match the server's
+// app.core.request_signing.canonical_query: decode -> sort by (name, value)
+// -> strict re-encode. Vectors below are the server's own unit-test vectors.
+describe('canonical v2 query', () => {
+  it('sorts by (name, value) and re-encodes strictly', () => {
+    expect(canonicalQueryFromPairs(queryPairsFromRaw('b=2&a=hello+world&a=1')))
+      .toBe('a=1&a=hello%20world&b=2');
+    expect(canonicalQueryFromPairs(queryPairsFromRaw('x=%2F&x='))).toBe('x=&x=%2F');
+    expect(canonicalQueryFromPairs([])).toBe('');
+  });
+
+  it('params become pairs, arrays repeat the key, nullish values drop', () => {
+    expect(queryPairsFromParams({ b: 2, a: undefined, tag: ['x', 'y'], c: null }))
+      .toEqual([['b', '2'], ['tag', 'x'], ['tag', 'y']]);
+    expect(canonicalQueryFromPairs(queryPairsFromParams({ q: "it's (fine)*!" })))
+      .toBe('q=it%27s%20%28fine%29%2A%21');
+  });
+
+  it('v2 signatures verify and differ when the query changes', () => {
+    const parts = { method: 'GET', path: '/api/v1/auth/me', query: 'a=1&b=2', timestamp: 1700000000, nonce: 'n-1', body: '' };
+    const sig = computeSignatureV2(KEY_HEX, parts);
+    expect(verifySignatureV2(KEY_HEX, parts, sig)).toBe(true);
+    expect(verifySignatureV2(KEY_HEX, { ...parts, query: 'a=1&b=3' }, sig)).toBe(false);
+    expect(sig).not.toBe(computeSignature(KEY_HEX, { method: 'GET', path: '/api/v1/auth/me', timestamp: 1700000000, nonce: 'n-1', body: '' }));
+  });
+
+  it('signRequest v2 applies the learned clock offset', () => {
+    const signed = signRequest(KEY_HEX, 'GET', '/x', '', {
+      query: 'a=1', canonicalVersion: 2, offsetMs: 120_000, nowMs: 1_700_000_000_000,
+    });
+    expect(signed.canonicalVersion).toBe(2);
+    expect(signed.timestamp).toBe(String(1700000000 + 120));
+    expect(verifySignatureV2(KEY_HEX, {
+      method: 'GET', path: '/x', query: 'a=1',
+      timestamp: signed.timestamp, nonce: signed.nonce, body: '',
+    }, signed.signature)).toBe(true);
+  });
+});
+
+describe('server clock offset estimation', () => {
+  it('reads unix-seconds X-TF-Server-Time headers', () => {
+    expect(estimateServerOffsetMs('1700000120', 1_700_000_000_000)).toBe(120_000);
+  });
+
+  it('falls back to HTTP Date strings', () => {
+    const date = new Date(1_700_000_120_000).toUTCString();
+    expect(estimateServerOffsetMs(date, 1_700_000_000_000)).toBe(120_000);
+  });
+
+  it('returns null for unusable values', () => {
+    expect(estimateServerOffsetMs(null)).toBeNull();
+    expect(estimateServerOffsetMs('')).toBeNull();
+    expect(estimateServerOffsetMs('not-a-date')).toBeNull();
   });
 });

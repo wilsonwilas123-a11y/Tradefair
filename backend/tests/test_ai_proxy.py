@@ -1,4 +1,5 @@
 import httpx
+import jwt
 import pytest
 
 from app.core.config import get_settings
@@ -55,7 +56,7 @@ async def test_ai_proxy_relays_auth_language_and_private_key_without_returning_k
     response = await client.post(
         "/api/v1/ai/ask",
         headers=headers(auth["access_token"]),
-        json={"question": "Combien de ventes?", "business_id": "biz-123", "language": "fr"},
+        json={"question": "Combien de ventes?", "language": "fr"},
     )
 
     assert response.status_code == 200
@@ -64,7 +65,12 @@ async def test_ai_proxy_relays_auth_language_and_private_key_without_returning_k
     assert observed["path"] == "/ask"
     assert observed["json"]["language"] == "fr"
     assert observed["headers"]["Accept-Language"] == "fr"
-    assert observed["headers"]["Authorization"] == f"Bearer {auth['access_token']}"
+    relay = observed["headers"]["Authorization"]
+    assert relay != f"Bearer {auth['access_token']}"  # F1: never the session JWT
+    claims = jwt.decode(relay[7:], options={"verify_signature": False})
+    assert claims["type"] == "ai_relay" and claims["aud"] == "tradefair-ai"
+    assert claims["sub"] == auth["user"]["id"] and claims["sid"] == auth["session_id"]
+    assert claims["exp"] - claims["iat"] == 120
     assert observed["headers"]["X-TradeFair-Service-Key"] == "backend-only-test-secret"
     assert "backend-only-test-secret" not in response.text
 
@@ -284,16 +290,18 @@ async def test_ai_voice_ask_relays_recording_behind_same_gates(client, monkeypat
         "/api/v1/ai/voice-ask",
         headers=auth_headers,
         files=upload,
-        data={"business_id": "biz-123"},
     )
     assert response.status_code == 200, response.text
     assert response.json()["transcript"] == "who dey owe me?"
     assert observed["path"] == "/voice-ask"
-    assert observed["data"] == {"language": "yo", "business_id": "biz-123"}
+    assert observed["data"] == {"language": "yo"}
     filename, body, content_type = observed["files"]["audio"]
     assert filename == "question.m4a"
     assert body == b"fake-m4a-bytes"
     assert content_type == "audio/mp4"
-    assert observed["headers"]["Authorization"] == f"Bearer {auth['access_token']}"
+    relay = observed["headers"]["Authorization"]
+    assert relay != f"Bearer {auth['access_token']}"  # F1: never the session JWT
+    claims = jwt.decode(relay[7:], options={"verify_signature": False})
+    assert claims["type"] == "ai_relay" and claims["sub"] == auth["user"]["id"]
     assert observed["headers"]["X-TradeFair-Service-Key"] == "backend-only-test-secret"
     assert "backend-only-test-secret" not in response.text

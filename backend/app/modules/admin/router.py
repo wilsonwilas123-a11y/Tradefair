@@ -1,7 +1,7 @@
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import require_admin, require_admin_identity
+from app.core.deps import ADMIN_MFA_MANDATORY_ROLES, require_admin, require_admin_enrollment_access, require_admin_identity
 from app.db.session import get_db
 from app.modules.admin import service
 from app.modules.admin.schemas import (
@@ -12,10 +12,13 @@ from app.modules.admin.schemas import (
     AdminTwoFactorVerifyIn,
     FeatureSwitchOut,
     FeatureSwitchUpdate,
+    MazeBlockOut,
+    PayoutUnfreezeIn,
     SecurityEventOut,
 )
 from app.modules.auth.models import User
 from app.modules.auth.service import admin_verify_parental_consent
+from app.modules.payments import service as payments_service
 
 router = APIRouter(prefix="/admin", tags=["Administration"])
 
@@ -96,7 +99,7 @@ async def verify_parental_consent_manual(
 @router.post("/2fa/setup", response_model=AdminTwoFactorSetupOut)
 async def setup_two_factor(
     response: Response,
-    actor: User = Depends(require_admin),
+    actor: User = Depends(require_admin_enrollment_access),
     db: AsyncSession = Depends(get_db),
 ) -> AdminTwoFactorSetupOut:
     response.headers["Cache-Control"] = "no-store"
@@ -107,7 +110,7 @@ async def setup_two_factor(
 @router.post("/2fa/verify", status_code=status.HTTP_204_NO_CONTENT)
 async def verify_two_factor(
     payload: AdminTwoFactorVerifyIn,
-    actor: User = Depends(require_admin),
+    actor: User = Depends(require_admin_enrollment_access),
     db: AsyncSession = Depends(get_db),
 ) -> None:
     await service.confirm_two_factor(db, actor, payload.code)
@@ -131,4 +134,39 @@ async def disable_two_factor(
 ) -> None:
     # require_admin verifies the header as the active access challenge; the body
     # code is independently consumed to protect the security-setting mutation.
+    if actor.admin_role in ADMIN_MFA_MANDATORY_ROLES:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Two-factor authentication is mandatory for this administrator role and cannot be disabled.")
     await service.disable_two_factor(db, actor, payload.code)
+
+
+@router.get("/maze/blocks", response_model=list[MazeBlockOut])
+async def get_maze_blocks(
+    _: User = Depends(require_admin), db: AsyncSession = Depends(get_db)
+) -> list[MazeBlockOut]:
+    """Active honeytoken auto-blocks (maze Step 3) awaiting manual review."""
+    return [MazeBlockOut.model_validate(row) for row in await service.list_maze_blocks(db)]
+
+
+@router.post("/maze/blocks/{block_id}/unblock", response_model=MazeBlockOut)
+async def unblock_maze_block(
+    block_id: str,
+    actor: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
+) -> MazeBlockOut:
+    """Clear one auto-block (the until-unblocked escalation release)."""
+    return MazeBlockOut.model_validate(
+        await service.unblock_maze_block(db, actor, block_id))
+
+
+@router.post("/businesses/{business_id}/payout-unfreeze")
+async def unfreeze_business_payout(business_id: str, payload: PayoutUnfreezeIn,
+                                   actor: User = Depends(require_admin),
+                                   db: AsyncSession = Depends(get_db)) -> dict:
+    """Support unfreeze after an owner compromise report. Activating a pending
+    payout change inside its hold requires override_hold plus the reference
+    of a logged, approved exception; the action is audit-logged either way."""
+    return await payments_service.admin_unfreeze_payout(
+        db, actor, business_id, reason=payload.reason,
+        activate_pending=payload.activate_pending, override_hold=payload.override_hold,
+        exception_reference=payload.exception_reference)

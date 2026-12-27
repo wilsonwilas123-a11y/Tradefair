@@ -1,25 +1,22 @@
 /**
  * Google Maps Platform key for the embedded maps (LocationPicker / ShopMap).
  *
- * `EXPO_PUBLIC_GOOGLE_MAPS_API_KEY` wins when set. Otherwise we fall back to
- * Google's published **demo key** — the one in their official js-api-samples
- * — so the picker works with zero setup and no billing account.
+ * `EXPO_PUBLIC_GOOGLE_MAPS_API_KEY` is the ONLY source. There is
+ * deliberately no hardcoded fallback key in the repo: a published Google
+ * demo key used to live here and was removed on 2026-12-24 so secret
+ * scanning stays clean and no unowned key ships in the bundle (the
+ * historical value is allowlisted in /.gitleaks.toml; restrict or kill
+ * that key in Google Cloud Console independently). With no key set, the
+ * picker degrades to manual address entry and ShopMap renders nothing —
+ * never a fake map.
  *
- * Demo-key caveat, honestly: Google restricts that key to its sample
- * contexts, so inside the app's WebView it may refuse to load. When it does,
- * LocationPicker degrades to manual address entry and ShopMap renders
- * nothing — never a fake map.
- *
- * Before production launch: create your own Google Cloud project, enable
- * only Maps JavaScript API + Places API (New) + Geocoding API, restrict the
- * key (app bundle ID / package name for mobile, HTTP referrers for web),
- * set daily quota caps per API, and set EXPO_PUBLIC_GOOGLE_MAPS_API_KEY to
- * the Standard key. Backend twin: GOOGLE_MAPS_API_KEY (same project).
+ * Production setup: create your own Google Cloud project, enable only
+ * Maps JavaScript API + Places API (New) + Geocoding API, restrict the key
+ * (app bundle ID / package name for mobile, HTTP referrers for web), set
+ * daily quota caps per API, and set EXPO_PUBLIC_GOOGLE_MAPS_API_KEY.
+ * Backend twin: GOOGLE_MAPS_API_KEY (same project, server-side only).
  */
-export const GOOGLE_MAPS_DEMO_KEY = 'AIzaSyA6myHzS10YXdcazAFalmXvDkrYCp5cLc8';
-
-export const GOOGLE_MAPS_API_KEY =
-  process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY ?? GOOGLE_MAPS_DEMO_KEY;
+export const GOOGLE_MAPS_API_KEY = process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY ?? '';
 
 /**
  * Autocomplete fires this long after typing stops — never per keystroke.

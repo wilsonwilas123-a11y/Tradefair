@@ -8,6 +8,7 @@ import { formatNaira } from '@utils/format';
 import { canBookDelivery } from '../../utils/delivery';
 import { SyncStrip } from '../../components/SyncStrip';
 import { apiService } from '../../services/api';
+import { ATTESTATION_ACTIONS, attestForAction } from '../../utils/attestation';
 import type { MarketOrder, OnlinePayment, PaymentChannel } from '../../services/api';
 import { Button, Chip, Header, STATUS_LABEL, styles } from './common';
 import { OrderTrackingPanel } from './OrderTrackingPanel';
@@ -158,6 +159,9 @@ export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) 
 
   const pay = async (channel = 'paystack') => {
     setBusy(true);
+    // Payment initiation is attestation-gated server-side (same grant
+    // scope as billing checkout); mint it best-effort first.
+    await attestForAction(ATTESTATION_ACTIONS.paymentCheckout).catch(() => false);
     const res = await apiService.payOrder(orderId, channel);
     setBusy(false);
     if (res.success && res.data) {

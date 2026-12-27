@@ -11,7 +11,8 @@
     },
     "production": {
       "android": { "buildType": "app-bundle" },
-      "ios": { "simulator": false }
+      "ios": { "simulator": false },
+      "env": { "TF_OBFUSCATE": "1" }
     }
   },
   "submit": {

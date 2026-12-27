@@ -154,6 +154,16 @@ async def test_register_login_refresh_and_remote_logout(client: AsyncClient) -> 
     )
     assert reused.status_code == 401
 
+    # Reuse is treated as token theft: the session family is revoked
+    # (see test_adversarial_stage1_auth), so continue with a fresh login.
+    relogin = await client.post(
+        "/api/v1/auth/login",
+        json={"phone_or_email": "adaeze@example.com", "password": PASSWORD},
+    )
+    assert relogin.status_code == 200, relogin.text
+    access_token = relogin.json()["access_token"]
+    session_id = relogin.json()["session_id"]
+
     # Set & verify PIN
     pin_set = await client.post(
         "/api/v1/auth/pin",

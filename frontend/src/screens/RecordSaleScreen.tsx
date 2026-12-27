@@ -104,19 +104,44 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, route, businessI
     setBusy(true);
     let product = match;
     if (!product) {
-      const created = await apiService.createProduct(businessId, {
+      const outcome = await apiService.recordProduct(businessId, {
         name: name.trim(),
         sale_price_minor: minor,
         track_stock: false,
-      });
-      if (!created.success || !created.data) {
+        client_reference: makeReference('product'),
+      }, name.trim());
+      if (outcome.state === 'rejected') {
         setBusy(false);
-        Alert.alert('Could not add product', created.error ?? 'Try again.');
+        Alert.alert('Could not add product', outcome.error);
         return;
       }
-      product = created.data;
-      setProducts((prev) => [...prev, created.data as Product]);
-      putCache('products', businessId, [...products, created.data as Product]);
+      if (outcome.state === 'queued') {
+        // Held on the device, so there is no product id to attach this line to yet;
+        // it joins the picker automatically once synced.
+        setBusy(false);
+        Alert.alert('Saved on this device', `${name.trim()} will be added to your products when you are back online. You can add it to a sale once it has synced.`);
+        setName('');
+        setQuantity('1');
+        setPrice('');
+        return;
+      }
+      if (outcome.state === 'already') {
+        // An earlier attempt landed but its answer was lost: fetch the row by the id the server named.
+        const list = outcome.id ? await apiService.listProducts(businessId) : null;
+        const found = list && list.data ? list.data.find((p) => p.id === outcome.id) : undefined;
+        if (!found) {
+          setBusy(false);
+          Alert.alert('Product already saved', `${name.trim()} is already in your products. Reopen the picker to add it to this sale.`);
+          return;
+        }
+        product = found;
+        setProducts((prev) => [...prev, found]);
+        putCache('products', businessId, [...products, found]);
+      } else {
+        product = outcome.data as Product;
+        setProducts((prev) => [...prev, outcome.data as Product]);
+        putCache('products', businessId, [...products, outcome.data as Product]);
+      }
     }
     setLines((prev) => [
       ...prev,

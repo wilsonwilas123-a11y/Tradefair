@@ -43,6 +43,23 @@ async def create_customer(
     name = _clean(payload["name"])
     if not name:
         raise HTTPException(status_code=422, detail="Customer name is required.")
+    # Offline replay (Stage 6b): same reference -> 409 with the existing id.
+    reference = _clean(payload.get("client_reference"))
+    if reference:
+        existing_id = await db.scalar(
+            select(Customer.id).where(
+                Customer.business_id == business_id, Customer.client_reference == reference
+            )
+        )
+        if existing_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "message": "This customer was already recorded.",
+                    "customer_id": existing_id,
+                    "client_reference": reference,
+                },
+            )
     customer = Customer(
         business_id=business_id,
         name=name,
@@ -50,6 +67,7 @@ async def create_customer(
         email=_clean(payload.get("email")),
         address=_clean(payload.get("address")),
         note=_clean(payload.get("note")),
+        client_reference=reference,
         created_by=actor.id,
     )
     db.add(customer)
@@ -57,9 +75,24 @@ async def create_customer(
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
+        if reference:
+            existing_id = await db.scalar(
+                select(Customer.id).where(
+                    Customer.business_id == business_id, Customer.client_reference == reference
+                )
+            )
+            if existing_id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "message": "This customer was already recorded.",
+                        "customer_id": existing_id,
+                        "client_reference": reference,
+                    },
+                ) from exc
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A customer with this phone number already exists.",
+            detail="A customer with this phone number exists.",
         ) from exc
     await db.refresh(customer)
     return customer
@@ -130,7 +163,7 @@ async def update_customer(
         await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A customer with this phone number already exists.",
+            detail="A customer with this phone number exists.",
         ) from exc
     await db.refresh(customer)
     return customer
@@ -176,6 +209,22 @@ async def create_supplier(
     name = _clean(payload["name"])
     if not name:
         raise HTTPException(status_code=422, detail="Supplier name is required.")
+    reference = _clean(payload.get("client_reference"))
+    if reference:
+        existing_id = await db.scalar(
+            select(Supplier.id).where(
+                Supplier.business_id == business_id, Supplier.client_reference == reference
+            )
+        )
+        if existing_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "message": "This supplier was already recorded.",
+                    "supplier_id": existing_id,
+                    "client_reference": reference,
+                },
+            )
     supplier = Supplier(
         business_id=business_id,
         name=name,
@@ -184,6 +233,7 @@ async def create_supplier(
         contact_name=_clean(payload.get("contact_name")),
         category=_clean(payload.get("category")),
         note=_clean(payload.get("note")),
+        client_reference=reference,
         created_by=actor.id,
     )
     db.add(supplier)
@@ -191,9 +241,24 @@ async def create_supplier(
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
+        if reference:
+            existing_id = await db.scalar(
+                select(Supplier.id).where(
+                    Supplier.business_id == business_id, Supplier.client_reference == reference
+                )
+            )
+            if existing_id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "message": "This supplier was already recorded.",
+                        "supplier_id": existing_id,
+                        "client_reference": reference,
+                    },
+                ) from exc
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A supplier with this phone number already exists.",
+            detail="A supplier with this phone number exists.",
         ) from exc
     await db.refresh(supplier)
     return supplier
@@ -253,7 +318,7 @@ async def update_supplier(
         await db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="A supplier with this phone number already exists.",
+            detail="A supplier with this phone number exists.",
         ) from exc
     await db.refresh(supplier)
     return supplier

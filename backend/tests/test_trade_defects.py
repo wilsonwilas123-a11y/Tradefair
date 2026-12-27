@@ -700,9 +700,11 @@ async def test_debts_does_not_run_a_query_per_invoice(
 
     # The claim being tested is "constant", not "small": the same four-ish grouped queries
     # run whether the shop has 4 invoices or 16. The bound only catches a runaway, and
-    # includes the entitlement/tenancy lookups the request pays for before /debts runs.
+    # includes the entitlement/tenancy lookups the request pays for before /debts runs —
+    # plus, since this bound was written, the maze's blocked-check lookup (Step 3) that
+    # every authenticated real request pays. That is the +1: 17, still constant.
     assert few == many, f"/debts issued {few} queries at 4 invoices and {many} at 16"
-    assert few <= 16, f"/debts still scales with something: {few} queries"
+    assert few <= 17, f"/debts still scales with something: {few} queries"
     assert big.json()["receivables_total_minor"] == 16 * 30000
 
 

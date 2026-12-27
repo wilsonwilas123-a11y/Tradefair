@@ -11,12 +11,13 @@
  * so collecting a debt does not mean hunting the sale down in the POS first.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { typography, useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { parseDecimalText, sanitizeDecimalText, sanitizePhoneText } from '@utils/input';
 import { apiService } from '../../services/api';
+import { newReference } from '../../utils/reference';
 import type { Customer, CustomerBalance, CustomerStatement, PaymentMethod, TradeSale } from '../../services/api';
 
 function makeStyles(c: ReturnType<typeof useTradeFairColors>) {
@@ -79,14 +80,18 @@ export const CustomersPanel: React.FC<{ businessId: string }> = ({ businessId })
     }
     setBusy(true);
     setError('');
-    const res = await apiService.createCustomer(businessId, {
+    const outcome = await apiService.recordCustomer(businessId, {
       name: name.trim(),
       ...(phone.trim() ? { phone: phone.trim() } : {}),
-    });
+      client_reference: newReference('customer'),
+    }, name.trim());
     setBusy(false);
-    if (!res.success || !res.data) {
-      setError(res.error ?? 'Could not add the customer.');
+    if (outcome.state === 'rejected') {
+      setError(outcome.error);
       return;
+    }
+    if (outcome.state === 'queued') {
+      Alert.alert('Saved on this device', `${name.trim()} will be added to your customers automatically when you are back online.`);
     }
     setName('');
     setPhone('');

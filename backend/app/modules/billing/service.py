@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import store_billing
 from app.core.age_policy import require_service_access
+from app.core.attestation import PAYMENT_CHECKOUT_ACTION, require_attestation
 from app.core.config import get_settings
 from app.core.entitlements import audit as audit_entitlement, evaluate as evaluate_entitlements
 from app.core.payments import VerifiedPaymentEvent
@@ -182,6 +183,10 @@ async def start_checkout(db: AsyncSession, user: User, plan_key: str,
     from app.core.payments import get_provider
 
     await require_service_access(db, user, "checkout")
+    # Device attestation gate for money-adjacent actions: no-op until
+    # ATTESTATION_REQUIRED is enabled with store keys live (see
+    # app/core/attestation.py); then a fresh genuine-device grant is demanded.
+    await require_attestation(db, user, PAYMENT_CHECKOUT_ACTION)
     plan = await db.scalar(select(Plan).where(Plan.key == plan_key))
     if plan is None or plan.status != PlanStatus.ACTIVE.value:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Plan not found.")

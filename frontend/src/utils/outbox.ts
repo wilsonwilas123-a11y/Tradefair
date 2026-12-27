@@ -12,7 +12,8 @@
  * See `docs/OFFLINE_SCOPE.md`.
  */
 
-export type OpKind = 'sale' | 'expense' | 'bill' | 'order';
+export type OpKind = 'sale' | 'expense' | 'bill' | 'order'
+  | 'product' | 'customer' | 'supplier' | 'stock_receive' | 'stock_adjust';
 
 /** `held` means the server refused for a reason retrying cannot fix; a person must look at it. */
 export type OpState = 'pending' | 'held';
@@ -83,6 +84,12 @@ export function classifyAttempt(args: {
   const recordId = existingRecordId(detail);
 
   if (status === 409) {
+    // A clash with a DIFFERENT row of ours (same SKU or phone under a new
+    // reference) is not a replay. The server now words those without
+    // "already"; this guard keeps an old build's wording from dropping the
+    // entry as if it had synced. It must run before the recordId adoption,
+    // because the clash messages contain "already".
+    if (/sku|phone number/.test(message)) return 'held';
     // The reference already produced a row: our sale exists. Adopt the id and consider it synced.
     if (recordId) return 'already-synced';
     if (/already|duplicate/.test(message)) return 'already-synced';
@@ -108,7 +115,11 @@ export function classifyAttempt(args: {
 export function existingRecordId(detail: unknown): string | null {
   if (!detail || typeof detail !== 'object') return null;
   const d = detail as Record<string, unknown>;
-  for (const key of ['sale_id', 'expense_id', 'bill_id', 'order_id', 'id']) {
+  const movementIds = d.movement_ids;
+  if (Array.isArray(movementIds) && movementIds.length > 0 && typeof movementIds[0] === 'string' && movementIds[0]) {
+    return movementIds[0] as string;
+  }
+  for (const key of ['sale_id', 'expense_id', 'bill_id', 'order_id', 'product_id', 'customer_id', 'supplier_id', 'movement_id', 'id']) {
     const value = d[key];
     if (typeof value === 'string' && value) return value;
   }

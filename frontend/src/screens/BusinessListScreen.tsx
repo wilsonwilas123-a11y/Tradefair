@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, Modal, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp } from '@react-navigation/native';
@@ -12,6 +12,7 @@ import { SuppliersPanel } from './market/SuppliersPanel';
 import { CustomersPanel } from './market/CustomersPanel';
 import { ExpensesPanel } from './market/ExpensesPanel';
 import { shareCsvFile } from '../utils/shareCsv';
+import { newReference } from '../utils/reference';
 
 /**
  * Inventory & Stock (Stitch #12) and Customer & Debt Ledger (Stitch #27), in
@@ -108,9 +109,12 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
     const minor = Math.round((parseDecimalText(price) ?? 0) * 100);
     if (name.trim().length < 2 || !Number.isFinite(minor) || minor <= 0) { setFormError('Enter a product name and a price above zero.'); return; }
     setBusy(true); setFormError('');
-    const res = await apiService.createProduct(businessId, { name: name.trim(), sale_price_minor: minor, track_stock: true });
+    const outcome = await apiService.recordProduct(businessId, { name: name.trim(), sale_price_minor: minor, track_stock: true, client_reference: newReference('product') }, name.trim());
     setBusy(false);
-    if (!res.success) { setFormError(res.error ?? 'Could not add the product.'); return; }
+    if (outcome.state === 'rejected') { setFormError(outcome.error); return; }
+    if (outcome.state === 'queued') {
+      Alert.alert('Saved on this device', `${name.trim()} will be added to your products automatically when you are back online.`);
+    }
     setAdding(false); setName(''); setPrice(''); setFilter('All'); await load();
   };
 
@@ -120,11 +124,15 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
     if (!Number.isFinite(qty) || qty < 0) { setAdjustError('Enter the quantity you counted, e.g. 28.'); return; }
     if (reason.trim().length < 3) { setAdjustError('Say why the count changed (at least 3 characters).'); return; }
     setBusy(true); setAdjustError('');
-    const res = await apiService.adjustStock(businessId, {
+    const outcome = await apiService.recordStockAdjust(businessId, {
       product_id: adjusting.id, counted_quantity: qty, reason: reason.trim(),
-    });
+      client_reference: newReference('stock'),
+    }, `Stock count · ${adjusting.name}`);
     setBusy(false);
-    if (!res.success) { setAdjustError(res.error ?? 'Could not save the stock count.'); return; }
+    if (outcome.state === 'rejected') { setAdjustError(outcome.error); return; }
+    if (outcome.state === 'queued') {
+      Alert.alert('Saved on this device', `The count for ${adjusting.name} will be applied automatically when you are back online.`);
+    }
     setAdjusting(null); setCounted(''); setReason(''); await load();
   };
 
@@ -143,12 +151,16 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
       unitPrice = minor;
     }
     setBusy(true); setReceiveError('');
-    const res = await apiService.receiveStock(businessId, {
+    const outcome = await apiService.recordStockReceive(businessId, {
       lines: [{ product_id: receiving.id, quantity: qty, ...(unitPrice !== undefined ? { unit_price_minor: unitPrice } : {}) }],
       ...(receiveNote.trim() ? { note: receiveNote.trim() } : {}),
-    });
+      client_reference: newReference('stock'),
+    }, `Receive · ${receiving.name} x${qty}`);
     setBusy(false);
-    if (!res.success) { setReceiveError(res.error ?? 'Could not receive stock.'); return; }
+    if (outcome.state === 'rejected') { setReceiveError(outcome.error); return; }
+    if (outcome.state === 'queued') {
+      Alert.alert('Saved on this device', `The delivery for ${receiving.name} will be booked automatically when you are back online.`);
+    }
     setReceiving(null); await load();
   };
 

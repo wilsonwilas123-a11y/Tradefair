@@ -24,6 +24,23 @@ export interface PickedPhoto {
   mimeType: string;
   /** ISO capture time from the camera result, when the picker reported one. */
   capturedAt: string | null;
+  /** Camera identity reported by the picker (EXIF Make/Model), when present.
+   *  The server refuses placeholder/virtual-camera identities on the
+   *  captured_at fallback path too — never fabricate these. */
+  cameraMake?: string | null;
+  cameraModel?: string | null;
+}
+
+/** Pull Make/Model out of picker EXIF data (tags 271/272 surface as Make/Model). */
+export function cameraIdentityFromExif(exif: ExifRecord | null | undefined): { make: string | null; model: string | null } {
+  if (!exif || typeof exif !== 'object') return { make: null, model: null };
+  const clean = (value: unknown): string | null => {
+    if (typeof value !== 'string') return null;
+    // eslint-disable-next-line no-control-regex -- stripping EXIF control bytes is the point
+    const text = value.replace(/[\x00-\x1f]/g, ' ').trim().slice(0, 80);
+    return text || null;
+  };
+  return { make: clean(exif.Make), model: clean(exif.Model) };
 }
 
 type ExifRecord = Record<string, unknown>;
@@ -113,6 +130,7 @@ function toPickedPhoto(asset: {
     fileName: asset.fileName ?? `photo.${mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg'}`,
     mimeType,
     capturedAt: captureTimeFromExif(asset.exif ?? null),
+    ...cameraIdentityFromExif(asset.exif ?? null),
   };
 }
 

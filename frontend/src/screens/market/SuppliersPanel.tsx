@@ -8,12 +8,13 @@
  * have no backend and are omitted.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, Alert, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { typography, useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { sanitizePhoneText } from '@utils/input';
 import { apiService } from '../../services/api';
+import { newReference } from '../../utils/reference';
 import type { PayablesAging, Supplier, SupplierPayable } from '../../services/api';
 
 function makeStyles(c: ReturnType<typeof useTradeFairColors>) {
@@ -121,15 +122,19 @@ export const SuppliersPanel: React.FC<{ businessId: string }> = ({ businessId })
     }
     setAddingSupplier(true);
     setError('');
-    const res = await apiService.createSupplier(businessId, {
+    const outcome = await apiService.recordSupplier(businessId, {
       name: newName.trim(),
       ...(newPhone.trim() ? { phone: newPhone.trim() } : {}),
       ...(newCategory.trim() ? { category: newCategory.trim() } : {}),
-    });
+      client_reference: newReference('supplier'),
+    }, newName.trim());
     setAddingSupplier(false);
-    if (!res.success || !res.data) {
-      setError(res.error ?? 'Could not add the supplier.');
+    if (outcome.state === 'rejected') {
+      setError(outcome.error);
       return;
+    }
+    if (outcome.state === 'queued') {
+      Alert.alert('Saved on this device', `${newName.trim()} will be added to your suppliers automatically when you are back online.`);
     }
     setNewName('');
     setNewPhone('');

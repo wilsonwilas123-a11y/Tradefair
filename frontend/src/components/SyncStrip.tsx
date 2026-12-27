@@ -11,6 +11,7 @@ import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { typography, useTradeFairColors } from '@theme';
 import { countUnsynced, stalenessLabel, type OutboxOp } from '../utils/outbox';
 import { flush, listOps, subscribe } from '../services/outbox';
+import { apiService } from '../services/api';
 
 interface Props {
   /** The business whose queue to show. Omit in buyer mode and pass `scope` instead. */

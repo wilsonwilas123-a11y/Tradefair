@@ -6,15 +6,13 @@
  * malformed message can never become a saved wrong pin.
  */
 import {
-  GOOGLE_MAPS_API_KEY, GOOGLE_MAPS_DEMO_KEY, MAPS_AUTOCOMPLETE_DEBOUNCE_MS,
+  GOOGLE_MAPS_API_KEY, MAPS_AUTOCOMPLETE_DEBOUNCE_MS,
 } from '../config';
 import { buildLocationPickerHtml, buildShopMapHtml, escapeHtml, parsePickerMessage } from '../html';
 
 describe('config', () => {
-  it('defaults to the Google demo key when no env key is set', () => {
-    expect(GOOGLE_MAPS_API_KEY).toBeTruthy();
-    expect(GOOGLE_MAPS_DEMO_KEY.startsWith('AIza')).toBe(true);
-    expect(GOOGLE_MAPS_DEMO_KEY.length).toBeGreaterThan(20);
+  it('takes the Maps key from the environment only (no hardcoded fallback)', () => {
+    expect(GOOGLE_MAPS_API_KEY).toBe(process.env.EXPO_PUBLIC_GOOGLE_MAPS_API_KEY ?? '');
   });
 
   it('debounces autocomplete well past a single keystroke burst', () => {

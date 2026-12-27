@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
-from app.core.request_signing import derive_user_signing_key
+from app.core.request_signing import current_signing_kid, signing_key_for_token
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -71,6 +71,24 @@ class AgePolicyFields(BaseModel):
         if not self.terms_accepted or not self.privacy_accepted:
             raise ValueError("You must accept the Terms of Service and Privacy Policy.")
         return self
+
+
+class PushTokenIn(BaseModel):
+    """One device's Expo push token, registered by the signed-in app."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(..., min_length=10, max_length=255)
+    platform: str | None = Field(default=None, max_length=16)
+    device_id: str | None = Field(default=None, max_length=120)
+
+
+class AccountDeleteIn(BaseModel):
+    """Password confirmation for permanent account deletion."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 class TrackingConsentIn(BaseModel):
@@ -212,6 +230,26 @@ class LoginRequest(BaseModel):
     identifier_type: Literal["phone", "email", "business_name"] | None = None
 
 
+class PowChallengeRequest(BaseModel):
+    """Ask for a proof-of-work challenge for a bootstrap auth attempt.
+
+    `identifier` is optional: when present (and the account exists) the
+    difficulty tiers by that account's risk score; otherwise the base
+    tier is issued — the response shape is identical either way.
+    """
+
+    identifier: str | None = Field(default=None, max_length=255)
+    identifier_type: Literal["phone", "email", "business_name"] | None = None
+    country_code: str = Field(default="NG", pattern=r"^[A-Za-z]{2}$")
+
+
+class PowChallengeResponse(BaseModel):
+    nonce: str
+    difficulty: int
+    expires_at: int
+    mac: str
+
+
 class PhoneOtpRequest(BaseModel):
     phone: str = Field(..., min_length=7, max_length=20)
     country_code: str = Field(default="NG", pattern=r"^[A-Za-z]{2}$")
@@ -336,11 +374,17 @@ class TokenResponse(BaseModel):
     refresh_token: str
     token_type: str = "bearer"
     session_id: str
-    # Per-user request-signing key (derived server-side from the master
-    # secret; see app/core/request_signing.py). Filled from the user id below
+    # Per-token request-signing key (derived server-side from the master
+    # secret and bound to this access token under v2+ masters; see
+    # app/core/request_signing.py). Filled from the token + user id below
     # so every token-issuing path — register, login, OAuth, refresh, phone
-    # linking — hands the device its key without each call site repeating it.
+    # linking — hands the device a freshly rotated lock without each call
+    # site repeating it.
     signing_key: str = ""
+    # Which master-secret version issued signing_key. The device stores it
+    # alongside the key (diagnostics + rotation visibility); verification
+    # itself accepts every configured kid during a rotation window.
+    signing_key_id: str = ""
     # ``verify_phone_or_subscribe`` replaces ``link_phone_only``: a session is
     # restricted either because no phone is verified yet or because the verified
     # number is outside the free full-access region. ``link_phone_only`` stays
@@ -349,8 +393,16 @@ class TokenResponse(BaseModel):
     user: UserOut
 
     def model_post_init(self, __context: Any) -> None:
+        # The lock is bound to THIS access token (v2+ masters): every
+        # login/refresh hands out a fresh, random-derived signing key,
+        # so an extracted key expires with the token it rode in on.
         if not self.signing_key:
-            self.signing_key = derive_user_signing_key(str(self.user.id))
+            key, kid = signing_key_for_token(self.access_token, str(self.user.id))
+            self.signing_key = key
+            if not self.signing_key_id:
+                self.signing_key_id = kid
+        elif not self.signing_key_id:
+            self.signing_key_id = current_signing_kid()
 
 
 class ProfileUpdate(BaseModel):
@@ -519,3 +571,54 @@ class AgeVerificationCallbackIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     provider_session_id: str = Field(..., min_length=8, max_length=255)
+
+
+# ------------------------------------------------------- device attestation ----
+# Appended below every other schema on purpose (see the schema-append rule in
+# docs): new fields inside existing classes can break validation of payloads
+# already in flight. Attestation payloads are additive either way.
+
+_ATTEST_ACTION_RE = r"^[a-z][a-z0-9_.]{2,63}$"
+
+
+class PlayIntegrityIn(BaseModel):
+    """A Play Integrity token bound to `action` (the client requested it with
+    attestation_request_hash(action)), plus the app-generated device id and
+    the client's emulator signal when it has one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(..., min_length=10, max_length=8192)
+    action: str = Field(..., pattern=_ATTEST_ACTION_RE)
+    device_id: str = Field(..., min_length=8, max_length=64)
+    emulator: bool | None = None
+
+
+class AppAttestChallengeIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: str = Field(..., pattern=_ATTEST_ACTION_RE)
+
+
+class AppAttestAttestIn(BaseModel):
+    """First-time credential registration: the attestation object for a fresh
+    key, against the challenge nonce the server issued for this action."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    attestation_object: str = Field(..., min_length=16, max_length=32768)  # base64
+    nonce: str = Field(..., min_length=16, max_length=128)  # base64, from the challenge
+    action: str = Field(..., pattern=_ATTEST_ACTION_RE)
+    emulator: bool | None = None
+
+
+class AppAttestAssertIn(BaseModel):
+    """Per-grant assertion from a previously registered credential."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key_id: str = Field(..., min_length=8, max_length=256)
+    assertion_object: str = Field(..., min_length=16, max_length=32768)  # base64
+    nonce: str = Field(..., min_length=16, max_length=128)  # base64, from the challenge
+    action: str = Field(..., pattern=_ATTEST_ACTION_RE)
+    emulator: bool | None = None
