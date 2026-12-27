@@ -210,9 +210,10 @@ and `starlette` among others. These are triage input for the first CI runs,
 not yet fixed — the gates exist so *new* findings surface immediately.
 
 Known limits and flagged follow-ups: audits are only as fresh as the
-advisory databases; `backend/requirements.txt` still mixes exact pins with
-ranges (full pins, eventually `--hash` pinning via pip-compile, would make
-pip-audit's `-r` mode and fresh installs reproducible — decision pending);
+advisory databases; `backend/requirements.txt` is now fully pinned with hashes
+(pip-compile; verified fresh-venv install + smoke tests with zero version
+drift vs the previous ranges file — `ai_service`/`translation_service`
+remain plain pins by their own policies);
 `frontend/` currently carries both `package-lock.json` and `pnpm-lock.yaml`
 (npm is canonical for EAS builds; the dual lockfile invites drift — pick
 one). Gitleaks findings need an allowlist policy once the first run shows
