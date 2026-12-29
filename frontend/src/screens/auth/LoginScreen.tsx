@@ -13,6 +13,7 @@ import { StackActions } from '@react-navigation/native';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
 import type { LoginCredentials } from '@services/api';
 import { GoogleLogo, mockupPalette, WhiteAuthLayout } from './AuthShared';
+import { goBackSafe } from './authBack';
 
 interface LoginScreenProps {
   navigation: NavigationProp<ParamListBase>;
@@ -169,7 +170,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       title="Welcome Back"
       subtitle="Stay connected by signing in with your email and password to access your store."
       footer={footer}
-      onBack={() => navigation.goBack()}
+      onBack={() => goBackSafe(navigation, 'RoleSelection')}
     >
       {/* Social Auth Row */}
       <View style={styles.socialRow}>
