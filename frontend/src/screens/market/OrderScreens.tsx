@@ -1,16 +1,17 @@
 /** Order lists and the order page, for the buyer and for the seller's desk. */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, FlatList, Linking, RefreshControl, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, FlatList, Linking, RefreshControl, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
-import { useTradeFairColors } from '@theme';
+import { typography, useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { canBookDelivery } from '../../utils/delivery';
 import { SyncStrip } from '../../components/SyncStrip';
 import { apiService } from '../../services/api';
 import { ATTESTATION_ACTIONS, attestForAction } from '../../utils/attestation';
 import type { MarketOrder, OnlinePayment, PaymentChannel } from '../../services/api';
-import { Button, Chip, Header, STATUS_LABEL, styles } from './common';
+import { Button, Chip, STATUS_LABEL, styles } from './common';
 import { OrderTrackingPanel } from './OrderTrackingPanel';
 import { BusinessHubHeader } from '../../components/BusinessHubHeader';
 
@@ -76,7 +77,13 @@ export const OrderListScreen: React.FC<ListProps> = ({ navigation, businessId })
           onAction={() => navigation.navigate('RecordSale')}
         />
       ) : (
-        <Header title={businessId ? 'Order requests' : 'My orders'} onBack={() => navigation.goBack()} />
+        <View style={[orderStyles.topBar, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+          <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back" style={[orderStyles.roundBtn, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+            <MaterialIcons name="arrow-back" size={22} color={c.onSurface} />
+          </TouchableOpacity>
+          <Text style={[typography.titleLg, orderStyles.flex, { color: c.onSurface }]}>{businessId ? 'Order requests' : 'My orders'}</Text>
+          <View style={{ width: 36 }} />
+        </View>
       )}
       {!businessId && <SyncStrip scope={apiService.buyerScope()} onSynced={load} />}
       <View style={[styles.body, { paddingBottom: 0 }]}>
@@ -228,7 +235,13 @@ export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) 
   if (!order) {
     return (
       <SafeAreaView style={styles.safe}>
-        <Header title="Order" onBack={() => navigation.goBack()} />
+        <View style={[orderStyles.topBar, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+          <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back" style={[orderStyles.roundBtn, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+            <MaterialIcons name="arrow-back" size={22} color={c.onSurface} />
+          </TouchableOpacity>
+          <Text style={[typography.titleLg, orderStyles.flex, { color: c.onSurface }]}>Order</Text>
+          <View style={{ width: 36 }} />
+        </View>
         <Text style={styles.empty}>{error ?? 'Loading…'}</Text>
       </SafeAreaView>
     );
@@ -237,7 +250,13 @@ export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) 
   const s = order.status;
   return (
     <SafeAreaView style={styles.safe}>
-      <Header title={order.order_number} onBack={() => navigation.goBack()} />
+      <View style={[orderStyles.topBar, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back" style={[orderStyles.roundBtn, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+          <MaterialIcons name="arrow-back" size={22} color={c.onSurface} />
+        </TouchableOpacity>
+        <Text style={[typography.titleLg, orderStyles.flex, { color: c.onSurface }]} numberOfLines={1}>{order.order_number}</Text>
+        <View style={{ width: 36 }} />
+      </View>
       <ScrollView contentContainerStyle={styles.body}>
         <Text style={styles.h1}>{STATUS_LABEL[s]}</Text>
         <Text style={styles.muted}>{side === 'seller' ? `From ${order.buyer?.name}` : `To ${order.seller?.name}`}</Text>
@@ -352,3 +371,9 @@ export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) 
     </SafeAreaView>
   );
 };
+
+const orderStyles = StyleSheet.create({
+  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  roundBtn: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  flex: { flex: 1, minWidth: 0 },
+});
