@@ -1,6 +1,6 @@
 /** Public discovery: search products or sellers, filter, page through results. */
 import React, { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, FlatList, Image, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, FlatList, Image, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
@@ -8,7 +8,7 @@ import { useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { apiService } from '../../services/api';
 import type { MarketListing, SellerSummary } from '../../services/api';
-import { Chip, Header, styles } from './common';
+import { Chip, styles } from './common';
 import { AdBox } from '../../ads/AdBox';
 import { SellerAdCard } from '../../ads/SellerAdCard';
 import { useFeedAd } from '../../ads/useFeedAd';
@@ -87,10 +87,33 @@ export const MarketHomeScreen: React.FC<{
 
   return (
     <SafeAreaView style={styles.safe}>
-      <Header
-        title="Marketplace"
-        onBack={() => navigation.canGoBack() && navigation.goBack()}
-        right={
+      {/* Flagship TradeFair top bar: emerald brand mark, title, location, dual-mode pill. */}
+      <View style={[brandStyles.brandHeader, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+        <View style={brandStyles.brandLeft}>
+          <View style={[brandStyles.brandMark, { backgroundColor: c.primary }]}>
+            <MaterialIcons name="storefront" size={18} color={c.onPrimary} />
+          </View>
+          <View style={styles.flex}>
+            <Text style={[brandStyles.brandTitle, { color: c.onSurface }]}>TradeFair</Text>
+            <View style={brandStyles.locationPill}>
+              <MaterialIcons name="location-on" size={13} color={c.primary} />
+              <Text style={[brandStyles.locationText, { color: c.primary }]}>Near you</Text>
+              <MaterialIcons name="expand-more" size={13} color={c.primary} />
+            </View>
+          </View>
+        </View>
+        <View style={brandStyles.brandRight}>
+          {/* Dual-mode Shop / Sell pill */}
+          <View style={[brandStyles.modePill, { backgroundColor: c.surfaceContainerLow, borderColor: c.outlineVariant }]}>
+            <TouchableOpacity onPress={() => setMode('products')} accessibilityRole="button"
+              style={[brandStyles.modeTab, mode === 'products' && { backgroundColor: c.primary }]}>
+              <Text style={[brandStyles.modeText, mode === 'products' ? { color: c.onPrimary } : { color: c.onSurfaceVariant }]}>Shop</Text>
+            </TouchableOpacity>
+            <TouchableOpacity onPress={() => setMode('sellers')} accessibilityRole="button"
+              style={[brandStyles.modeTab, mode === 'sellers' && { backgroundColor: c.primary }]}>
+              <Text style={[brandStyles.modeText, mode === 'sellers' ? { color: c.onPrimary } : { color: c.onSurfaceVariant }]}>Sell</Text>
+            </TouchableOpacity>
+          </View>
           <View style={styles.row}>
             <TouchableOpacity onPress={() => navigation.navigate('MyOrders')}>
               <Text style={styles.link}>Orders</Text>
@@ -105,11 +128,11 @@ export const MarketHomeScreen: React.FC<{
             ) : null}
             <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('languageSettings')}
               onPress={() => navigation.navigate('LanguageSettings')} style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}>
-              <MaterialIcons name="language" size={22} color="#006D35" />
+              <MaterialIcons name="language" size={22} color={c.primary} />
             </TouchableOpacity>
           </View>
-        }
-      />
+        </View>
+      </View>
       <View style={[styles.body, { paddingBottom: 0 }]}>
         <TextInput
           style={styles.input}
@@ -121,8 +144,6 @@ export const MarketHomeScreen: React.FC<{
           placeholderTextColor={c.outline}
         />
         <View style={styles.wrap}>
-          <Chip label="Products" on={mode === 'products'} onPress={() => setMode('products')} />
-          <Chip label="Sellers" on={mode === 'sellers'} onPress={() => setMode('sellers')} />
           {mode === 'products' ? (
             <>
               <Chip label="Wholesale" on={wholesale} onPress={() => setWholesale(!wholesale)} />
@@ -193,5 +214,18 @@ export const MarketHomeScreen: React.FC<{
     </SafeAreaView>
   );
 };
+
+const brandStyles = StyleSheet.create({
+  brandHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingHorizontal: 16, paddingVertical: 8, minHeight: 60, borderBottomWidth: StyleSheet.hairlineWidth },
+  brandLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
+  brandMark: { width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  brandTitle: { fontSize: 18, fontWeight: '700', letterSpacing: -0.2 },
+  locationPill: { flexDirection: 'row', alignItems: 'center', gap: 2, marginTop: 2 },
+  locationText: { fontSize: 12, fontWeight: '500' },
+  brandRight: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  modePill: { flexDirection: 'row', borderRadius: 999, padding: 2, borderWidth: 1 },
+  modeTab: { borderRadius: 999, paddingHorizontal: 12, paddingVertical: 5 },
+  modeText: { fontSize: 13, fontWeight: '600' },
+});
 
 export default MarketHomeScreen;
