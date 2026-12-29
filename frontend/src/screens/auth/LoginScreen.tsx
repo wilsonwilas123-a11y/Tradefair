@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   Alert,
-  Platform,
   StyleSheet,
   Text,
   TextInput,
@@ -170,19 +169,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             {oauthLoading === 'google' ? 'Connecting…' : 'Google'}
           </Text>
         </TouchableOpacity>
-        {Platform.OS === 'ios' ? (
-          <TouchableOpacity
-            style={styles.socialButton}
-            onPress={() => runOAuth('apple')}
-            disabled={oauthLoading !== null}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="logo-apple" size={16} color={m.onSurface} />
-            <Text style={styles.socialText}>
-              {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
-            </Text>
-          </TouchableOpacity>
-        ) : null}
+        <TouchableOpacity
+          style={styles.socialButton}
+          onPress={() => runOAuth('apple')}
+          disabled={oauthLoading !== null}
+          activeOpacity={0.8}
+        >
+          <Ionicons name="logo-apple" size={16} color={m.onSurface} />
+          <Text style={styles.socialText}>
+            {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
+          </Text>
+        </TouchableOpacity>
       </View>
 
       {/* Minimal Or Separator */}
