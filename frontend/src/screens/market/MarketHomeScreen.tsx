@@ -15,6 +15,7 @@ import { useFeedAd } from '../../ads/useFeedAd';
 import { loadEntitlements } from '../../utils/entitlements';
 import { AD_AFTER_ITEMS } from '../../ads/adConfig';
 import { useAppLocale } from '../../i18n';
+import { MarketBrandHeader } from '../../components/MarketBrandHeader';
 
 const PAGE = 20;
 const SORTS = [
@@ -88,20 +89,7 @@ export const MarketHomeScreen: React.FC<{
   return (
     <SafeAreaView style={styles.safe}>
       {/* Flagship TradeFair top bar: emerald brand mark, title, location, dual-mode pill. */}
-      <View style={[brandStyles.brandHeader, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
-        <View style={brandStyles.brandLeft}>
-          <View style={[brandStyles.brandMark, { backgroundColor: c.primary }]}>
-            <MaterialIcons name="storefront" size={18} color={c.onPrimary} />
-          </View>
-          <View style={styles.flex}>
-            <Text style={[brandStyles.brandTitle, { color: c.onSurface }]}>TradeFair</Text>
-            <View style={brandStyles.locationPill}>
-              <MaterialIcons name="location-on" size={13} color={c.primary} />
-              <Text style={[brandStyles.locationText, { color: c.primary }]}>Near you</Text>
-              <MaterialIcons name="expand-more" size={13} color={c.primary} />
-            </View>
-          </View>
-        </View>
+      <MarketBrandHeader location="Near you">
         <View style={brandStyles.brandRight}>
           {/* Dual-mode Shop / Sell pill */}
           <View style={[brandStyles.modePill, { backgroundColor: c.surfaceContainerLow, borderColor: c.outlineVariant }]}>
@@ -132,7 +120,7 @@ export const MarketHomeScreen: React.FC<{
             </TouchableOpacity>
           </View>
         </View>
-      </View>
+      </MarketBrandHeader>
       <View style={[styles.body, { paddingBottom: 0 }]}>
         <TextInput
           style={styles.input}

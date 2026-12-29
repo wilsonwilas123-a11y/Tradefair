@@ -9,12 +9,12 @@
  * "Use in Sale" still goes to Record Sale with the figure prefilled, exactly as it does from Home.
  */
 import React, { useMemo } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
 import { BusinessCalculator } from '../components/common/BusinessCalculator';
-import { Header } from './market/common';
 
 interface Props { navigation: NavigationProp<any>; businessId?: string }
 
@@ -23,7 +23,13 @@ export const CalculatorScreen: React.FC<Props> = ({ navigation }) => {
   const s = useMemo(() => makeStyles(c), [c]);
   return (
     <SafeAreaView style={s.safe}>
-      <Header title="Calculator" onBack={() => navigation.goBack()} />
+      <View style={[s.topBar, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back" style={[s.roundBtn, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+          <MaterialIcons name="arrow-back" size={22} color={c.onSurface} />
+        </TouchableOpacity>
+        <Text style={[typography.titleLg, s.flex, { color: c.onSurface }]}>Calculator</Text>
+        <View style={{ width: 36 }} />
+      </View>
       <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
         <BusinessCalculator initiallyOpen
           applyLabel="Use as sale price"
@@ -45,7 +51,10 @@ type Colors = ReturnType<typeof useTradeFairColors>;
 function makeStyles(c: Colors) {
   return StyleSheet.create({
     safe: { flex: 1, backgroundColor: c.background },
+    flex: { flex: 1 },
     body: { padding: 16, gap: 12 },
+    topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+    roundBtn: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
     note: {
       borderWidth: 1, borderColor: c.divider, borderRadius: 12, padding: 12, backgroundColor: c.subtle,
     },

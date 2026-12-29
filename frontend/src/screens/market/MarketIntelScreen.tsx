@@ -33,7 +33,7 @@ import {
   ageLabel, assumptionsLine, areaOptions, byName, emptyReason, evidenceLabel, isAging, partitionReports,
   reportAgeDays, spreadPct,
 } from '../../utils/market-intel';
-import { Header } from './common';
+import { MarketBrandHeader } from '../../components/MarketBrandHeader';
 
 interface Props {
   navigation: NavigationProp<any>;
@@ -185,7 +185,7 @@ export const MarketIntelScreen: React.FC<Props> = ({ navigation, businessId }) =
 
   return (
     <SafeAreaView style={s.safe}>
-      <Header title="Where to buy" onBack={() => navigation.goBack()} />
+      <MarketBrandHeader onBack={() => navigation.goBack()} location="Near you" />
       <KeyboardAvoidingView style={s.keyboard} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
         <Text style={s.muted}>
