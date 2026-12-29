@@ -1,14 +1,15 @@
 /** Business Tools & Perks (optional, never a pop-up) and the seller's payout account. */
 import React, { useEffect, useMemo, useState } from 'react';
-import { Alert, FlatList, Linking, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, FlatList, Linking, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp } from '@react-navigation/native';
-import { useTradeFairColors } from '@theme';
+import { typography, useTradeFairColors } from '@theme';
 import { apiService } from '../../services/api';
 import { ATTESTATION_ACTIONS, attestForAction } from '../../utils/attestation';
 import { setBandwidthConsent } from '../../services/bandwidth';
 import type { Perk } from '../../services/api';
-import { Button, Header, styles } from './common';
+import { Button, styles } from './common';
 
 export const PerksScreen: React.FC<{ navigation: NavigationProp<any> }> = ({ navigation }) => {
   const c = useTradeFairColors();
@@ -43,7 +44,13 @@ export const PerksScreen: React.FC<{ navigation: NavigationProp<any> }> = ({ nav
 
   return (
     <SafeAreaView style={styles.safe}>
-      <Header title="Business tools & perks" onBack={() => navigation.goBack()} />
+      <View style={[ppStyles.topBar, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back" style={[ppStyles.roundBtn, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+          <MaterialIcons name="arrow-back" size={22} color={c.onSurface} />
+        </TouchableOpacity>
+        <Text style={[typography.titleLg, ppStyles.flex, { color: c.onSurface }]}>Business tools &amp; perks</Text>
+        <View style={{ width: 36 }} />
+      </View>
 
       <FlatList
         data={items ?? []}
@@ -196,7 +203,13 @@ export const PayoutAccountScreen: React.FC<{ navigation: NavigationProp<any>; bu
 
   return (
     <SafeAreaView style={styles.safe}>
-      <Header title="Get paid online" onBack={() => navigation.goBack()} />
+      <View style={[ppStyles.topBar, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back" style={[ppStyles.roundBtn, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+          <MaterialIcons name="arrow-back" size={22} color={c.onSurface} />
+        </TouchableOpacity>
+        <Text style={[typography.titleLg, ppStyles.flex, { color: c.onSurface }]}>Get paid online</Text>
+        <View style={{ width: 36 }} />
+      </View>
       <View style={styles.body}>
         <Text style={styles.text}>
           Buyers can pay you inside TradeFair by card or bank transfer. The money goes straight to your bank account;
@@ -270,3 +283,9 @@ export const PayoutAccountScreen: React.FC<{ navigation: NavigationProp<any>; bu
     </SafeAreaView>
   );
 };
+
+const ppStyles = StyleSheet.create({
+  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  roundBtn: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  flex: { flex: 1, minWidth: 0 },
+});
