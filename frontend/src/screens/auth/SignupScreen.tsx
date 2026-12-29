@@ -186,6 +186,45 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   const openPolicy = (document: PolicyDocument) =>
     navigation.navigate('Policy', { document });
 
+  // --- Date of birth: three numeric segments (Day / Month / Year) -----------
+  // A single "YYYY-MM-DD" text field is error-prone on a number pad (no dash
+  // key, users forget the format). Splitting into Day / Month / Year lets users
+  // enter each number naturally; the segments are reassembled into the ISO
+  // "YYYY-MM-DD" string that isValidDateOfBirth expects.
+  const pad2 = (s: string) => s.padStart(2, '0');
+  const pad4 = (s: string) => s.padStart(4, '0');
+
+  const dobSegments = (() => {
+    const [y, mo, d] = dateOfBirth ? dateOfBirth.split('-') : ['', '', ''];
+    return { year: y ?? '', month: mo ?? '', day: d ?? '' };
+  })();
+
+  const setDobSegment = (which: 'day' | 'month' | 'year', raw: string) => {
+    const digits = raw.replace(/\D/g, '');
+    const segs = { ...dobSegments };
+    if (which === 'year') {
+      segs.year = digits.slice(0, 4);
+    } else if (which === 'month') {
+      segs.month = digits.slice(0, 2);
+    } else {
+      segs.day = digits.slice(0, 2);
+    }
+    const iso = `${pad4(segs.year)}-${pad2(segs.month)}-${pad2(segs.day)}`;
+    setDateOfBirth(iso);
+    setPolicyErrors((c) => ({ ...c, dateOfBirth: undefined }));
+  };
+
+  // Zero-pad Day/Month on blur so the assembled ISO string always has the
+  // two-digit form (Day/Month are always two digits; Year pads to four).
+  const padDobSegment = (which: 'day' | 'month' | 'year') => {
+    const segs = { ...dobSegments };
+    if (which === 'year') segs.year = pad4(segs.year);
+    else if (which === 'month') segs.month = pad2(segs.month);
+    else segs.day = pad2(segs.day);
+    setDateOfBirth(`${pad4(segs.year)}-${pad2(segs.month)}-${pad2(segs.day)}`);
+    setPolicyErrors((c) => ({ ...c, dateOfBirth: undefined }));
+  };
+
   const validateSignup = useCallback((): boolean => {
     const normalizedName = fullName.trim();
     const normalizedPhone = phone.trim();
@@ -520,24 +559,65 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
           <View style={styles.formGroup}>
             <Text style={styles.dobTitle}>Your date of birth</Text>
             <Text style={styles.dobHint}>
-              We use this to apply age-appropriate protections. Enter the date as YYYY-MM-DD.
+              We use this to apply age-appropriate protections. Enter your date of birth below.
             </Text>
             <View style={inputBoxStyle('dob')}>
-              <TextInput
-                style={[inputStyle, styles.tabular]}
-                value={dateOfBirth}
-                onChangeText={(value) => {
-                  setDateOfBirth(value);
-                  setPolicyErrors((c) => ({ ...c, dateOfBirth: undefined }));
-                }}
-                onFocus={() => setFocusedField('dob')}
-                onBlur={() => setFocusedField(null)}
-                placeholder="YYYY-MM-DD"
-                placeholderTextColor={m.onSurfaceVariant}
-                autoCapitalize="none"
-                autoCorrect={false}
-                keyboardType="number-pad"
-              />
+              <Ionicons name="calendar-outline" size={18} color={m.onSurfaceVariant} style={styles.fieldIcon} />
+              <View style={styles.dobSegments}>
+                <View style={styles.dobSegment}>
+                  <Text style={styles.dobSegmentLabel}>Day</Text>
+                  <TextInput
+                    style={[inputStyle, styles.dobInput]}
+                    value={dobSegments.day}
+                    onChangeText={(text) => setDobSegment('day', text)}
+                    onBlur={() => { padDobSegment('day'); setFocusedField(null); }}
+                    onFocus={() => setFocusedField('dob')}
+                    placeholder="DD"
+                    placeholderTextColor={m.onSurfaceVariant}
+                    keyboardType="number-pad"
+                    maxLength={2}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    accessibilityLabel="Day of birth"
+                  />
+                </View>
+                <View style={styles.dobSeparator} />
+                <View style={styles.dobSegment}>
+                  <Text style={styles.dobSegmentLabel}>Month</Text>
+                  <TextInput
+                    style={[inputStyle, styles.dobInput]}
+                    value={dobSegments.month}
+                    onChangeText={(text) => setDobSegment('month', text)}
+                    onBlur={() => { padDobSegment('month'); setFocusedField(null); }}
+                    onFocus={() => setFocusedField('dob')}
+                    placeholder="MM"
+                    placeholderTextColor={m.onSurfaceVariant}
+                    keyboardType="number-pad"
+                    maxLength={2}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    accessibilityLabel="Month of birth"
+                  />
+                </View>
+                <View style={styles.dobSeparator} />
+                <View style={styles.dobSegment}>
+                  <Text style={styles.dobSegmentLabel}>Year</Text>
+                  <TextInput
+                    style={[inputStyle, styles.dobInput]}
+                    value={dobSegments.year}
+                    onChangeText={(text) => setDobSegment('year', text)}
+                    onBlur={() => { padDobSegment('year'); setFocusedField(null); }}
+                    onFocus={() => setFocusedField('dob')}
+                    placeholder="YYYY"
+                    placeholderTextColor={m.onSurfaceVariant}
+                    keyboardType="number-pad"
+                    maxLength={4}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    accessibilityLabel="Year of birth"
+                  />
+                </View>
+              </View>
             </View>
             {policyErrors.dateOfBirth ? (
               <Text style={styles.errorText}>{policyErrors.dateOfBirth}</Text>
@@ -889,6 +969,37 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 18,
     color: mockupPalette.onSurfaceVariant,
+  },
+  dobSegments: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  dobSegment: {
+    flex: 1,
+    minWidth: 0,
+    alignItems: 'center',
+  },
+  dobSegmentLabel: {
+    fontSize: 10,
+    lineHeight: 14,
+    fontWeight: '600',
+    color: mockupPalette.onSurfaceVariant,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    marginBottom: 2,
+  },
+  dobInput: {
+    fontSize: 16,
+    fontWeight: '600',
+    textAlign: 'center',
+    fontVariant: ['tabular-nums'],
+  },
+  dobSeparator: {
+    width: 1,
+    height: 28,
+    backgroundColor: mockupPalette.gray200,
+    flexShrink: 0,
   },
   checkboxGroup: {
     gap: 12,
