@@ -1,16 +1,17 @@
 /** One product: photos, retail and wholesale prices, and the order request. */
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Image, ScrollView, Text, TextInput, View } from 'react-native';
+import { Alert, Image, ScrollView, Share, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
-import { useTradeFairColors } from '@theme';
+import { typography, useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { parseDecimalText, sanitizeDecimalText } from '@utils/input';
 import { apiService } from '../../services/api';
 import type { MarketListing } from '../../services/api';
 import { lineTotalMinor, nextTier, unitPriceFor } from '../../utils/pricing';
 import { isSaved, loadWatchlist, toggleSaved } from '../../services/watchlist';
-import { Button, Header, styles } from './common';
+import { Button, styles } from './common';
 
 type Props = {
   navigation: NavigationProp<any>;
@@ -18,6 +19,40 @@ type Props = {
 };
 
 const newReference = () => `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+
+const ProductTopBar: React.FC<{
+  sku: string;
+  saved: boolean;
+  onBack: () => void;
+  onSave: () => void;
+  onShare: () => void;
+}> = ({ sku, saved, onBack, onSave, onShare }) => {
+  const c = useTradeFairColors();
+  return (
+    <View style={[productStyles.topBar, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+      <TouchableOpacity onPress={onBack} accessibilityLabel="Go back" style={[productStyles.roundBtn, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+        <MaterialIcons name="arrow-back" size={22} color={c.onSurface} />
+      </TouchableOpacity>
+      <Text style={[typography.monoSm, productStyles.sku, { color: c.onSurfaceVariant }]} numberOfLines={1}>{sku}</Text>
+      <View style={productStyles.topRight}>
+        <TouchableOpacity onPress={onSave} accessibilityLabel={saved ? 'Remove from saved' : 'Save product'} style={[productStyles.roundBtn, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+          <MaterialIcons name={saved ? 'bookmark' : 'bookmark-border'} size={22} color={saved ? c.primary : c.onSurface} />
+        </TouchableOpacity>
+        <TouchableOpacity onPress={onShare} accessibilityLabel="Share product" style={[productStyles.roundBtn, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+          <MaterialIcons name="share" size={22} color={c.onSurface} />
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+};
+
+const productStyles = StyleSheet.create({
+  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  roundBtn: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  sku: { flex: 1, textAlign: 'center' },
+  topRight: { flexDirection: "row", alignItems: "center", gap: 8 },
+  stockBadge: { position: "absolute", left: 12, bottom: 12, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 4 },
+});
 
 export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
   const c = useTradeFairColors();
@@ -52,7 +87,7 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
   if (!listing) {
     return (
       <SafeAreaView style={styles.safe}>
-        <Header title="Product" onBack={() => navigation.goBack()} />
+        <ProductTopBar sku="" saved={false} onBack={() => navigation.goBack()} onSave={() => {}} onShare={() => {}} />
         <Text style={styles.empty}>{error ?? 'Loading…'}</Text>
       </SafeAreaView>
     );
@@ -104,6 +139,14 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
     else Alert.alert('Could not open chat', res.error ?? 'Try again.');
   };
 
+  const share = async () => {
+    try {
+      await Share.share({ message: `${listing.name} — ${formatNaira((listing.retail_price_minor ?? 0) / 100)} per ${listing.unit} (TradeFair)` });
+    } catch {
+      /* share dismissed or unavailable — no-op */
+    }
+  };
+
   const toggleSave = async () => {
     const next = await toggleSaved({
       listing_id: listing.id,
@@ -117,11 +160,24 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
 
   return (
     <SafeAreaView style={styles.safe}>
-      <Header title={listing.name} onBack={() => navigation.goBack()} />
+      <ProductTopBar
+        sku={`SKU: ${listing.seller.seller_code}`}
+        saved={saved}
+        onBack={() => navigation.goBack()}
+        onSave={toggleSave}
+        onShare={share}
+      />
       <ScrollView contentContainerStyle={styles.body}>
-        {listing.photos.map((p) => (
-          <Image key={p.id} source={{ uri: apiService.mediaUrl(p.url) }} style={styles.photo} resizeMode="cover" />
-        ))}
+        <View>
+          {listing.photos.map((p) => (
+            <Image key={p.id} source={{ uri: apiService.mediaUrl(p.url) }} style={styles.photo} resizeMode="cover" />
+          ))}
+          <View style={[productStyles.stockBadge, { backgroundColor: c.secondaryContainer }]}>
+            <Text style={[typography.labelSm, { color: c.onSurface }]}>
+              {listing.in_stock ? `${listing.min_order_quantity} units ready` : 'Currently out of stock'}
+            </Text>
+          </View>
+        </View>
         <Text style={styles.h1}>{listing.name}</Text>
         <Text
           style={[styles.link]}
