@@ -1,33 +1,35 @@
 import React, { useMemo } from 'react';
 import { StyleSheet, Text, TouchableOpacity, View, type ViewStyle } from 'react-native';
+import { MaterialIcons } from '@expo/vector-icons';
 import { lightColors, typography, useTradeFairColors, type TradeFairColors } from '@theme';
 
 function makeStyles(colors: TradeFairColors) {
   return StyleSheet.create({
     safe: { flex: 1, backgroundColor: colors.background },
-    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 16, gap: 8 },
-    title: { flex: 1, textAlign: 'center', ...typography.titleLg, color: colors.onSurface },
-    right: { minWidth: 40, alignItems: 'flex-end' } as ViewStyle,
+    header: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 8, minHeight: 60, gap: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: colors.divider, backgroundColor: colors.surface },
+    back: { width: 42, height: 42, borderRadius: 21, borderWidth: 1, borderColor: colors.divider, backgroundColor: colors.surfaceContainerLow, alignItems: 'center', justifyContent: 'center' },
+    title: { flex: 1, ...typography.titleLg, color: colors.onSurface },
+    right: { minWidth: 40, alignItems: 'flex-end', justifyContent: 'center' } as ViewStyle,
     link: { color: colors.primary, fontWeight: '600' },
-    body: { padding: 16, gap: 12 },
+    body: { padding: 16, gap: 14, width: '100%', maxWidth: 760, alignSelf: 'center' },
     row: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     flex: { flex: 1 },
     center: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12, padding: 24 },
-    input: { borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 12, padding: 12, fontSize: 16, color: colors.onSurface },
-    h1: { ...typography.titleLg, color: colors.onSurface },
-    h2: { ...typography.titleMd, color: colors.onSurface, marginTop: 8 },
+    input: { minHeight: 50, borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 10, paddingHorizontal: 14, paddingVertical: 11, fontSize: 16, color: colors.onSurface, backgroundColor: colors.surface },
+    h1: { ...typography.headlineMd, color: colors.onSurface },
+    h2: { ...typography.titleLg, color: colors.onSurface, marginTop: 8 },
     text: { fontSize: 14, color: colors.onSurface },
     muted: { fontSize: 13, color: colors.onSurfaceVariant },
     error: { color: colors.error, fontSize: 13 },
     empty: { textAlign: 'center', color: colors.onSurfaceVariant, marginTop: 40 },
-    card: { borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 14, padding: 12, gap: 4 },
+    card: { borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 16, padding: 14, gap: 6, backgroundColor: colors.surface },
     price: { ...typography.titleMd, color: colors.primary },
-    chip: { borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 18, paddingHorizontal: 12, paddingVertical: 7 },
+    chip: { minHeight: 38, justifyContent: 'center', borderWidth: 1, borderColor: colors.outlineVariant, borderRadius: 20, paddingHorizontal: 14, paddingVertical: 7, backgroundColor: colors.surface },
     chipOn: { backgroundColor: colors.primary, borderColor: colors.primary },
     chipText: { color: colors.onSurface, fontSize: 13 },
     chipOnText: { color: colors.onPrimary, fontSize: 13, fontWeight: '700' },
-    button: { backgroundColor: colors.primary, borderRadius: 12, padding: 14, alignItems: 'center' },
+    button: { minHeight: 50, backgroundColor: colors.primary, borderRadius: 10, paddingHorizontal: 16, paddingVertical: 13, alignItems: 'center', justifyContent: 'center' },
     buttonPlain: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.primary },
     buttonDanger: { backgroundColor: 'transparent', borderWidth: 1, borderColor: colors.error },
     buttonText: { color: colors.onPrimary, fontWeight: '700', fontSize: 15 },
@@ -52,11 +54,11 @@ export const Header: React.FC<{ title: string; onBack?: () => void; right?: Reac
   return (
     <View style={styles.header}>
       {onBack ? (
-        <TouchableOpacity onPress={onBack} accessibilityRole="button">
-          <Text style={styles.link}>Back</Text>
+        <TouchableOpacity onPress={onBack} accessibilityRole="button" accessibilityLabel="Go back" style={styles.back}>
+          <MaterialIcons name="arrow-back" size={22} color={colors.onSurface} />
         </TouchableOpacity>
       ) : (
-        <View style={{ width: 40 }} />
+        <View style={{ width: 42 }} />
       )}
       <Text style={styles.title} numberOfLines={1}>
         {title}

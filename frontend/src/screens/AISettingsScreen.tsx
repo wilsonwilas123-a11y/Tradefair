@@ -18,6 +18,7 @@ import { apiService } from '../services/api';
 import { supportedLocales, useAppLocale, type AppLocale } from '../i18n';
 import { typography, useTradeFairColors } from '../theme';
 import type { AISettings } from '../types/ai';
+import { Header } from './market/common';
 
 interface RouteParams extends ParamListBase {
   AISettings: { returnToAssistant?: boolean } | undefined;
@@ -148,18 +149,7 @@ export function AISettingsScreen({ navigation, route }: Props): React.JSX.Elemen
   return (
     <SafeAreaView style={[s.safe, { backgroundColor: c.background }]} edges={['top', 'left', 'right']}>
       <KeyboardAvoidingView style={s.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-        <View style={[s.header, { borderBottomColor: c.divider }]}>
-          <TouchableOpacity
-            accessibilityRole="button"
-            accessibilityLabel={t('back')}
-            onPress={() => route.params?.returnToAssistant ? leaveForWorkspace() : navigation.goBack()}
-            style={s.back}
-          >
-            <MaterialIcons name="arrow-back" size={23} color={c.onSurface} />
-          </TouchableOpacity>
-          <Text accessibilityRole="header" maxFontSizeMultiplier={1.15}
-            style={[typography.titleLg, s.flex, { color: c.onSurface }]}>{t('aiSettingsTitle')}</Text>
-        </View>
+        <Header title={t('aiSettingsTitle')} onBack={() => route.params?.returnToAssistant ? leaveForWorkspace() : navigation.goBack()} />
 
         <ScrollView
           style={s.flex}
@@ -308,8 +298,6 @@ export function AISettingsScreen({ navigation, route }: Props): React.JSX.Elemen
 const s = StyleSheet.create({
   safe: { flex: 1 },
   flex: { flex: 1, minWidth: 0, minHeight: 0 },
-  header: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
-  back: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   content: { flexGrow: 1, width: '100%', maxWidth: 560, alignSelf: 'center', gap: 16, paddingTop: 16, paddingBottom: 28 },
   notice: { flexDirection: 'row', alignItems: 'flex-start', gap: 10, padding: 14, borderWidth: 1, borderRadius: 12 },
   primaryButton: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingHorizontal: 14, borderRadius: 12 },

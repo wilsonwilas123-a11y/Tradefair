@@ -6,6 +6,7 @@ export const screensEn = {
 
   // RoleSelectionScreen
   roleStepHeader: 'Step 1 of 3',
+  roleSkip: 'Skip',
   roleSignIn: 'Sign in',
   roleTitle: 'How will you use TradeFair?',
   roleSubtitle: 'Pick your primary mode. You can always switch between buying and selling later.',
