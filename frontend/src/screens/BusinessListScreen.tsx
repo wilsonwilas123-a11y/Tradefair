@@ -286,10 +286,20 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
         onAction={() => setAdding(true)}
       />
     ) : (
-      <View style={[s.header, { borderColor: c.divider }]}>
-        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back"><MaterialIcons name="arrow-back" size={24} color={c.onSurface} /></TouchableOpacity>
-        <Text style={[typography.titleLg, s.flex, { color: c.onSurface }]}>{inventory ? 'Inventory & Stock' : 'Customer & Debt Ledger'}</Text>
-      </View>
+      <BusinessHubHeader
+        businessName={businessName || 'Customer & Debt Ledger'}
+        branchLabel="All branches"
+        heroLabel="Debts due"
+        heroValue={total === null ? '—' : formatNaira(total)}
+        ledger={[
+          { label: 'Outstanding', value: total === null ? '—' : formatNaira(total) },
+          { label: 'Overdue', value: overdue === null ? '—' : formatNaira(overdue) },
+          { label: 'Customers', value: String(rows?.length ?? 0) },
+        ]}
+        onBack={() => navigation.goBack()}
+        actionLabel="Record sale"
+        onAction={() => navigation.navigate('RecordSale')}
+      />
     )}
     <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
       {inventory ? <>
