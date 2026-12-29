@@ -40,9 +40,11 @@ class BusinessCreate(BaseModel):
     category: str = Field(..., min_length=2, max_length=80)
     operating_type: OperatingType = OperatingType.RETAILER
     description: str | None = Field(default=None, max_length=1000)
-    country_code: str = Field(default="NG", min_length=2, max_length=2)
-    currency: str = Field(default="NGN", min_length=3, max_length=3)
-    timezone: str = Field(default="Africa/Lagos", min_length=3, max_length=40)
+    # Optional: when absent, the country comes from the owner's signup country and the currency and
+    # timezone from that country (see app.core.country_defaults).
+    country_code: str | None = Field(default=None, min_length=2, max_length=2)
+    currency: str | None = Field(default=None, min_length=3, max_length=3)
+    timezone: str | None = Field(default=None, min_length=3, max_length=40)
     state: str | None = Field(default=None, max_length=60)
     city: str | None = Field(default=None, max_length=80)
     address: str | None = Field(default=None, max_length=255)

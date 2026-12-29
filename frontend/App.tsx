@@ -971,6 +971,7 @@ function AppContent(): React.JSX.Element {
               {(props) => (
                 <BusinessSetupScreen
                   {...props}
+                  country={buyerUser?.country_code ?? 'NG'}
                   onContinue={handleBusinessSetupContinue}
                   onComplete={handleBusinessSetupComplete}
                   onSkip={buyerMode ? () => setShowBuyerBusinessSetup(false) : handleBusinessSetupSkip}

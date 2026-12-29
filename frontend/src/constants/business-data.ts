@@ -10,6 +10,7 @@ import type {
   Country,
   State,
 } from '../types/design-system.types';
+import { nigerianLgas } from './nigeria-lgas';
 
 export const businessCategories: BusinessCategory[] = [
   { id: 'pharmacy-chemist', label: 'Pharmacy / Chemist / Patent Medicine', icon: 'local-pharmacy' },
@@ -58,18 +59,12 @@ export const countries: Country[] = [
   { code: 'KE', name: 'Kenya' },
 ];
 
-export const nigerianStates: State[] = [
-  { code: 'Lagos', name: 'Lagos', country: 'NG' },
-  { code: 'Abuja', name: 'Abuja', country: 'NG' },
-  { code: 'Kano', name: 'Kano', country: 'NG' },
-  { code: 'Rivers', name: 'Rivers', country: 'NG' },
-  { code: 'Oyo', name: 'Oyo', country: 'NG' },
-  { code: 'Kaduna', name: 'Kaduna', country: 'NG' },
-  { code: 'Ogun', name: 'Ogun', country: 'NG' },
-  { code: 'Anambra', name: 'Anambra', country: 'NG' },
-  { code: 'Delta', name: 'Delta', country: 'NG' },
-  { code: 'Edo', name: 'Edo', country: 'NG' },
-];
+/** Nigeria's 36 states and the FCT, in the same keys the LGA dataset and the backend use. */
+export const nigerianStates: State[] = Object.keys(nigerianLgas).map((name) => ({
+  code: name,
+  name: name === 'Abuja' ? 'Abuja (FCT)' : name,
+  country: 'NG',
+}));
 
 export const ghanaRegions: State[] = [
   { code: 'Greater Accra', name: 'Greater Accra', country: 'GH' },
@@ -82,6 +77,16 @@ export const kenyaCounties: State[] = [
   { code: 'Mombasa', name: 'Mombasa', country: 'KE' },
   { code: 'Kisumu', name: 'Kisumu', country: 'KE' },
 ];
+
+/**
+ * The currency and timezone a country's businesses use. Mirrors `COUNTRY_DEFAULTS` in
+ * `backend/app/core/country_defaults.py`, which is what actually fills these in on save.
+ */
+export const countryDefaults: Record<string, { currency: string; timezone: string }> = {
+  NG: { currency: 'NGN', timezone: 'Africa/Lagos' },
+  GH: { currency: 'GHS', timezone: 'Africa/Accra' },
+  KE: { currency: 'KES', timezone: 'Africa/Nairobi' },
+};
 
 export const allStates: State[] = [
   ...nigerianStates,
@@ -104,6 +109,7 @@ export function getStatesByCountry(countryCode: string): State[] {
 export interface ShopPositionOption {
   id: 'inside_market' | 'on_street' | 'along_road';
   label: string;
+  /** A Material icon name, or 'tradefair' for the TradeFair mark. */
   icon: string;
   /** Which suggestion source feeds the site-name field. */
   kind: 'market' | 'street';
@@ -117,7 +123,8 @@ export const shopPositions: ShopPositionOption[] = [
   {
     id: 'inside_market',
     label: 'Inside Market',
-    icon: 'store',
+    // 'tradefair' renders the TradeFair mark instead of a Material glyph.
+    icon: 'tradefair',
     kind: 'market',
     siteLabel: 'Market name',
     sitePlaceholder: 'e.g. Computer Village',
@@ -160,34 +167,6 @@ export const staffOptions: StaffOption[] = [
   { id: '6-20', label: '6–20 staff', hasEmployees: true },
   { id: '20+', label: 'More than 20 staff', hasEmployees: true },
 ];
-
-/**
- * Local government areas, by the state names `allStates` uses.
- *
- * Only three entries are filled, and that is deliberate rather than unfinished. Nigeria has 774 LGAs;
- * every published list found on the open web disagreed with the others on spelling and membership
- * (Oyo counted as both 33 and 34, "Ajeromi-Ifelodun" missing from one Lagos list, "Chikun" spelled
- * "Chukun" in two), so transcribing any one of them would put invented administrative facts into a
- * trader's signup path. The three below are corroborated across sources and match the state's own
- * count.
- *
- * An empty list is not a dead end: `LgaField` falls back to a typed value completed from the areas
- * other traders already entered (`/locations/suggest?kind=area`), which is how the rest get filled in
- * over time without anyone guessing at a gazette.
- */
-export const nigerianLgas: Record<string, string[]> = {
-  Lagos: [
-    'Agege', 'Ajeromi-Ifelodun', 'Alimosho', 'Amuwo-Odofin', 'Apapa', 'Badagry', 'Epe', 'Eti-Osa',
-    'Ibeju-Lekki', 'Ifako-Ijaiye', 'Ikeja', 'Ikorodu', 'Kosofe', 'Lagos Island', 'Lagos Mainland',
-    'Mushin', 'Ojo', 'Oshodi-Isolo', 'Shomolu', 'Surulere',
-  ],
-  Abuja: ['Abaji', 'Abuja Municipal', 'Bwari', 'Gwagwalada', 'Kuje', 'Kwali'],
-  Kaduna: [
-    'Birnin Gwari', 'Chikun', 'Giwa', 'Igabi', 'Ikara', 'Jaba', "Jema'a", 'Kachia', 'Kaduna North',
-    'Kaduna South', 'Kagarko', 'Kajuru', 'Kaura', 'Kauru', 'Kubau', 'Kudan', 'Lere', 'Makarfi',
-    'Sabon Gari', 'Sanga', 'Soba', 'Zangon Kataf', 'Zaria',
-  ],
-};
 
 /** The LGA names for a state, or an empty array meaning "let the trader type it". */
 export function lgaOptionsFor(state: string | null | undefined): string[] {
