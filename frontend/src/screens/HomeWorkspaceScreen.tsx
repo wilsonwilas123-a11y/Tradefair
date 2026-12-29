@@ -9,6 +9,7 @@ import { formatNaira } from '@utils/format';
 import { apiService } from '../services/api';
 import { MarketNavigation, type MarketTab } from './MarketNavigation';
 import { BusinessCalculator } from '../components/common/BusinessCalculator';
+import { BusinessHubHeader } from '../components/BusinessHubHeader';
 import { NotificationsPanel } from './market/NotificationsPanel';
 import { SalesAnalyticsPanel } from './market/SalesAnalyticsPanel';
 import { SuggestionCards } from '../components/SuggestionCards';
@@ -116,44 +117,19 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
     <KeyboardAvoidingView style={s.safe} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <SyncStrip businessId={businessId} onSynced={load} />
     {/* Solid emerald Business Command Header — business identity, revenue hero, 3-col mini-ledger. */}
-    <View style={[s.header, { backgroundColor: c.primary }]}>
-      <View style={s.headerRow}>
-        <View style={s.flex}>
-          <Text style={[typography.titleMd, { color: c.onPrimary }]} numberOfLines={1}>{businessName}</Text>
-          <Text style={[typography.labelSm, { color: c.onPrimary, opacity: 0.85 }]}>All branches</Text>
-        </View>
-        <View style={s.headerActions}>
-          <TouchableOpacity onPress={() => go('RecordSale')} accessibilityRole="button"
-            style={[s.recordSale, { backgroundColor: c.surface }]}>
-            <MaterialIcons name="add" size={18} color={c.primary} />
-            <Text style={[typography.labelMd, { color: c.primary }]}>Record sale</Text>
-          </TouchableOpacity>
-          <TouchableOpacity onPress={() => go('Messages')} accessibilityRole="button" accessibilityLabel="Notifications"
-            style={[s.iconBtn, { backgroundColor: c.primaryContainer, borderColor: c.primaryContainer }]}>
-            <MaterialIcons name="notifications" size={22} color={c.onPrimaryContainer} />
-          </TouchableOpacity>
-        </View>
-      </View>
-      {/* Hero revenue */}
-      <View style={s.heroRow}>
-        <View style={s.flex}>
-          <Text style={[typography.labelSm, { color: c.onPrimary, opacity: 0.85 }]}>Total revenue · today</Text>
-          <Text style={[typography.displayLgMobile, s.numbers, { color: c.onPrimary }]}>{revenue}</Text>
-        </View>
-      </View>
-      {/* Edge-to-edge 3-column mini-ledger */}
-      <View style={[s.ledger, { backgroundColor: c.primaryContainer }]}>
-        {ledger.map((col, i) => (
-          <View key={col.label} style={[s.ledgerCell, i < ledger.length - 1 && { borderRightWidth: 1, borderColor: c.onPrimaryContainer }]}>
-            <Text style={[typography.labelSm, { color: c.onPrimaryContainer }]}>{col.label}</Text>
-            <Text style={[typography.titleLg, s.numbers, { color: c.onPrimaryContainer }]}>{col.value}</Text>
-          </View>
-        ))}
-      </View>
-      {staleNote ? (
-        <Text accessibilityLiveRegion="polite" style={[typography.bodySm, { color: c.onPrimary, opacity: 0.75 }]}>{staleNote}</Text>
-      ) : null}
-    </View>
+    <BusinessHubHeader
+      businessName={businessName}
+      branchLabel="All branches"
+      heroLabel="Total revenue · today"
+      heroValue={revenue}
+      ledger={ledger}
+      actionLabel="Record sale"
+      onAction={() => go('RecordSale')}
+      onNotifications={() => go('Messages')}
+    />
+    {staleNote ? (
+      <Text accessibilityLiveRegion="polite" style={[typography.bodySm, s.staleNote, { color: c.onSurfaceVariant }]}>{staleNote}</Text>
+    ) : null}
     {/* Horizontal quick-operations strip */}
     <View style={[s.strip, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.stripContent}>
@@ -224,14 +200,7 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
 }
 const s = StyleSheet.create({
   safe: { flex: 1 }, scroll: { flex: 1, minHeight: 0 }, scrollContent: { flexGrow: 1 }, flex: { flex: 1, minWidth: 0 },
-  header: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 16, gap: 14 },
-  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  recordSale: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },
-  iconBtn: { width: 36, height: 36, borderRadius: 8, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
-  heroRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
-  ledger: { flexDirection: 'row', paddingVertical: 10 },
-  ledgerCell: { flex: 1, paddingHorizontal: 8, alignItems: 'center', gap: 2 },
+  staleNote: { paddingHorizontal: 16, paddingTop: 4 },
   strip: { borderBottomWidth: 1, paddingVertical: 4 },
   stripContent: { flexDirection: 'row', paddingHorizontal: 4 },
   quickCell: { paddingHorizontal: 16, paddingVertical: 10, alignItems: 'center', gap: 4, minWidth: 80 },

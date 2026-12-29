@@ -8,6 +8,7 @@ import { formatNaira } from '@utils/format';
 import { parseDecimalText, sanitizeDecimalText } from '@utils/input';
 import { apiService, type Product, type StockMovement } from '../services/api';
 import { BusinessCalculator } from '../components/common/BusinessCalculator';
+import { BusinessHubHeader } from '../components/BusinessHubHeader';
 import { SuppliersPanel } from './market/SuppliersPanel';
 import { CustomersPanel } from './market/CustomersPanel';
 import { ExpensesPanel } from './market/ExpensesPanel';
@@ -58,6 +59,8 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
   const [reason, setReason] = useState('');
   const [adjustError, setAdjustError] = useState('');
   const [segment, setSegment] = useState<'receivables' | 'suppliers' | 'expenses'>('receivables');
+  const [businessName, setBusinessName] = useState('');
+  const [inventoryValue, setInventoryValue] = useState<number | null>(null);
   const [receiving, setReceiving] = useState<Product | null>(null);
   const [receiveQty, setReceiveQty] = useState('');
   const [receiveCost, setReceiveCost] = useState('');
@@ -104,6 +107,28 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
     }
   }, [businessId, inventory]);
   useEffect(() => { load(); }, [load]);
+
+  // Business identity for the emerald hub header. Fetched once; falls back to
+  // the screen's own label if the profile is unavailable.
+  useEffect(() => {
+    let cancelled = false;
+    apiService.getBusinessProfile(businessId).then((res) => {
+      if (!cancelled && res.success && res.data) setBusinessName(res.data.name);
+    });
+    return () => { cancelled = true; };
+  }, [businessId]);
+
+  // Total inventory valuation (sale price × on-hand across stock-tracked products),
+  // shown as the header hero metric per the inventory design.
+  useEffect(() => {
+    if (!inventory) { setInventoryValue(null); return; }
+    setInventoryValue((rows ?? []).reduce((sum, r) => {
+      const p = r.product;
+      if (!p || p.sale_price_minor == null) return sum;
+      const onHand = p.track_stock ? (p.on_hand ?? 0) : 0;
+      return sum + (p.sale_price_minor / 100) * onHand;
+    }, 0));
+  }, [rows, inventory]);
 
   const add = async () => {
     const minor = Math.round((parseDecimalText(price) ?? 0) * 100);
@@ -241,14 +266,31 @@ export function BusinessListScreen({ navigation, businessId, kind }: Props) {
     (!query || r.title.toLowerCase().includes(query.toLowerCase())) &&
     (filter === 'All' || (filter === 'Low Stock' ? r.warn : r.inStock))), [rows, query, filter]);
 
+  const invLedger = [
+    { label: 'Below threshold', value: String(low) },
+    { label: 'Total SKUs', value: String(rows?.length ?? 0) },
+    { label: 'In stock', value: String(inStockCount) },
+  ];
+
   return <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
-    <View style={[s.header, { borderColor: c.divider }]}>
-      <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back"><MaterialIcons name="arrow-back" size={24} color={c.onSurface} /></TouchableOpacity>
-      <Text style={[typography.titleLg, s.flex, { color: c.onSurface }]}>{inventory ? 'Inventory & Stock' : 'Customer & Debt Ledger'}</Text>
-      {inventory && <TouchableOpacity onPress={() => setAdding(true)} style={[s.add, { backgroundColor: c.primaryContainer }]}>
-        <MaterialIcons name="add" size={18} color={c.onPrimaryContainer} /><Text style={[typography.labelMd, { color: c.onPrimaryContainer }]}>Add SKU</Text>
-      </TouchableOpacity>}
-    </View>
+    {inventory ? (
+      <BusinessHubHeader
+        businessName={businessName || 'Inventory & Stock'}
+        branchLabel="All branches"
+        heroLabel="Total inventory value"
+        heroValue={inventoryValue === null ? '—' : formatNaira(inventoryValue)}
+        ledger={invLedger}
+        onBack={() => navigation.goBack()}
+        actionLabel="Add SKU"
+        actionIcon="add"
+        onAction={() => setAdding(true)}
+      />
+    ) : (
+      <View style={[s.header, { borderColor: c.divider }]}>
+        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back"><MaterialIcons name="arrow-back" size={24} color={c.onSurface} /></TouchableOpacity>
+        <Text style={[typography.titleLg, s.flex, { color: c.onSurface }]}>{inventory ? 'Inventory & Stock' : 'Customer & Debt Ledger'}</Text>
+      </View>
+    )}
     <ScrollView contentContainerStyle={s.body} keyboardShouldPersistTaps="handled">
       {inventory ? <>
         {!!low && <View style={[s.summary, { backgroundColor: c.tertiaryContainer }]}>
