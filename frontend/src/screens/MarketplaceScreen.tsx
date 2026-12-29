@@ -280,8 +280,8 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
       onSave={() => toggleSaved(detail)}
       onClose={() => setDetail(null)} /> : savedPage ? <>
       <View style={[s.header, { borderColor: c.divider }]}>
-        <TouchableOpacity onPress={() => setSavedPage(false)} accessibilityLabel="Go back"><MaterialIcons name="arrow-back" size={24} color={c.onSurface} /></TouchableOpacity>
-        <Text style={[typography.titleLg, text()]}>Saved & Watchlist</Text><View style={{ width: 24 }} />
+        <TouchableOpacity onPress={() => setSavedPage(false)} accessibilityLabel="Go back" style={[s.profileHeaderIcon, { borderColor: c.divider, backgroundColor: c.surface }]}><MaterialIcons name="arrow-back" size={22} color={c.onSurface} /></TouchableOpacity>
+        <Text style={[typography.titleLg, s.flex, text()]}>Saved & Watchlist</Text><View style={{ width: 40 }} />
       </View>
       <ScrollView contentContainerStyle={s.section}>
         <View style={{ alignItems: 'center', gap: 10, paddingTop: 24 }}>
