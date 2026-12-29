@@ -249,7 +249,13 @@ def create_app() -> FastAPI:
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:3000", "http://localhost:8081"],
+        # Local dev: allow any localhost port so the Expo Web dev server works
+        # regardless of which port it binds to. Production uses a fixed domain.
+        allow_origins=[
+            "http://localhost:3000",
+            "http://localhost:8081",
+        ],
+        allow_origin_regex=r"http://localhost:\d+",
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

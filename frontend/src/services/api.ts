@@ -5,6 +5,7 @@
  */
 
 import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig } from 'axios';
+import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import type { BusinessSetupFormData } from '../types/design-system.types';
 import type {
@@ -47,7 +48,9 @@ export type { SavedLocation };
 const API_BASE_URL =
   process.env.EXPO_PUBLIC_API_URL ??
   (__DEV__
-    ? 'http://10.0.2.2:8000/api/v1' // Android emulator
+    ? Platform.OS === 'web'
+      ? 'http://localhost:8000/api/v1' // Web browser on the same machine as the backend
+      : 'http://10.0.2.2:8000/api/v1' // Android emulator
     : 'https://api.tradefair.com/api/v1'); // Production
 
 // API response types
