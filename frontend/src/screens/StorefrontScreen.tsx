@@ -141,12 +141,12 @@ export default function StorefrontScreen({ businessId, onBack }: StorefrontScree
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={onBack ?? load} accessibilityLabel="Back">
-          <Ionicons name={onBack ? 'arrow-back' : 'refresh'} size={24} color={colors.onSurface} />
+        <TouchableOpacity onPress={onBack ?? load} accessibilityLabel="Back" style={styles.roundBtn}>
+          <Ionicons name={onBack ? 'arrow-back' : 'refresh'} size={22} color={colors.onSurface} />
         </TouchableOpacity>
         <Text style={styles.title}>{preview ? 'Storefront' : 'Edit Storefront'}</Text>
-        <TouchableOpacity onPress={() => setPreview(!preview)} accessibilityLabel={preview ? 'Edit storefront' : 'Preview storefront'}>
-          <Ionicons name={preview ? 'create-outline' : 'eye-outline'} size={24} color={colors.primary} />
+        <TouchableOpacity onPress={() => setPreview(!preview)} accessibilityLabel={preview ? 'Edit storefront' : 'Preview storefront'} style={styles.roundBtn}>
+          <Ionicons name={preview ? 'create-outline' : 'eye-outline'} size={22} color={colors.primary} />
         </TouchableOpacity>
       </View>
 
@@ -157,7 +157,9 @@ export default function StorefrontScreen({ businessId, onBack }: StorefrontScree
       ) : preview && !error ? (
         <StorefrontPreview businessId={businessId} name={draft.name} tagline={draft.tagline} description={draft.description}
           cover={draft.cover_image_url} logo={draft.logo_url} announcement={draft.announcement}
-          phone={draft.contact_phone} email={draft.contact_email} />
+          phone={draft.contact_phone} email={draft.contact_email}
+          location={[original?.city, original?.state].filter(Boolean).join(' · ')}
+          verified={original?.verification_status === 'verified'} />
       ) : (
         <ScrollView contentContainerStyle={styles.content}>
           <View style={styles.ownerNote}>
@@ -249,8 +251,20 @@ const useStyles = () => {
           flexDirection: 'row',
           alignItems: 'center',
           justifyContent: 'space-between',
-          paddingHorizontal: 20,
-          paddingVertical: 14,
+          paddingHorizontal: 16,
+          paddingVertical: 10,
+          borderBottomWidth: StyleSheet.hairlineWidth,
+          borderColor: colors.outlineVariant,
+        },
+        roundBtn: {
+          width: 36,
+          height: 36,
+          borderRadius: 18,
+          borderWidth: 1,
+          borderColor: colors.outlineVariant,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: colors.surface,
         },
         title: { fontSize: 19, fontWeight: '700', color: colors.onSurface },
         center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
