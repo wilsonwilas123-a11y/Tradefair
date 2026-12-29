@@ -689,62 +689,61 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
           </View>
 
           </View>
+
+          {/* Create Account CTA — scrolls with the page content. */}
+          <TouchableOpacity
+            style={[styles.cta, loading && styles.disabled]}
+            onPress={handleSignup}
+            disabled={loading}
+            activeOpacity={0.95}
+            testID="signup-button"
+          >
+            <Text style={styles.ctaText}>{loading ? 'Creating account…' : 'Create Account'}</Text>
+            {!loading && (
+              <Ionicons name="arrow-forward" size={18} color={m.onPrimaryContainer} />
+            )}
+          </TouchableOpacity>
+
+          {/* Social sign-up row */}
+          <View style={styles.divider}>
+            <View style={styles.dividerRule} />
+            <Text style={styles.dividerLabel}>or sign up with</Text>
+            <View style={styles.dividerRule} />
+          </View>
+
+          <View style={styles.socialRow}>
+            <TouchableOpacity
+              style={styles.socialButton}
+              onPress={() => runOAuth('google')}
+              disabled={oauthLoading !== null}
+              activeOpacity={0.8}
+            >
+              <GoogleLogo size={16} />
+              <Text style={styles.socialText}>
+                {oauthLoading === 'google' ? 'Connecting…' : 'Google'}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.socialButton}
+              onPress={() => runOAuth('apple')}
+              disabled={oauthLoading !== null}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="logo-apple" size={16} color={m.onSurface} />
+              <Text style={styles.socialText}>
+                {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Footer */}
+          <View style={styles.footer}>
+            <Text style={styles.footerText}>Already have an account? </Text>
+            <TouchableOpacity onPress={signIn} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
+              <Text style={styles.footerLink}>Sign in</Text>
+            </TouchableOpacity>
+          </View>
         </ScrollView>
-
-        {/* Create Account CTA — pinned below the scroll area so the keyboard
-            never covers it and the button is always visible and pressable. */}
-        <TouchableOpacity
-          style={[styles.cta, loading && styles.disabled]}
-          onPress={handleSignup}
-          disabled={loading}
-          activeOpacity={0.95}
-          testID="signup-button"
-        >
-          <Text style={styles.ctaText}>{loading ? 'Creating account…' : 'Create Account'}</Text>
-          {!loading && (
-            <Ionicons name="arrow-forward" size={18} color={m.onPrimaryContainer} />
-          )}
-        </TouchableOpacity>
-
-        {/* Social sign-up row */}
-        <View style={styles.divider}>
-          <View style={styles.dividerRule} />
-          <Text style={styles.dividerLabel}>or sign up with</Text>
-          <View style={styles.dividerRule} />
-        </View>
-
-        <View style={styles.socialRow}>
-          <TouchableOpacity
-            style={styles.socialButton}
-            onPress={() => runOAuth('google')}
-            disabled={oauthLoading !== null}
-            activeOpacity={0.8}
-          >
-            <GoogleLogo size={16} />
-            <Text style={styles.socialText}>
-              {oauthLoading === 'google' ? 'Connecting…' : 'Google'}
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.socialButton}
-            onPress={() => runOAuth('apple')}
-            disabled={oauthLoading !== null}
-            activeOpacity={0.8}
-          >
-            <Ionicons name="logo-apple" size={16} color={m.onSurface} />
-            <Text style={styles.socialText}>
-              {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Footer */}
-        <View style={styles.footer}>
-          <Text style={styles.footerText}>Already have an account? </Text>
-          <TouchableOpacity onPress={signIn} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
-            <Text style={styles.footerLink}>Sign in</Text>
-          </TouchableOpacity>
-        </View>
       </KeyboardAvoidingView>
 
       {/* Success Bottom Sheet */}
