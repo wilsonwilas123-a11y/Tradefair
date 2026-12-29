@@ -282,6 +282,17 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
       return;
     }
     if (!validateSignup()) {
+      // Policy errors (DOB / Terms / Privacy) render near the bottom of the
+      // scroll area and can be missed, leaving the button looking unresponsive.
+      // Surface exactly what's still required so the user gets clear feedback
+      // instead of a silent no-op.
+      const missing: string[] = [];
+      if (!isValidDateOfBirth(dateOfBirth)) missing.push('a valid date of birth');
+      if (!acceptedTerms) missing.push('Terms of Service acceptance');
+      if (!acceptedPrivacy) missing.push('Privacy Policy acceptance');
+      if (missing.length > 0) {
+        Alert.alert('Please complete the form', `Still needed: ${missing.join(', ')}.`);
+      }
       return;
     }
 
