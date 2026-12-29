@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { getLocales } from 'expo-localization';
-import * as SecureStore from 'expo-secure-store';
+import { getItemAsync as secureGetItem, setItemAsync as secureSetItem } from '../services/secureStorage';
 import i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import { commonEn, commonTranslated, type CommonMessageKey } from './catalogs/common';
@@ -97,7 +97,7 @@ export function LocaleProvider({ children }: { children: React.ReactNode }): Rea
 
   useEffect(() => {
     let active = true;
-    SecureStore.getItemAsync(STORAGE_KEY).then((saved) => {
+    secureGetItem(STORAGE_KEY).then((saved) => {
       if (active && !userSelectedLocale.current && saved && localeCodes.includes(saved as AppLocale)) {
         setLocaleState(saved as AppLocale);
       }
@@ -140,7 +140,7 @@ export function LocaleProvider({ children }: { children: React.ReactNode }): Rea
     userSelectedLocale.current = true;
     setLocaleState(next);
     void i18next.changeLanguage(next);
-    SecureStore.setItemAsync(STORAGE_KEY, next).catch(() => undefined);
+    secureSetItem(STORAGE_KEY, next).catch(() => undefined);
   }, []);
 
   const value = useMemo<LocaleContextValue>(() => ({

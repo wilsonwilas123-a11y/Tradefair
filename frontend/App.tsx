@@ -10,7 +10,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { ActivityIndicator, Alert, AppState, BackHandler, Platform, StatusBar, StyleSheet, ToastAndroid, View } from 'react-native';
 import { darkColors, useTradeFairColors, ThemePreferenceProvider } from './src/theme';
 import { useFonts } from 'expo-font';
-import * as SecureStore from 'expo-secure-store';
+import { getItemAsync as secureGetItem, setItemAsync as secureSetItem } from './src/services/secureStorage';
 import {
   PlusJakartaSans_400Regular,
   PlusJakartaSans_600SemiBold,
@@ -127,7 +127,7 @@ function AppContent(): React.JSX.Element {
   const [showBuyerBusinessSetup, setShowBuyerBusinessSetup] = useState(false);
   const setBuyerMode = (value: boolean) => {
     setBuyerModeState(value);
-    SecureStore.setItemAsync('tradefair_buyer_view', value ? '1' : '0').catch(() => {});
+    secureSetItem('tradefair_buyer_view', value ? '1' : '0').catch(() => {});
   };
   const [pendingBusiness, setPendingBusiness] = useState<{
     id: string;
@@ -139,14 +139,14 @@ function AppContent(): React.JSX.Element {
   const [joinIntent, setJoinIntentState] = useState(false);
   const setJoinIntent = (value: boolean) => {
     setJoinIntentState(value);
-    SecureStore.setItemAsync('tradefair_join_intent', value ? '1' : '0').catch(() => {});
+    secureSetItem('tradefair_join_intent', value ? '1' : '0').catch(() => {});
   };
 
   // True when the person chose "Buy from businesses": they go to the marketplace, not business setup.
   const [buyerIntent, setBuyerIntentState] = useState(false);
   const setBuyerIntent = (value: boolean) => {
     setBuyerIntentState(value);
-    SecureStore.setItemAsync('tradefair_buyer_intent', value ? '1' : '0').catch(() => {});
+    secureSetItem('tradefair_buyer_intent', value ? '1' : '0').catch(() => {});
   };
 
   const [fontsLoaded, fontError] = useFonts({
@@ -246,9 +246,9 @@ function AppContent(): React.JSX.Element {
         launchPath === 'quick-unlock'
           ? Promise.resolve(null)
           : apiService.restoreSession({ requirePasswordUnlock: true }).catch(() => null),
-        SecureStore.getItemAsync('tradefair_join_intent').catch(() => null),
-        SecureStore.getItemAsync('tradefair_buyer_view').catch(() => null),
-        SecureStore.getItemAsync('tradefair_buyer_intent').catch(() => null),
+        secureGetItem('tradefair_join_intent').catch(() => null),
+        secureGetItem('tradefair_buyer_view').catch(() => null),
+        secureGetItem('tradefair_buyer_intent').catch(() => null),
       ]);
       setBuyerModeState(buyerView === '1');
       setJoinIntentState(intent === '1');

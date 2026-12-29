@@ -7,7 +7,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import * as SecureStore from 'expo-secure-store';
+import { getItemAsync as secureGetItem, setItemAsync as secureSetItem } from '../../services/secureStorage';
 import { Ionicons } from '@expo/vector-icons';
 import { StackActions } from '@react-navigation/native';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
@@ -52,11 +52,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [passwordFocused, setPasswordFocused] = useState(false);
 
   // "Remember me" persists on the device so a returning trader is not forced to
-  // re-tick it every sign-in. SecureStore is already used by the auth flow.
+  // re-tick it every sign-in. SecureStore on native, localStorage on web.
   useEffect(() => {
     (async () => {
       try {
-        const stored = await SecureStore.getItemAsync('login_remember_me');
+        const stored = await secureGetItem('login_remember_me');
         if (stored !== null) setRemember(stored === '1');
       } catch {
         // Default on if the value cannot be read.
@@ -67,7 +67,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const toggleRemember = () => {
     setRemember((prev) => {
       const next = !prev;
-      SecureStore.setItemAsync('login_remember_me', next ? '1' : '0').catch(() => {});
+      secureSetItem('login_remember_me', next ? '1' : '0').catch(() => {});
       return next;
     });
   };
@@ -94,9 +94,21 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   const handleLogin = async () => {
-    if (loading) return;
-    if (!validate()) return;
+    // === LOGIN DETECTOR: log every stage so the browser console (F12)
+    // shows exactly where the flow reaches and where it stops. ===
+    console.log('[LOGIN] 1. Button pressed');
+    if (loading) {
+      console.log('[LOGIN] 2. SKIPPED — already loading');
+      return;
+    }
+    console.log('[LOGIN] 2. Validation running');
+    if (!validate()) {
+      console.log('[LOGIN] 3. VALIDATION FAILED');
+      return;
+    }
+    console.log('[LOGIN] 3. Validation PASSED — calling onLogin');
     setLoading(true);
+    console.log('[LOGIN] 4. onLogin started (loading=true)');
     try {
       await onLogin({
         identifier: email.trim(),
@@ -104,10 +116,13 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         identifierType: 'email',
         countryCode: '234',
       });
+      console.log('[LOGIN] 5. onLogin RESOLVED successfully');
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Check your details and try again.';
+      console.log('[LOGIN] 5. onLogin REJECTED — error:', error, '| message:', message);
       Alert.alert('Login failed', message);
     } finally {
+      console.log('[LOGIN] 6. Loading reset (loading=false)');
       setLoading(false);
     }
   };

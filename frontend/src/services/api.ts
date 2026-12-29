@@ -48,7 +48,7 @@ export type { SavedLocation };
 const API_BASE_URL =
   process.env.EXPO_PUBLIC_API_URL ??
   (__DEV__
-    ? Platform.OS === 'web'
+    ? Platform?.OS === 'web'
       ? 'http://localhost:8000/api/v1' // Web browser on the same machine as the backend
       : 'http://10.0.2.2:8000/api/v1' // Android emulator
     : 'https://api.tradefair.com/api/v1'); // Production

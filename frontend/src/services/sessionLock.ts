@@ -17,7 +17,7 @@
  * PBKDF2 comes from `@noble/hashes` (audited, pure JS) rather than a hand-rolled loop, and its output
  * is cross-checked against a second implementation in the test suite.
  */
-import * as SecureStore from 'expo-secure-store';
+import { getItemAsync as secureGetItem, setItemAsync as secureSetItem, deleteItemAsync as secureDeleteItem } from './secureStorage';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { pbkdf2 } from '@noble/hashes/pbkdf2.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -95,7 +95,7 @@ export function matchesVerifier(password: string, verifier: PasswordVerifier): b
 
 async function readSecure(key: string): Promise<string | null> {
   try {
-    return await SecureStore.getItemAsync(key);
+    return await secureGetItem(key);
   } catch {
     // A SecureStore failure must not brick the app. Falling back to the ordinary login screens is the
     // honest response: we could not read the lock, so we ask for the whole thing.
@@ -105,7 +105,7 @@ async function readSecure(key: string): Promise<string | null> {
 
 async function writeSecure(key: string, value: string): Promise<boolean> {
   try {
-    await SecureStore.setItemAsync(key, value);
+    await secureSetItem(key, value);
     return true;
   } catch {
     return false;
@@ -236,7 +236,7 @@ export function offlineUserFromIdentity(identity: LockIdentity): User {
  */
 export async function clearLock(): Promise<void> {
   try {
-    await Promise.all([SecureStore.deleteItemAsync(IDENTITY_KEY), SecureStore.deleteItemAsync(ATTEMPTS_KEY)]);
+    await Promise.all([secureDeleteItem(IDENTITY_KEY), secureDeleteItem(ATTEMPTS_KEY)]);
   } catch {
     // best effort
   }
