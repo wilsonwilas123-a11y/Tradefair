@@ -201,12 +201,12 @@ export const RecordSaleScreen: React.FC<Props> = ({ navigation, route, businessI
 
   return (
     <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back">
-          <MaterialIcons name="arrow-back" size={24} color={colors.onSurface} />
+      <View style={[styles.header, { borderColor: colors.outlineVariant }]}>
+        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back" style={[styles.roundBtn, { borderColor: colors.outlineVariant, backgroundColor: colors.surface }]}>
+          <MaterialIcons name="arrow-back" size={22} color={colors.onSurface} />
         </TouchableOpacity>
-        <Text style={styles.title}>Sales & Invoices</Text>
-        <View style={{ width: 24 }} />
+        <Text style={[styles.title, styles.flex]}>Sales & Invoices</Text>
+        <View style={{ width: 36 }} />
       </View>
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
         <View style={[styles.hero, { backgroundColor: colors.primaryContainer }]}>
@@ -283,7 +283,8 @@ const makeStyles = (colors: ReturnType<typeof useTradeFairColors>) => StyleSheet
   calculation: { padding: 12, borderWidth: 1, borderRadius: 10, gap: 3 },
   method: { flexGrow: 1, minWidth: '43%', padding: 12, borderWidth: 1, borderRadius: 10, flexDirection: 'row', alignItems: 'center', gap: 8 },
   lineCard: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 10, padding: 12 },
-  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 16, backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.outlineVariant },
+  header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 10, backgroundColor: colors.surface, borderBottomWidth: StyleSheet.hairlineWidth },
+  roundBtn: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   title: { ...typography.titleLg, color: colors.onSurface },
   link: { color: colors.primary, fontWeight: '600' },
   body: { padding: 16, gap: 12 },
