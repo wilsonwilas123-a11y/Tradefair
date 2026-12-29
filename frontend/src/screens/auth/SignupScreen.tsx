@@ -138,6 +138,9 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [dateOfBirth, setDateOfBirth] = useState('');
+  const [dobDay, setDobDay] = useState('');
+  const [dobMonth, setDobMonth] = useState('');
+  const [dobYear, setDobYear] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [acceptedPrivacy, setAcceptedPrivacy] = useState(false);
   const [countryCode, setCountryCode] = useState<CountryCode>('NG');
@@ -189,39 +192,28 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   // --- Date of birth: three numeric segments (Day / Month / Year) -----------
   // A single "YYYY-MM-DD" text field is error-prone on a number pad (no dash
   // key, users forget the format). Splitting into Day / Month / Year lets users
-  // enter each number naturally; the segments are reassembled into the ISO
-  // "YYYY-MM-DD" string that isValidDateOfBirth expects.
+  // enter each number naturally. Each box shows the raw digits the user types
+  // (no leading-zero padding); the placeholder (DD / MM / YYYY) indicates the
+  // expected width. Internally the segments are zero-padded only when assembling
+  // the ISO "YYYY-MM-DD" string that isValidDateOfBirth expects.
   const pad2 = (s: string) => s.padStart(2, '0');
   const pad4 = (s: string) => s.padStart(4, '0');
 
-  const dobSegments = (() => {
-    const [y, mo, d] = dateOfBirth ? dateOfBirth.split('-') : ['', '', ''];
-    return { year: y ?? '', month: mo ?? '', day: d ?? '' };
-  })();
+  const dobSegments = { day: dobDay, month: dobMonth, year: dobYear };
 
   const setDobSegment = (which: 'day' | 'month' | 'year', raw: string) => {
     const digits = raw.replace(/\D/g, '');
-    const segs = { ...dobSegments };
-    if (which === 'year') {
-      segs.year = digits.slice(0, 4);
-    } else if (which === 'month') {
-      segs.month = digits.slice(0, 2);
-    } else {
-      segs.day = digits.slice(0, 2);
-    }
-    const iso = `${pad4(segs.year)}-${pad2(segs.month)}-${pad2(segs.day)}`;
-    setDateOfBirth(iso);
-    setPolicyErrors((c) => ({ ...c, dateOfBirth: undefined }));
-  };
+    const next = { ...dobSegments };
+    if (which === 'year') next.year = digits.slice(0, 4);
+    else if (which === 'month') next.month = digits.slice(0, 2);
+    else next.day = digits.slice(0, 2);
 
-  // Zero-pad Day/Month on blur so the assembled ISO string always has the
-  // two-digit form (Day/Month are always two digits; Year pads to four).
-  const padDobSegment = (which: 'day' | 'month' | 'year') => {
-    const segs = { ...dobSegments };
-    if (which === 'year') segs.year = pad4(segs.year);
-    else if (which === 'month') segs.month = pad2(segs.month);
-    else segs.day = pad2(segs.day);
-    setDateOfBirth(`${pad4(segs.year)}-${pad2(segs.month)}-${pad2(segs.day)}`);
+    if (which === 'day') setDobDay(next.day);
+    else if (which === 'month') setDobMonth(next.month);
+    else setDobYear(next.year);
+
+    // Assemble the padded ISO string for validation/submit only.
+    setDateOfBirth(`${pad4(next.year)}-${pad2(next.month)}-${pad2(next.day)}`);
     setPolicyErrors((c) => ({ ...c, dateOfBirth: undefined }));
   };
 
@@ -570,7 +562,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
                     style={[inputStyle, styles.dobInput]}
                     value={dobSegments.day}
                     onChangeText={(text) => setDobSegment('day', text)}
-                    onBlur={() => { padDobSegment('day'); setFocusedField(null); }}
+                    onBlur={() => setFocusedField(null)}
                     onFocus={() => setFocusedField('dob')}
                     placeholder="DD"
                     placeholderTextColor={m.onSurfaceVariant}
@@ -588,7 +580,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
                     style={[inputStyle, styles.dobInput]}
                     value={dobSegments.month}
                     onChangeText={(text) => setDobSegment('month', text)}
-                    onBlur={() => { padDobSegment('month'); setFocusedField(null); }}
+                    onBlur={() => setFocusedField(null)}
                     onFocus={() => setFocusedField('dob')}
                     placeholder="MM"
                     placeholderTextColor={m.onSurfaceVariant}
@@ -606,7 +598,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
                     style={[inputStyle, styles.dobInput]}
                     value={dobSegments.year}
                     onChangeText={(text) => setDobSegment('year', text)}
-                    onBlur={() => { padDobSegment('year'); setFocusedField(null); }}
+                    onBlur={() => setFocusedField(null)}
                     onFocus={() => setFocusedField('dob')}
                     placeholder="YYYY"
                     placeholderTextColor={m.onSurfaceVariant}
