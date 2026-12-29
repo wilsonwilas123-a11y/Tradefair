@@ -3160,13 +3160,22 @@ class APIService {
       if (axiosError.response) {
         // The server answered: whatever the status, the network works.
         noteNetworkSuccess();
-        const detail = (axiosError.response.data as any)?.detail;
+        const data = axiosError.response.data as any;
+        const detail = data?.detail;
+        // FastAPI validation errors (422) carry `detail` as an array of
+        // {loc, msg, type} objects, not a string or {message} — surface the
+        // first message so the user sees the real reason instead of a generic
+        // "Server error" that hides a field-level mismatch.
+        const firstDetailMsg = Array.isArray(detail)
+          ? (detail[0]?.msg as string | undefined)
+          : undefined;
         return {
           success: false,
           status: axiosError.response.status,
           error: detail?.message
+            || firstDetailMsg
             || (typeof detail === 'string' ? detail : undefined)
-            || (axiosError.response.data as any)?.message
+            || data?.message
             || 'Server error',
           detail,
         };

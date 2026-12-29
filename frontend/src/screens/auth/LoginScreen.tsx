@@ -115,7 +115,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         identifier: email.trim(),
         password,
         identifierType: 'email',
-        countryCode: '234',
+        countryCode: 'NG',
       });
       console.log('[LOGIN] 5. onLogin RESOLVED successfully');
     } catch (error: unknown) {
