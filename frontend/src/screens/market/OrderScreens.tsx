@@ -12,6 +12,7 @@ import { ATTESTATION_ACTIONS, attestForAction } from '../../utils/attestation';
 import type { MarketOrder, OnlinePayment, PaymentChannel } from '../../services/api';
 import { Button, Chip, Header, STATUS_LABEL, styles } from './common';
 import { OrderTrackingPanel } from './OrderTrackingPanel';
+import { BusinessHubHeader } from '../../components/BusinessHubHeader';
 
 const FILTERS = [undefined, 'requested', 'approved', 'shipped', 'completed', 'rejected', 'cancelled'] as const;
 
@@ -27,6 +28,16 @@ export const OrderListScreen: React.FC<ListProps> = ({ navigation, businessId })
   const [orders, setOrders] = useState<MarketOrder[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [businessName, setBusinessName] = useState('');
+
+  useEffect(() => {
+    if (!businessId) return;
+    let cancelled = false;
+    apiService.getBusinessProfile(businessId).then((res) => {
+      if (!cancelled && res.success && res.data) setBusinessName(res.data.name);
+    });
+    return () => { cancelled = true; };
+  }, [businessId]);
 
   const load = useCallback(async () => {
     const res = businessId ? await apiService.sellerOrders(businessId, status) : await apiService.myOrders(status);
@@ -42,9 +53,31 @@ export const OrderListScreen: React.FC<ListProps> = ({ navigation, businessId })
     return unsubscribe;
   }, [load, navigation]);
 
+  const salesTotal = orders.reduce((sum, o) => sum + o.total_minor, 0);
+  const requested = orders.filter((o) => o.status === 'requested').length;
+  const completed = orders.filter((o) => o.status === 'completed').length;
+
   return (
     <SafeAreaView style={styles.safe}>
-      <Header title={businessId ? 'Order requests' : 'My orders'} onBack={() => navigation.goBack()} />
+      {businessId ? (
+        <BusinessHubHeader
+          businessName={businessName || 'Orders'}
+          branchLabel="All branches"
+          heroLabel="Collected sales"
+          heroValue={formatNaira(salesTotal / 100)}
+          badge={`${orders.length} orders`}
+          ledger={[
+            { label: 'Requested', value: String(requested) },
+            { label: 'Completed', value: String(completed) },
+            { label: 'Total value', value: formatNaira(salesTotal / 100) },
+          ]}
+          onBack={() => navigation.goBack()}
+          actionLabel="Record sale"
+          onAction={() => navigation.navigate('RecordSale')}
+        />
+      ) : (
+        <Header title={businessId ? 'Order requests' : 'My orders'} onBack={() => navigation.goBack()} />
+      )}
       {!businessId && <SyncStrip scope={apiService.buyerScope()} onSynced={load} />}
       <View style={[styles.body, { paddingBottom: 0 }]}>
         <View style={styles.wrap}>
