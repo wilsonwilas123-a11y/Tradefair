@@ -16,9 +16,20 @@ import { useAppLocale } from '../i18n';
 
 interface Props { navigation: NavigationProp<any>; businessName: string; businessId: string }
 type IconName = React.ComponentProps<typeof MaterialIcons>['name'];
-// Core shortcuts only — the everyday doors. Everything else lives either as a
-// panel inside this screen (Latest updates, Sales analytics below) or as a
-// quiet row under Business tools, like a normal app: few big buttons, rest in a list.
+
+// Horizontal quick-operations strip from the Business Hub design: six doors
+// that are always one tap away. Labels follow the design; routes map to the
+// nearest real screen (the business panels live under the WorkspaceMarket tab).
+const quickActions: { title: string; icon: IconName; route: string; params?: Record<string, unknown> }[] = [
+  { title: 'Add stock', icon: 'add-box', route: 'Inventory' },
+  { title: 'Expenses', icon: 'receipt-long', route: 'WorkspaceMarket', params: { tab: 'Business' } },
+  { title: 'Customers', icon: 'group', route: 'WorkspaceMarket', params: { tab: 'Business' } },
+  { title: 'Employees', icon: 'badge', route: 'TeamInvite' },
+  { title: 'Branches', icon: 'store', route: 'WorkspaceMarket', params: { tab: 'Business' } },
+  { title: 'Reports', icon: 'analytics', route: 'Insights' },
+];
+
+// Core shortcuts — the everyday doors, as a grid below the strip.
 const actions: { title: string; icon: IconName; route: string }[] = [
   { title: 'Record Sale', icon: 'receipt-long', route: 'RecordSale' },
   { title: 'Inventory', icon: 'inventory-2', route: 'Inventory' },
@@ -88,45 +99,76 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
       setRefreshing(false);
     }
   };
-  const go = (route: string) => navigation.navigate(route);
+  const go = (route: string, params?: Record<string, unknown>) =>
+    navigation.navigate(route, params);
   const selectTab = (tab: MarketTab) => {
     if (tab !== 'Business') navigation.navigate('WorkspaceMarket', { tab });
   };
   const staleNote = stats.stale ? `Numbers from ${stats.stale} on this device` : null;
-  const metrics = [
-    ['Revenue today', stats.revenue === null ? '—' : formatNaira(stats.revenue), 'Home'],
-    ['Sales today', stats.sales === null ? '—' : String(stats.sales), 'RecordSale'],
-    ['Low stock', stats.low === null ? '—' : String(stats.low), 'Inventory'],
-    ['Debts due', stats.debts === null ? '—' : formatNaira(stats.debts), 'DebtBook'],
+  const revenue = stats.revenue === null ? '—' : formatNaira(stats.revenue);
+  const ledger = [
+    { label: 'Sales', value: stats.sales === null ? '—' : String(stats.sales) },
+    { label: 'Low stock', value: stats.low === null ? '—' : String(stats.low) },
+    { label: 'Debts due', value: stats.debts === null ? '—' : formatNaira(stats.debts) },
   ];
+
   return <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
     <KeyboardAvoidingView style={s.safe} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
     <SyncStrip businessId={businessId} onSynced={load} />
+    {/* Solid emerald Business Command Header — business identity, revenue hero, 3-col mini-ledger. */}
+    <View style={[s.header, { backgroundColor: c.primary }]}>
+      <View style={s.headerRow}>
+        <View style={s.flex}>
+          <Text style={[typography.titleMd, { color: c.onPrimary }]} numberOfLines={1}>{businessName}</Text>
+          <Text style={[typography.labelSm, { color: c.onPrimary, opacity: 0.85 }]}>All branches</Text>
+        </View>
+        <View style={s.headerActions}>
+          <TouchableOpacity onPress={() => go('RecordSale')} accessibilityRole="button"
+            style={[s.recordSale, { backgroundColor: c.surface }]}>
+            <MaterialIcons name="add" size={18} color={c.primary} />
+            <Text style={[typography.labelMd, { color: c.primary }]}>Record sale</Text>
+          </TouchableOpacity>
+          <TouchableOpacity onPress={() => go('Messages')} accessibilityRole="button" accessibilityLabel="Notifications"
+            style={[s.iconBtn, { backgroundColor: c.primaryContainer, borderColor: c.primaryContainer }]}>
+            <MaterialIcons name="notifications" size={22} color={c.onPrimaryContainer} />
+          </TouchableOpacity>
+        </View>
+      </View>
+      {/* Hero revenue */}
+      <View style={s.heroRow}>
+        <View style={s.flex}>
+          <Text style={[typography.labelSm, { color: c.onPrimary, opacity: 0.85 }]}>Total revenue · today</Text>
+          <Text style={[typography.displayLgMobile, s.numbers, { color: c.onPrimary }]}>{revenue}</Text>
+        </View>
+      </View>
+      {/* Edge-to-edge 3-column mini-ledger */}
+      <View style={[s.ledger, { backgroundColor: c.primaryContainer }]}>
+        {ledger.map((col, i) => (
+          <View key={col.label} style={[s.ledgerCell, i < ledger.length - 1 && { borderRightWidth: 1, borderColor: c.onPrimaryContainer }]}>
+            <Text style={[typography.labelSm, { color: c.onPrimaryContainer }]}>{col.label}</Text>
+            <Text style={[typography.titleLg, s.numbers, { color: c.onPrimaryContainer }]}>{col.value}</Text>
+          </View>
+        ))}
+      </View>
+      {staleNote ? (
+        <Text accessibilityLiveRegion="polite" style={[typography.bodySm, { color: c.onPrimary, opacity: 0.75 }]}>{staleNote}</Text>
+      ) : null}
+    </View>
+    {/* Horizontal quick-operations strip */}
+    <View style={[s.strip, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.stripContent}>
+        {quickActions.map(a => (
+          <TouchableOpacity key={a.title} onPress={() => go(a.route, a.params)} accessibilityRole="button"
+            style={s.quickCell}>
+            <MaterialIcons name={a.icon} size={24} color={c.primary} />
+            <Text style={[typography.labelSm, s.quickLabel, { color: c.onSurface }]}>{a.title}</Text>
+          </TouchableOpacity>
+        ))}
+      </ScrollView>
+    </View>
     <ScrollView style={s.scroll} contentContainerStyle={s.scrollContent} keyboardShouldPersistTaps="handled"
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={c.primary} />}
       showsVerticalScrollIndicator={false}>
-      <View style={[s.hero, { backgroundColor: c.primaryContainer }]}>
-        <View style={s.heroRow}>
-          <View style={s.flex}>
-            <Text style={[typography.headlineMd, { color: c.onPrimaryContainer }]}>{businessName}</Text>
-            <Text style={[typography.bodySm, { color: c.onPrimaryContainer }]}>Business workspace · NGN</Text>
-          </View>
-          <TouchableOpacity onPress={() => go('RecordSale')} accessibilityRole="button" style={s.sale}>
-            <MaterialIcons name="add" size={19} color="#00210B" />
-            <Text style={[typography.labelMd, { color: '#00210B' }]}>Record Sale</Text>
-          </TouchableOpacity>
-        </View>
-        <View style={s.metrics}>
-          {metrics.map(([label, value, route]) => <TouchableOpacity key={label} onPress={() => route !== 'Home' && go(route)}
-            disabled={route === 'Home'} style={s.metric} accessibilityRole={route === 'Home' ? 'text' : 'button'}>
-            <Text style={[typography.labelSm, { color: '#164B2A' }]}>{label}</Text>
-            <Text style={[typography.titleLg, s.numbers, { color: '#00210B' }]}>{value}</Text>
-          </TouchableOpacity>)}
-        </View>
-        {staleNote ? (
-          <Text accessibilityLiveRegion="polite" style={[typography.bodySm, { color: c.onSurfaceVariant }]}>{staleNote}</Text>
-        ) : null}
-      </View>
       {!!stats.low && <TouchableOpacity onPress={() => go('Inventory')} style={[s.alert, { backgroundColor: c.tertiaryContainer }]}>
         <MaterialIcons name="warning" size={23} color="#370E00" />
         <Text style={[typography.labelLg, s.flex, { color: '#370E00' }]}>{stats.low} items low on stock</Text>
@@ -141,7 +183,7 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
             <Text maxFontSizeMultiplier={1.1} style={[typography.labelMd, s.actionText, { color: c.onSurface }]}>
               {a.title === 'AI Assistant' ? t('assistantTitle') : a.title === 'App language' ? t('languageSettings') : a.title}
             </Text>
-          </TouchableOpacity>)}
+          </TouchableOpacity>) }
         </View>
       </View>
       <View style={[s.section, { borderColor: c.divider }]}>
@@ -158,7 +200,7 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
           <MaterialIcons name={r.icon} size={24} color={c.primary} />
           <Text style={[typography.labelLg, s.flex, { color: c.onSurface }]}>{r.title}</Text>
           <MaterialIcons name="chevron-right" size={22} color={c.onSurfaceVariant} />
-        </TouchableOpacity>)}
+        </TouchableOpacity>) }
       </View>
       {/* Recommendations sit above the calculator: they are the one part of this screen that tells the
           trader something they did not already know, and it has to be seen before the arithmetic. */}
@@ -181,13 +223,23 @@ export function HomeWorkspaceScreen({ navigation, businessName, businessId }: Pr
   </SafeAreaView>;
 }
 const s = StyleSheet.create({
-  safe: { flex: 1 }, scroll: { flex: 1, minHeight: 0 }, scrollContent: { flexGrow: 1 }, flex: { flex: 1, minWidth: 0 }, hero: { padding: 16, gap: 16 },
-  heroRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  sale: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingVertical: 9, borderRadius: 8, backgroundColor: '#FFFFFF' },
-  metrics: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  metric: { width: '48%', backgroundColor: 'rgba(255,255,255,0.45)', borderRadius: 10, padding: 12, gap: 2 },
-  numbers: { fontVariant: ['tabular-nums'] }, alert: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 15 },
-  section: { padding: 16, gap: 12, borderBottomWidth: StyleSheet.hairlineWidth }, grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  safe: { flex: 1 }, scroll: { flex: 1, minHeight: 0 }, scrollContent: { flexGrow: 1 }, flex: { flex: 1, minWidth: 0 },
+  header: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 16, gap: 14 },
+  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  recordSale: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8 },
+  iconBtn: { width: 36, height: 36, borderRadius: 8, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  heroRow: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between' },
+  ledger: { flexDirection: 'row', paddingVertical: 10 },
+  ledgerCell: { flex: 1, paddingHorizontal: 8, alignItems: 'center', gap: 2 },
+  strip: { borderBottomWidth: 1, paddingVertical: 4 },
+  stripContent: { flexDirection: 'row', paddingHorizontal: 4 },
+  quickCell: { paddingHorizontal: 16, paddingVertical: 10, alignItems: 'center', gap: 4, minWidth: 80 },
+  quickLabel: { textAlign: 'center' },
+  numbers: { fontVariant: ['tabular-nums'] },
+  alert: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 15, marginHorizontal: 16, marginTop: 16, borderRadius: 12 },
+  section: { padding: 16, gap: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   action: { minHeight: 75, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center', padding: 7, gap: 5 },
   actionText: { textAlign: 'center' }, saleRow: { borderWidth: 1, borderRadius: 10, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 10 },
 });
