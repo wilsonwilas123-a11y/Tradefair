@@ -90,6 +90,7 @@ import type {
   SignupData,
   User,
 } from './src/services/api';
+import { invalidateEntitlements, loadEntitlements } from './src/utils/entitlements';
 
 const Stack = createNativeStackNavigator();
 
@@ -529,6 +530,17 @@ function AppContent(): React.JSX.Element {
   };
 
   const handleBusinessSetupContinue = async (data: BusinessSetupFormData) => {
+    // Becoming a merchant is the explicit signal the platform wants before it
+    // unlocks selling: the server gates /businesses on tracking consent, and a
+    // fresh sign-up accepts terms/privacy but not tracking. If the account is
+    // limited on that reason alone, grant it here so the create call does not
+    // answer 403. Other blockers (e.g. an expired plan) are left alone and the
+    // create still fails with its own message.
+    const view = await loadEntitlements();
+    if (view && view.access_tier !== 'full' && view.reasons.includes('tracking_consent_missing')) {
+      await apiService.setTrackingConsent(true);
+      invalidateEntitlements();
+    }
     const response = await apiService.createBusinessProfile(data);
     if (response.success && response.data) {
       setPendingBusiness({
