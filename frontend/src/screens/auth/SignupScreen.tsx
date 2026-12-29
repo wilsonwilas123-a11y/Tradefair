@@ -2,13 +2,16 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Animated,
+  KeyboardAvoidingView,
   Modal,
   Platform,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
   View,
+  type ViewStyle,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { StackActions } from '@react-navigation/native';
@@ -302,7 +305,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   };
 
   // Field wrapper: rounded-16 box with a focus ring, matching the design.
-  const inputBoxStyle = (field: string) => ({
+  const inputBoxStyle = (field: string): ViewStyle => ({
     borderRadius: 16,
     backgroundColor: m.white,
     borderWidth: 1,
@@ -331,8 +334,11 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
 
   return (
     <View style={styles.page}>
-      <View style={styles.container}>
-        {/* Header */}
+      <KeyboardAvoidingView
+        style={styles.container}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        {/* Header (fixed — does not scroll) */}
         <View style={styles.header}>
           <View style={styles.headerLeft}>
             <TouchableOpacity
@@ -356,25 +362,32 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
           </TouchableOpacity>
         </View>
 
-        {/* 3-Segment Progress Bar */}
-        <View style={styles.progressRow} accessibilityRole="progressbar">
-          {[0, 1, 2].map((i) => (
-            <View
-              key={i}
-              style={[styles.progressSegment, { backgroundColor: i < 1 ? m.primaryContainer : m.gray200 }]}
-            />
-          ))}
-        </View>
+        {/* Scrollable content */}
+        <ScrollView
+          style={styles.scroll}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          {/* 3-Segment Progress Bar */}
+          <View style={styles.progressRow} accessibilityRole="progressbar">
+            {[0, 1, 2].map((i) => (
+              <View
+                key={i}
+                style={[styles.progressSegment, { backgroundColor: i < 1 ? m.primaryContainer : m.gray200 }]}
+              />
+            ))}
+          </View>
 
-        {/* Hero Heading */}
-        <View style={styles.hero}>
-          <Text style={styles.heroTitle}>{isBuyer ? 'Create your buyer account' : 'Create your account'}</Text>
-          <Text style={styles.heroSubtitle}>
-            {isBuyer
-              ? 'Shop verified sellers and track every order in one place.'
-              : 'Start managing your orders and daily settlements.'}
-          </Text>
-        </View>
+          {/* Hero Heading */}
+          <View style={styles.hero}>
+            <Text style={styles.heroTitle}>{isBuyer ? 'Create your buyer account' : 'Create your account'}</Text>
+            <Text style={styles.heroSubtitle}>
+              {isBuyer
+                ? 'Shop verified sellers and track every order in one place.'
+                : 'Start managing your orders and daily settlements.'}
+            </Text>
+          </View>
 
         {/* Form */}
         <View style={styles.form} testID="signup-form">
@@ -469,7 +482,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
                 autoCorrect={false}
                 autoComplete="new-password"
                 maxLength={128}
-                textContentType="new-password"
+                textContentType="newPassword"
               />
               <TouchableOpacity
                 onPress={() => setShowPassword((v) => !v)}
@@ -648,7 +661,8 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
             <Text style={styles.footerLink}>Sign in</Text>
           </TouchableOpacity>
         </View>
-      </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
 
       {/* Success Bottom Sheet */}
       <Modal visible={showSuccess} transparent animationType="slide" onRequestClose={browseHome}>
@@ -718,9 +732,15 @@ const styles = StyleSheet.create({
     maxWidth: 448,
     alignSelf: 'center',
     backgroundColor: mockupPalette.white,
+  },
+  scroll: {
+    flex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
     paddingHorizontal: 20,
     paddingTop: 20,
-    paddingBottom: 16,
+    paddingBottom: 32,
   },
   header: {
     flexDirection: 'row',
