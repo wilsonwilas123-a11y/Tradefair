@@ -6,7 +6,7 @@
 
 import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { Platform } from 'react-native';
-import * as SecureStore from 'expo-secure-store';
+import { getItemAsync as secureGetItem, setItemAsync as secureSetItem, deleteItemAsync as secureDeleteItem } from './secureStorage';
 import type { BusinessSetupFormData } from '../types/design-system.types';
 import type {
   AIAskRequest, AIAskResponse, AIChatRequest, AIChatResponse, AISettings, AISettingsUpdate,
@@ -1244,15 +1244,15 @@ class APIService {
     if (response.signing_key) this.signingKey = response.signing_key;
     if (response.signing_key_id) this.signingKeyId = response.signing_key_id;
     await Promise.all([
-      SecureStore.setItemAsync('tradefair_access_token', response.access_token),
-      SecureStore.setItemAsync('tradefair_refresh_token', response.refresh_token),
-      SecureStore.setItemAsync('tradefair_session_id', response.session_id),
+      secureSetItem('tradefair_access_token', response.access_token),
+      secureSetItem('tradefair_refresh_token', response.refresh_token),
+      secureSetItem('tradefair_session_id', response.session_id),
       // The signing key is a credential like the tokens: SecureStore only, never AsyncStorage.
       ...(response.signing_key
-        ? [SecureStore.setItemAsync('tradefair_signing_key', response.signing_key)]
+        ? [secureSetItem('tradefair_signing_key', response.signing_key)]
         : []),
       ...(response.signing_key_id
-        ? [SecureStore.setItemAsync('tradefair_signing_key_id', response.signing_key_id)]
+        ? [secureSetItem('tradefair_signing_key_id', response.signing_key_id)]
         : []),
     ]);
   }
@@ -1269,12 +1269,12 @@ class APIService {
     // Request interceptor: auth token, then the per-request signature lock.
     this.client.interceptors.request.use(
       async (config) => {
-        const token = this.accessToken ?? await SecureStore.getItemAsync('tradefair_access_token');
+        const token = this.accessToken ?? await secureGetItem('tradefair_access_token');
         if (token) {
           this.accessToken = token;
           config.headers.Authorization = `Bearer ${token}`;
         }
-        const signingKey = this.signingKey ?? await SecureStore.getItemAsync('tradefair_signing_key');
+        const signingKey = this.signingKey ?? await secureGetItem('tradefair_signing_key');
         if (signingKey) {
           this.signingKey = signingKey;
           const path = requestSigningPath(config);
@@ -1584,7 +1584,7 @@ class APIService {
   }
 
   async logout(): Promise<void> {
-    const sessionId = await SecureStore.getItemAsync('tradefair_session_id');
+    const sessionId = await secureGetItem('tradefair_session_id');
     if (sessionId && this.accessToken) {
       this.suppressSessionExpired = true;
       try {
@@ -1601,11 +1601,11 @@ class APIService {
     this.serverTimeOffsetMs = 0;
     this.sessionExpiredNotified = false;
     await Promise.all([
-      SecureStore.deleteItemAsync('tradefair_access_token'),
-      SecureStore.deleteItemAsync('tradefair_refresh_token'),
-      SecureStore.deleteItemAsync('tradefair_session_id'),
-      SecureStore.deleteItemAsync('tradefair_signing_key'),
-      SecureStore.deleteItemAsync('tradefair_signing_key_id'),
+      secureDeleteItem('tradefair_access_token'),
+      secureDeleteItem('tradefair_refresh_token'),
+      secureDeleteItem('tradefair_session_id'),
+      secureDeleteItem('tradefair_signing_key'),
+      secureDeleteItem('tradefair_signing_key_id'),
     ]);
   }
 
@@ -1631,7 +1631,7 @@ class APIService {
     if (this.refreshInFlight) return this.refreshInFlight;
     this.refreshInFlight = (async () => {
       try {
-        const refreshToken = await SecureStore.getItemAsync('tradefair_refresh_token');
+        const refreshToken = await secureGetItem('tradefair_refresh_token');
         if (!refreshToken) return false;
         const response = await this.client.post<AuthResponse>('/auth/refresh', {
           refresh_token: refreshToken,
@@ -1648,16 +1648,16 @@ class APIService {
   }
 
   async restoreSession(options: { requirePasswordUnlock?: boolean } = {}): Promise<User | null> {
-    this.accessToken = await SecureStore.getItemAsync('tradefair_access_token');
-    this.signingKey = await SecureStore.getItemAsync('tradefair_signing_key');
-    this.signingKeyId = await SecureStore.getItemAsync('tradefair_signing_key_id');
+    this.accessToken = await secureGetItem('tradefair_access_token');
+    this.signingKey = await secureGetItem('tradefair_signing_key');
+    this.signingKeyId = await secureGetItem('tradefair_signing_key_id');
     if (!this.accessToken) return null;
     try {
       const response = await this.client.get<User>('/auth/me');
       return response.data;
     } catch {
       if (options.requirePasswordUnlock) return null;
-      const refreshToken = await SecureStore.getItemAsync('tradefair_refresh_token');
+      const refreshToken = await secureGetItem('tradefair_refresh_token');
       if (!refreshToken) {
         await this.logout();
         return null;
@@ -2796,13 +2796,13 @@ class APIService {
 
   /** Playback source for an attachment: downloads need the sign-in header. */
   async attachmentSource(attachmentId: string): Promise<{ uri: string; headers: Record<string, string> }> {
-    const token = this.accessToken ?? (await SecureStore.getItemAsync('tradefair_access_token'));
+    const token = this.accessToken ?? (await secureGetItem('tradefair_access_token'));
     const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
     // Image sources bypass the axios interceptor, so sign here explicitly:
     // every authenticated request carries the lock, downloads included. The
     // signature is fresh at render time and valid for the server's skew
     // window, which covers the load it was minted for.
-    const signingKey = this.signingKey ?? (await SecureStore.getItemAsync('tradefair_signing_key'));
+    const signingKey = this.signingKey ?? (await secureGetItem('tradefair_signing_key'));
     if (token && signingKey) {
       const path = requestSigningPath({ url: `/chat/attachments/${attachmentId}` });
       if (path) {
@@ -2904,7 +2904,7 @@ class APIService {
 
   /** Live updates. Resolves to a stop function; the token goes in the first frame, not the URL. */
   async openChatSocket(onMessage: (m: ChatMessage) => void): Promise<() => void> {
-    const token = this.accessToken ?? (await SecureStore.getItemAsync('tradefair_access_token'));
+    const token = this.accessToken ?? (await secureGetItem('tradefair_access_token'));
     if (!token) return () => {};
     const ws = new WebSocket(`${API_BASE_URL.replace(/^http/, 'ws')}/chat/ws`);
     ws.onopen = () => ws.send(JSON.stringify({ type: 'auth', token }));
