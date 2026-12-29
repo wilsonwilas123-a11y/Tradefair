@@ -134,24 +134,28 @@ export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, o
     </TouchableOpacity>;
 
   return <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
-    <View style={[s.header, { borderColor: c.divider }]}>
-      <TouchableOpacity onPress={onSkip} accessibilityLabel="Exit business setup" style={s.headerButton}
-        accessibilityRole="button">
-        <MaterialIcons name="arrow-back" size={22} color={c.onSurface} />
-      </TouchableOpacity>
-      <Text style={[typography.labelMd, s.flex, s.center, { color: c.primary }]}>
-        {ready ? 'Workspace ready' : `Step ${STEP} of ${STEPS} · Merchant`}
-      </Text>
-      {!ready && <TouchableOpacity onPress={onSkip} accessibilityRole="button">
-        <Text style={[typography.labelMd, { color: c.onSurfaceVariant }]}>Skip</Text>
-      </TouchableOpacity>}
-      {ready && <View style={s.headerButton} />}
-    </View>
-    {!ready && (
-      <View style={s.progress} accessibilityElementsHidden>
-        {[1, 2, 3].map((n) => <View key={n} style={[s.segment, { backgroundColor: n <= STEP ? c.primary : c.divider }]} />)}
+    {/* Shared onboarding step header: TradeFair mark + step label, save/exit, progress bar. */}
+    <View>
+      <View style={[s.header, { borderColor: c.divider }]}>
+        <View style={s.headerLeft}>
+          <View style={[s.logoMark, { backgroundColor: c.primary }]}>
+            <MaterialIcons name="storefront" size={16} color={c.onPrimary} />
+          </View>
+          <Text style={[typography.labelMd, s.stepLabel, { color: c.onSurface }]} numberOfLines={1}>
+            {ready ? 'Workspace ready' : `Step ${STEP} of ${STEPS} · Merchant`}
+          </Text>
+        </View>
+        {!ready && <TouchableOpacity onPress={onSkip} accessibilityRole="button">
+          <Text style={[typography.labelMd, { color: c.onSurfaceVariant }]}>Skip</Text>
+        </TouchableOpacity>}
+        {ready && <View style={s.headerButton} />}
       </View>
-    )}
+      {!ready && (
+        <View style={[s.progressTrack, { backgroundColor: c.surfaceContainer }]} accessibilityElementsHidden>
+          <View style={[s.progressFill, { backgroundColor: c.primary, width: `${(STEP / STEPS) * 100}%` }]} />
+        </View>
+      )}
+    </View>
 
     {ready ? <View style={s.ready}>
       <MaterialIcons name="verified" size={50} color={c.primary} />
@@ -251,10 +255,13 @@ function makeStyles(c: Colors) {
     safe: { flex: 1 },
     flex: { flex: 1 },
     center: { textAlign: 'center' },
-    header: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, minHeight: 58, borderBottomWidth: StyleSheet.hairlineWidth },
+    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingHorizontal: 16, minHeight: 58, borderBottomWidth: StyleSheet.hairlineWidth },
     headerButton: { minWidth: 44, minHeight: 44, justifyContent: 'center' },
-    progress: { flexDirection: 'row', gap: 6, paddingHorizontal: 16, paddingTop: 10 },
-    segment: { flex: 1, height: 4, borderRadius: 2 },
+    headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
+    logoMark: { width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+    stepLabel: { flex: 1, minWidth: 0 },
+    progressTrack: { height: 4 },
+    progressFill: { height: 4, borderRadius: 2 },
     body: { width: '100%', maxWidth: 620, alignSelf: 'center', padding: 18, gap: 13, paddingBottom: 28 },
     inputBox: { minHeight: 48, borderWidth: 1, borderRadius: 10, flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 12 },
     // Transparent: Android draws a thick default box inside `inputBox` otherwise.
