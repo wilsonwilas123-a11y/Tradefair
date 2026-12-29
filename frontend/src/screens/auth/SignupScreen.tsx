@@ -1,5 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Animated, StyleSheet, Text, TouchableOpacity, View, Platform } from 'react-native';
+import {
+  Alert,
+  Animated,
+  Modal,
+  Platform,
+  StyleSheet,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  View,
+} from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { StackActions } from '@react-navigation/native';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
@@ -8,16 +18,13 @@ import CountryPicker, {
   type Country,
   type CountryCode,
 } from 'react-native-country-picker-modal';
-import { AnimatedInput } from '@components/common';
-import { useAuthTokens, type AuthTokens } from '@theme/auth-tokens';
+import { GoogleLogo, mockupPalette } from './AuthShared';
+import { fontFamily } from '@theme';
+import { useAuthTokens } from '@theme/auth-tokens';
 import { useResponsive } from '@utils/scaling';
 import type { AgePolicyFields as AgePolicyPayload, SignupData } from '@services/api';
-import { AuthLayout } from './AuthLayout';
 import { goBackSafe } from './authBack';
-import { GoogleLogo } from './AuthShared';
-import { AgeAssuranceNotice } from './AgeAssuranceNotice';
 import {
-  AgePolicyFields,
   isValidDateOfBirth,
   type AgePolicyFieldErrors,
   type PolicyDocument,
@@ -47,8 +54,6 @@ const PasswordRequirementRow: React.FC<PasswordRequirementRowProps> = ({
   showStatus,
   scaleFont,
 }) => {
-  const authTokens = useAuthTokens();
-  const styles = makeStyles(authTokens);
   const markScale = useRef(new Animated.Value(1)).current;
   const hasRendered = useRef(false);
 
@@ -71,10 +76,10 @@ const PasswordRequirementRow: React.FC<PasswordRequirementRowProps> = ({
       ? 'checkmark-circle'
       : 'close-circle';
   const iconColor = !showStatus
-    ? authTokens.colors.textSecondary
+    ? mockupPalette.onSurfaceVariant
     : passed
-      ? authTokens.colors.green
-      : authTokens.colors.textError;
+      ? mockupPalette.primaryContainer
+      : mockupPalette.error;
 
   return (
     <View style={styles.passwordCheckRow}>
@@ -104,6 +109,14 @@ interface SignupScreenProps {
   role?: 'business' | 'buyer';
 }
 
+/**
+ * Sign-up screen — the "Create your buyer account" design.
+ *
+ * Step indicator + progress bar, icon-in-box fields (full name, phone, email,
+ * password), an inline date-of-birth field, Terms/Privacy checkboxes, a bright
+ * green Create Account CTA, a Sign-in footer, and a success bottom sheet. The
+ * palette is scoped to `mockupPalette` so the global theme is untouched.
+ */
 export const SignupScreen: React.FC<SignupScreenProps> = ({
   navigation,
   onSignup,
@@ -112,14 +125,14 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   role = 'business',
 }) => {
   const authTokens = useAuthTokens();
-  const styles = makeStyles(authTokens);
   const { scaleFont } = useResponsive();
   const isBuyer = role === 'buyer';
+  const m = mockupPalette;
+
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [passwordFocused, setPasswordFocused] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
@@ -134,6 +147,9 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   const [emailError, setEmailError] = useState<string | undefined>(undefined);
   const [passwordError, setPasswordError] = useState<string | undefined>(undefined);
   const [policyErrors, setPolicyErrors] = useState<AgePolicyFieldErrors>({});
+  const [focusedField, setFocusedField] = useState<string | null>(null);
+  const [showSuccess, setShowSuccess] = useState(false);
+
   const passwordLength = Array.from(password).length;
   const passwordChecks = [
     { label: 'At least 8 characters', passed: passwordLength >= 8 },
@@ -166,9 +182,6 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
 
   const openPolicy = (document: PolicyDocument) =>
     navigation.navigate('Policy', { document });
-
-  // NOTE: the old useEffect that reset dialCode to '234' on every country change
-  // was removed. It overwrote the code the user had just picked.
 
   const validateSignup = useCallback((): boolean => {
     const normalizedName = fullName.trim();
@@ -258,8 +271,8 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
         countryCode,
         ...policyPayload(),
       });
+      setShowSuccess(true);
     } catch (error: unknown) {
-      // API failures only. Field problems are shown inline under the field.
       const message = error instanceof Error ? error.message : 'Could not create your account.';
       Alert.alert('Signup failed', message);
     } finally {
@@ -288,196 +301,315 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
     }
   };
 
-  const footer = (
-    <>
-      <Text style={styles.footerText} maxFontSizeMultiplier={1.2}>Already have an account? </Text>
-      <TouchableOpacity
-        onPress={() =>
-          navigation.dispatch(StackActions.replace(isBuyer ? 'BuyerLogin' : 'Login'))
-        }
-        hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-      >
-        <Text style={styles.footerLink} maxFontSizeMultiplier={1.15}>Sign in</Text>
-      </TouchableOpacity>
-    </>
-  );
+  // Field wrapper: rounded-16 box with a focus ring, matching the design.
+  const inputBoxStyle = (field: string) => ({
+    borderRadius: 16,
+    backgroundColor: m.white,
+    borderWidth: 1,
+    borderColor: focusedField === field ? m.primaryContainer : m.gray200,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  });
+
+  const inputStyle: object = {
+    flex: 1,
+    backgroundColor: 'transparent',
+    padding: 0,
+    margin: 0,
+    fontSize: 15,
+    lineHeight: 22,
+    color: m.onSurface,
+  };
+
+  const signIn = () =>
+    navigation.dispatch(StackActions.replace(isBuyer ? 'BuyerLogin' : 'Login'));
+
+  const browseHome = () => setShowSuccess(false);
 
   return (
-    <>
-      <AuthLayout
-        signupSteps
-        headerAction={{ label: 'Sign in', onPress: () => navigation.dispatch(StackActions.replace(isBuyer ? 'BuyerLogin' : 'Login')) }}
-        showBack
-        onBack={() => goBackSafe(navigation, 'RoleSelection')}
-        title={isBuyer ? 'Create your buyer account' : 'Create your account'}
-        subtitle={
-          isBuyer
-            ? 'Shop verified sellers and track every order in one place.'
-            : 'Start managing your orders and daily settlements.'
-        }
-        footer={footer}
-      >
-        <View style={styles.form} testID="signup-form">
-          {/* AnimatedInput renders its own error under the field.
-              Do NOT add another <Text> for the same error or it shows twice. */}
-          <AnimatedInput
-            label={isBuyer ? 'Full Name' : 'Business or Full Name'}
-            value={fullName}
-            error={nameError}
-            placeholder={isBuyer ? 'Your full name' : 'Kano Textiles Ltd.'}
-            onChangeText={(text: string) => {
-              setFullName(text);
-              setNameError(undefined);
-            }}
-            autoCapitalize="words"
-            leftAdornment={
-              <View style={styles.fieldIcon}>
-                <Ionicons name="storefront-outline" size={scaleFont(16)} color={authTokens.colors.icon} />
-              </View>
-            }
-          />
+    <View style={styles.page}>
+      <View style={styles.container}>
+        {/* Header */}
+        <View style={styles.header}>
+          <View style={styles.headerLeft}>
+            <TouchableOpacity
+              style={styles.backButton}
+              onPress={() => goBackSafe(navigation, 'RoleSelection')}
+              accessibilityRole="button"
+              accessibilityLabel="Go back"
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            >
+              <Ionicons name="arrow-back" size={18} color={m.onSurface} />
+            </TouchableOpacity>
+            <Text style={styles.stepLabel}>Step 2 of 3</Text>
+          </View>
+          <TouchableOpacity
+            style={styles.signInHeaderButton}
+            onPress={signIn}
+            accessibilityRole="button"
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+          >
+            <Text style={styles.signInHeaderText}>Sign in</Text>
+          </TouchableOpacity>
+        </View>
 
-          <AnimatedInput
-            label="Phone Number"
-            value={phone}
-            error={phoneError}
-            placeholder={countryCode === 'NG' ? '080 1234 5678' : 'Phone number'}
-            onChangeText={(text: string) => {
-              setPhone(text);
-              setPhoneError(undefined);
-            }}
-            keyboardType="phone-pad"
-            autoComplete="tel"
-            isPhoneField
-            countrySelector={
+        {/* 3-Segment Progress Bar */}
+        <View style={styles.progressRow} accessibilityRole="progressbar">
+          {[0, 1, 2].map((i) => (
+            <View
+              key={i}
+              style={[styles.progressSegment, { backgroundColor: i < 1 ? m.primaryContainer : m.gray200 }]}
+            />
+          ))}
+        </View>
+
+        {/* Hero Heading */}
+        <View style={styles.hero}>
+          <Text style={styles.heroTitle}>{isBuyer ? 'Create your buyer account' : 'Create your account'}</Text>
+          <Text style={styles.heroSubtitle}>
+            {isBuyer
+              ? 'Shop verified sellers and track every order in one place.'
+              : 'Start managing your orders and daily settlements.'}
+          </Text>
+        </View>
+
+        {/* Form */}
+        <View style={styles.form} testID="signup-form">
+          {/* Full Name */}
+          <View style={styles.formGroup}>
+            <Text style={styles.label}>{isBuyer ? 'Full Name' : 'Business or Full Name'}</Text>
+            <View style={inputBoxStyle('fullName')}>
+              <Ionicons name="person-outline" size={18} color={m.onSurfaceVariant} style={styles.fieldIcon} />
+              <TextInput
+                style={inputStyle}
+                value={fullName}
+                onChangeText={(text) => { setFullName(text); setNameError(undefined); }}
+                onFocus={() => setFocusedField('fullName')}
+                onBlur={() => setFocusedField(null)}
+                placeholder={isBuyer ? 'Your full name' : 'Kano Textiles Ltd.'}
+                placeholderTextColor={m.onSurfaceVariant}
+                autoCapitalize="words"
+                autoCorrect={false}
+              />
+            </View>
+            {nameError ? <Text style={styles.errorText}>{nameError}</Text> : null}
+          </View>
+
+          {/* Phone Number */}
+          <View style={styles.formGroup}>
+            <Text style={styles.label}>Phone Number</Text>
+            <View style={inputBoxStyle('phone')}>
               <TouchableOpacity
-                style={styles.countryAdornment}
+                style={styles.countrySelector}
                 onPress={() => setCountryPickerVisible(true)}
                 activeOpacity={0.7}
                 accessibilityRole="button"
                 accessibilityLabel="Select country"
               >
-                <Text style={styles.countryFlag} maxFontSizeMultiplier={1.1}>{getEmojiFlag(countryCode)}</Text>
-                <Text style={styles.countryDial} maxFontSizeMultiplier={1.15}>+{dialCode}</Text>
-                <Ionicons name="chevron-down" size={scaleFont(12)} color={authTokens.colors.icon} />
+                <Text style={styles.countryText}>{getEmojiFlag(countryCode)} +{dialCode}</Text>
+                <Ionicons name="chevron-down" size={14} color={m.onSurfaceVariant} />
               </TouchableOpacity>
-            }
-          />
+              <View style={styles.countryDivider} />
+              <TextInput
+                style={[inputStyle, styles.tabular]}
+                value={phone}
+                onChangeText={(text) => { setPhone(text); setPhoneError(undefined); }}
+                onFocus={() => setFocusedField('phone')}
+                onBlur={() => setFocusedField(null)}
+                placeholder="080 1234 5678"
+                placeholderTextColor={m.onSurfaceVariant}
+                keyboardType="phone-pad"
+                autoComplete="tel"
+              />
+            </View>
+            {phoneError ? <Text style={styles.errorText}>{phoneError}</Text> : null}
+          </View>
 
-          <AgeAssuranceNotice countryCode={countryCode} />
+          {/* Email Address */}
+          <View style={styles.formGroup}>
+            <Text style={styles.label}>Email Address</Text>
+            <View style={inputBoxStyle('email')}>
+              <Ionicons name="mail-outline" size={18} color={m.onSurfaceVariant} style={styles.fieldIcon} />
+              <TextInput
+                style={inputStyle}
+                value={email}
+                onChangeText={(text) => { setEmail(text); setEmailError(undefined); }}
+                onFocus={() => setFocusedField('email')}
+                onBlur={() => setFocusedField(null)}
+                placeholder="name@business.ng"
+                placeholderTextColor={m.onSurfaceVariant}
+                keyboardType="email-address"
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="email"
+                textContentType="emailAddress"
+              />
+            </View>
+            {emailError ? <Text style={styles.errorText}>{emailError}</Text> : null}
+          </View>
 
-          <AnimatedInput
-            label="Email Address"
-            value={email}
-            error={emailError}
-            placeholder="name@business.ng"
-            onChangeText={(text: string) => {
-              setEmail(text);
-              setEmailError(undefined);
-            }}
-            keyboardType="email-address"
-            autoCapitalize="none"
-            autoComplete="email"
-            leftAdornment={
-              <View style={styles.fieldIcon}>
-                <Ionicons name="mail-outline" size={scaleFont(19)} color={authTokens.colors.icon} />
-              </View>
-            }
-          />
-
-          <AnimatedInput
-            label="Password"
-            value={password}
-            error={passwordError}
-            placeholder="Create a password"
-            maxLength={128}
-            onChangeText={(text: string) => {
-              setPassword(text);
-              setPasswordError(undefined);
-            }}
-            onFocus={() => setPasswordFocused(true)}
-            onBlur={() => setPasswordFocused(false)}
-            secureTextEntry={!showPassword}
-            autoCapitalize="none"
-            autoComplete="new-password"
-            leftAdornment={
-              <View style={styles.fieldIcon}>
-                <Ionicons name="lock-closed-outline" size={scaleFont(19)} color={authTokens.colors.icon} />
-              </View>
-            }
-            rightAdornment={
+          {/* Password */}
+          <View style={styles.formGroup}>
+            <Text style={styles.label}>Password</Text>
+            <View style={inputBoxStyle('password')}>
+              <Ionicons name="lock-closed-outline" size={18} color={m.onSurfaceVariant} style={styles.fieldIcon} />
+              <TextInput
+                style={[inputStyle, { paddingRight: 20 }]}
+                value={password}
+                onChangeText={(text) => { setPassword(text); setPasswordError(undefined); }}
+                onFocus={() => setFocusedField('password')}
+                onBlur={() => setFocusedField(null)}
+                placeholder="Create a password"
+                placeholderTextColor={m.onSurfaceVariant}
+                secureTextEntry={!showPassword}
+                autoCapitalize="none"
+                autoCorrect={false}
+                autoComplete="new-password"
+                maxLength={128}
+                textContentType="new-password"
+              />
               <TouchableOpacity
+                onPress={() => setShowPassword((v) => !v)}
                 accessibilityRole="button"
                 accessibilityLabel={showPassword ? 'Hide password' : 'Show password'}
-                onPress={() => setShowPassword((visible) => !visible)}
-                style={styles.eyeButton}
                 hitSlop={10}
               >
                 <Ionicons
                   name={showPassword ? 'eye-off-outline' : 'eye-outline'}
-                  size={scaleFont(17)}
-                  color={authTokens.colors.icon}
+                  size={18}
+                  color={m.onSurfaceVariant}
                 />
               </TouchableOpacity>
-            }
-          />
+            </View>
+            {passwordError ? <Text style={styles.errorText}>{passwordError}</Text> : null}
+            {(focusedField === 'password' || password.length > 0) && (
+              <View style={styles.passwordChecklist} accessibilityLabel="Password requirements">
+                <Text style={styles.passwordChecklistTitle} maxFontSizeMultiplier={1.15}>
+                  Password requirements
+                </Text>
+                {passwordChecks.map((check) => (
+                  <PasswordRequirementRow
+                    key={check.label}
+                    label={check.label}
+                    passed={check.passed}
+                    showStatus={password.length > 0}
+                    scaleFont={scaleFont}
+                  />
+                ))}
+              </View>
+            )}
+          </View>
 
-          {(passwordFocused || password.length > 0) && (
-            <Animated.View
-              style={styles.passwordChecklist}
-              accessibilityLabel="Password requirements"
-            >
-              <Text style={styles.passwordChecklistTitle} maxFontSizeMultiplier={1.15}>Password requirements</Text>
-              {passwordChecks.map((check) => (
-                <PasswordRequirementRow
-                  key={check.label}
-                  label={check.label}
-                  passed={check.passed}
-                  showStatus={password.length > 0}
-                  scaleFont={scaleFont}
-                />
-              ))}
-            </Animated.View>
-          )}
+          {/* Date of Birth */}
+          <View style={styles.formGroup}>
+            <Text style={styles.dobTitle}>Your date of birth</Text>
+            <Text style={styles.dobHint}>
+              We use this to apply age-appropriate protections. Enter the date as YYYY-MM-DD.
+            </Text>
+            <View style={inputBoxStyle('dob')}>
+              <TextInput
+                style={[inputStyle, styles.tabular]}
+                value={dateOfBirth}
+                onChangeText={(value) => {
+                  setDateOfBirth(value);
+                  setPolicyErrors((c) => ({ ...c, dateOfBirth: undefined }));
+                }}
+                onFocus={() => setFocusedField('dob')}
+                onBlur={() => setFocusedField(null)}
+                placeholder="YYYY-MM-DD"
+                placeholderTextColor={m.onSurfaceVariant}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="number-pad"
+              />
+            </View>
+            {policyErrors.dateOfBirth ? (
+              <Text style={styles.errorText}>{policyErrors.dateOfBirth}</Text>
+            ) : null}
+            <Text style={styles.dobHint}>
+              TradeFair applies extra protections for teens. Identity checks, if needed, are handled by
+              an external provider; we do not ask you to upload identity documents here.
+            </Text>
+          </View>
 
-          <AgePolicyFields
-            dateOfBirth={dateOfBirth}
-            onDateOfBirthChange={(value) => {
-              setDateOfBirth(value);
-              setPolicyErrors((current) => ({ ...current, dateOfBirth: undefined }));
-            }}
-            termsAccepted={acceptedTerms}
-            onTermsAcceptedChange={(value) => {
-              setAcceptedTerms(value);
-              setPolicyErrors((current) => ({ ...current, terms: undefined }));
-            }}
-            privacyAccepted={acceptedPrivacy}
-            onPrivacyAcceptedChange={(value) => {
-              setAcceptedPrivacy(value);
-              setPolicyErrors((current) => ({ ...current, privacy: undefined }));
-            }}
-            errors={policyErrors}
-            onOpenPolicy={openPolicy}
-          />
+          {/* Checkboxes */}
+          <View style={styles.checkboxGroup}>
+            <View style={styles.checkboxRow}>
+              <TouchableOpacity
+                onPress={() => {
+                  const next = !acceptedTerms;
+                  setAcceptedTerms(next);
+                  setPolicyErrors((c) => ({ ...c, terms: undefined }));
+                }}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: acceptedTerms }}
+                accessibilityLabel="Accept the Terms of Service"
+              >
+                <View style={[styles.checkbox, acceptedTerms && styles.checkboxOn]}>
+                  {acceptedTerms ? (
+                    <Ionicons name="checkmark" size={14} color={m.onPrimaryContainer} />
+                  ) : null}
+                </View>
+              </TouchableOpacity>
+              <Text style={styles.checkboxText}>
+                I accept the{' '}
+                <TouchableOpacity onPress={() => openPolicy('terms')}>
+                  <Text style={styles.checkboxLink}>Terms of Service</Text>
+                </TouchableOpacity>
+                .
+              </Text>
+            </View>
+            {policyErrors.terms ? <Text style={styles.errorText}>{policyErrors.terms}</Text> : null}
 
+            <View style={styles.checkboxRow}>
+              <TouchableOpacity
+                onPress={() => {
+                  const next = !acceptedPrivacy;
+                  setAcceptedPrivacy(next);
+                  setPolicyErrors((c) => ({ ...c, privacy: undefined }));
+                }}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: acceptedPrivacy }}
+                accessibilityLabel="Acknowledge the Privacy Policy"
+              >
+                <View style={[styles.checkbox, acceptedPrivacy && styles.checkboxOn]}>
+                  {acceptedPrivacy ? (
+                    <Ionicons name="checkmark" size={14} color={m.onPrimaryContainer} />
+                  ) : null}
+                </View>
+              </TouchableOpacity>
+              <Text style={styles.checkboxText}>
+                I acknowledge the{' '}
+                <TouchableOpacity onPress={() => openPolicy('privacy')}>
+                  <Text style={styles.checkboxLink}>Privacy Policy</Text>
+                </TouchableOpacity>
+                .
+              </Text>
+            </View>
+            {policyErrors.privacy ? <Text style={styles.errorText}>{policyErrors.privacy}</Text> : null}
+          </View>
+
+          {/* Create Account CTA */}
           <TouchableOpacity
-            style={[styles.primaryButton, loading && styles.disabled]}
+            style={[styles.cta, loading && styles.disabled]}
             onPress={handleSignup}
             disabled={loading}
-            activeOpacity={0.82}
+            activeOpacity={0.95}
             testID="signup-button"
           >
-            <Text style={styles.primaryButtonText} maxFontSizeMultiplier={1.15}>
-              {loading ? 'Creating account…' : 'Create Account'}
-            </Text>
+            <Text style={styles.ctaText}>{loading ? 'Creating account…' : 'Create Account'}</Text>
             {!loading && (
-              <Ionicons name="arrow-forward" size={scaleFont(18)} color={authTokens.colors.buttonPrimaryText} />
+              <Ionicons name="arrow-forward" size={18} color={m.onPrimaryContainer} />
             )}
           </TouchableOpacity>
 
+          {/* Social sign-up row */}
           <View style={styles.divider}>
             <View style={styles.dividerRule} />
-            <Text style={styles.dividerLabel} maxFontSizeMultiplier={1.2}>or sign up with</Text>
+            <Text style={styles.dividerLabel}>or sign up with</Text>
             <View style={styles.dividerRule} />
           </View>
 
@@ -488,8 +620,8 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
               disabled={oauthLoading !== null}
               activeOpacity={0.8}
             >
-              <GoogleLogo size={scaleFont(17)} />
-              <Text style={styles.socialText} maxFontSizeMultiplier={1.15}>
+              <GoogleLogo size={16} />
+              <Text style={styles.socialText}>
                 {oauthLoading === 'google' ? 'Connecting…' : 'Google'}
               </Text>
             </TouchableOpacity>
@@ -500,17 +632,56 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
                 disabled={oauthLoading !== null}
                 activeOpacity={0.8}
               >
-                <Ionicons name="logo-apple" size={scaleFont(17)} color={authTokens.colors.textPrimary} />
-                <Text style={styles.socialText} maxFontSizeMultiplier={1.15}>
+                <Ionicons name="logo-apple" size={16} color={m.onSurface} />
+                <Text style={styles.socialText}>
                   {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
                 </Text>
               </TouchableOpacity>
             ) : null}
           </View>
         </View>
-      </AuthLayout>
 
-      {/* Modal lives outside the form so it can't add an empty gap row */}
+        {/* Footer */}
+        <View style={styles.footer}>
+          <Text style={styles.footerText}>Already have an account? </Text>
+          <TouchableOpacity onPress={signIn} hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}>
+            <Text style={styles.footerLink}>Sign in</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {/* Success Bottom Sheet */}
+      <Modal visible={showSuccess} transparent animationType="slide" onRequestClose={browseHome}>
+        <TouchableOpacity
+          style={styles.overlay}
+          activeOpacity={1}
+          onPress={browseHome}
+        >
+          <TouchableOpacity
+            style={styles.sheet}
+            activeOpacity={1}
+            onPress={(e) => e.stopPropagation()}
+          >
+            <View style={styles.sheetCircle}>
+              <Ionicons name="checkmark" size={28} color={m.onPrimaryContainer} />
+            </View>
+            <Text style={styles.sheetTitle}>Successful!</Text>
+            <Text style={styles.sheetText}>
+              Your TradeFair account is created and ready for buying, selling, and services.
+            </Text>
+            <TouchableOpacity
+              style={styles.sheetCta}
+              onPress={browseHome}
+              activeOpacity={0.95}
+            >
+              <Text style={styles.ctaText}>Browse Home</Text>
+              <Ionicons name="arrow-forward" size={18} color={m.onPrimaryContainer} />
+            </TouchableOpacity>
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
+
+      {/* Country Picker */}
       <CountryPicker
         countryCode={countryCode}
         withFilter
@@ -532,90 +703,317 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
           fontSize: 17,
         }}
       />
-    </>
+    </View>
   );
 };
 
-const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
-  form: { gap: 20 },
+const styles = StyleSheet.create({
+  page: {
+    flex: 1,
+    backgroundColor: mockupPalette.pageBg,
+  },
+  container: {
+    flex: 1,
+    width: '100%',
+    maxWidth: 448,
+    alignSelf: 'center',
+    backgroundColor: mockupPalette.white,
+    paddingHorizontal: 20,
+    paddingTop: 20,
+    paddingBottom: 16,
+  },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  headerLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+  },
+  backButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 16,
+    backgroundColor: mockupPalette.white,
+    borderWidth: 1,
+    borderColor: mockupPalette.gray200,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepLabel: {
+    fontFamily: 'monospace',
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '500',
+    color: mockupPalette.primary,
+    fontVariant: ['tabular-nums'],
+  },
+  signInHeaderButton: {
+    borderRadius: 9999,
+    backgroundColor: mockupPalette.white,
+    borderWidth: 1,
+    borderColor: mockupPalette.gray200,
+    paddingHorizontal: 16,
+    paddingVertical: 6,
+  },
+  signInHeaderText: {
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '600',
+    color: mockupPalette.primary,
+  },
+  progressRow: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 20,
+  },
+  progressSegment: {
+    flex: 1,
+    height: 4,
+    borderRadius: 9999,
+  },
+  hero: {
+    gap: 8,
+    marginTop: 4,
+    marginBottom: 20,
+  },
+  heroTitle: {
+    fontFamily: fontFamily.headline,
+    fontSize: 28,
+    lineHeight: 34,
+    fontWeight: '700',
+    letterSpacing: -0.25,
+    color: mockupPalette.onSurface,
+  },
+  heroSubtitle: {
+    fontFamily: fontFamily.body,
+    fontSize: 15,
+    lineHeight: 22,
+    color: mockupPalette.onSurfaceVariant,
+  },
+  form: {
+    gap: 16,
+  },
+  formGroup: {
+    gap: 6,
+  },
+  label: {
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '600',
+    color: mockupPalette.onSurface,
+  },
+  fieldIcon: {
+    marginLeft: -4,
+  },
+  countrySelector: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingVertical: 0,
+    flexShrink: 0,
+  },
+  countryText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: mockupPalette.onSurface,
+    fontVariant: ['tabular-nums'],
+  },
+  countryDivider: {
+    width: 1,
+    height: 20,
+    backgroundColor: mockupPalette.gray200,
+    flexShrink: 0,
+  },
+  tabular: {
+    fontVariant: ['tabular-nums'],
+  },
+  errorText: {
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '600',
+    color: mockupPalette.error,
+    marginTop: 2,
+  },
   passwordChecklist: {
     gap: 8,
-    marginTop: -12,
+    marginTop: 8,
     padding: 12,
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: 1,
-    borderColor: authTokens.colors.border,
-    backgroundColor: authTokens.colors.background,
+    borderColor: mockupPalette.gray200,
+    backgroundColor: mockupPalette.gray50,
   },
   passwordChecklistTitle: {
-    color: authTokens.colors.textPrimary,
+    color: mockupPalette.onSurface,
     fontSize: 13,
     lineHeight: 18,
     fontWeight: '700',
     marginBottom: 2,
   },
   passwordCheckRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  passwordCheckText: {
+  passwordCheckText: { fontSize: 13, lineHeight: 18 },
+  passwordCheckTextNeutral: { color: mockupPalette.onSurfaceVariant },
+  passwordCheckTextPassed: { color: mockupPalette.primaryContainer },
+  passwordCheckTextFailed: { color: mockupPalette.error },
+  dobTitle: {
+    fontFamily: fontFamily.headline,
+    fontSize: 16,
+    lineHeight: 22,
+    fontWeight: '600',
+    color: mockupPalette.onSurface,
+  },
+  dobHint: {
+    marginTop: 0,
     fontSize: 13,
     lineHeight: 18,
+    color: mockupPalette.onSurfaceVariant,
   },
-  passwordCheckTextNeutral: { color: authTokens.colors.textSecondary },
-  passwordCheckTextPassed: { color: authTokens.colors.green },
-  passwordCheckTextFailed: { color: authTokens.colors.textError },
-  fieldIcon: { width: 44, alignItems: 'center', justifyContent: 'center' },
-  countryAdornment: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    alignSelf: 'stretch',
-    paddingHorizontal: 12,
-    borderRightWidth: 1,
-    borderRightColor: authTokens.colors.dividerLine,
+  checkboxGroup: {
+    gap: 12,
+    marginTop: 4,
   },
-  countryFlag: { fontSize: 18, lineHeight: 22 },
-  countryDial: {
-    color: authTokens.colors.textPrimary,
-    fontSize: 15,
-    fontWeight: '600',
-  },
-  eyeButton: {
-    width: 48,
-    alignSelf: 'stretch',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  primaryButton: {
-    minHeight: 54,
-    borderRadius: 12,
-    backgroundColor: authTokens.colors.buttonPrimary,
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 9,
-  },
-  primaryButtonText: { color: authTokens.colors.buttonPrimaryText, fontSize: 16, fontWeight: '700' },
-  disabled: { opacity: 0.65 },
-  divider: {
+  checkboxRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
   },
-  dividerRule: { flex: 1, height: 1, backgroundColor: authTokens.colors.dividerLine },
-  dividerLabel: { color: authTokens.colors.textSecondary, fontSize: 13 },
-  socialRow: { flexDirection: 'row', gap: 12 },
-  socialButton: {
+  checkbox: {
+    width: 20,
+    height: 20,
+    borderRadius: 4,
+    borderWidth: 1.5,
+    borderColor: mockupPalette.gray200,
+    backgroundColor: mockupPalette.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  checkboxOn: {
+    backgroundColor: mockupPalette.primaryContainer,
+    borderColor: mockupPalette.primaryContainer,
+  },
+  checkboxText: {
     flex: 1,
-    minHeight: 54,
-    borderWidth: 1,
-    borderColor: authTokens.colors.dividerLine,
-    borderRadius: 12,
-    backgroundColor: authTokens.colors.buttonSecondaryBg,
+    fontSize: 13,
+    lineHeight: 18,
+    color: mockupPalette.onSurface,
+  },
+  checkboxLink: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: mockupPalette.primary,
+    textDecorationLine: 'underline',
+  },
+  cta: {
+    width: '100%',
+    minHeight: 48,
+    borderRadius: 16,
+    backgroundColor: mockupPalette.primaryContainer,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 9,
+    gap: 8,
+    marginTop: 4,
   },
-  socialText: { color: authTokens.colors.textPrimary, fontSize: 16, fontWeight: '600' },
-  footerText: { color: authTokens.colors.textSecondary, fontSize: 15 },
-  footerLink: { color: authTokens.colors.textPrimary, fontSize: 15, fontWeight: '700' },
+  ctaText: {
+    color: mockupPalette.onPrimaryContainer,
+    fontSize: 15,
+    fontWeight: '600',
+    lineHeight: 20,
+  },
+  disabled: { opacity: 0.6 },
+  divider: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    marginTop: 20,
+  },
+  dividerRule: { flex: 1, height: 1, backgroundColor: mockupPalette.gray200 },
+  dividerLabel: { color: mockupPalette.onSurfaceVariant, fontSize: 13 },
+  socialRow: { flexDirection: 'row', gap: 12 },
+  socialButton: {
+    flex: 1,
+    minHeight: 48,
+    borderWidth: 1,
+    borderColor: mockupPalette.gray200,
+    borderRadius: 9999,
+    backgroundColor: mockupPalette.gray50,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+  },
+  socialText: { color: mockupPalette.onSurface, fontSize: 13, fontWeight: '600' },
+  footer: {
+    marginTop: 16,
+    paddingVertical: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'row',
+    borderTopWidth: 1,
+    borderTopColor: mockupPalette.gray200,
+  },
+  footerText: { color: mockupPalette.onSurfaceVariant, fontSize: 13 },
+  footerLink: { color: mockupPalette.onSurface, fontSize: 13, fontWeight: '600' },
+  // Success bottom sheet
+  overlay: {
+    flex: 1,
+    backgroundColor: 'rgba(17, 31, 20, 0.4)',
+    justifyContent: 'flex-end',
+  },
+  sheet: {
+    width: '100%',
+    maxWidth: 448,
+    alignSelf: 'center',
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    backgroundColor: mockupPalette.white,
+    borderTopWidth: 1,
+    borderTopColor: mockupPalette.gray200,
+    paddingHorizontal: 24,
+    paddingTop: 24,
+    paddingBottom: 32,
+    alignItems: 'center',
+    gap: 16,
+  },
+  sheetCircle: {
+    width: 64,
+    height: 64,
+    borderRadius: 9999,
+    backgroundColor: mockupPalette.primaryContainer,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetTitle: {
+    fontFamily: fontFamily.headline,
+    fontSize: 22,
+    lineHeight: 28,
+    fontWeight: '700',
+    color: mockupPalette.onSurface,
+    marginTop: 4,
+  },
+  sheetText: {
+    fontSize: 13,
+    lineHeight: 18,
+    color: mockupPalette.onSurfaceVariant,
+    maxWidth: 280,
+    textAlign: 'center',
+  },
+  sheetCta: {
+    width: '100%',
+    minHeight: 48,
+    borderRadius: 16,
+    backgroundColor: mockupPalette.primaryContainer,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 4,
+  },
 });
+
+export default SignupScreen;
