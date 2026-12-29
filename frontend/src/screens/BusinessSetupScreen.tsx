@@ -19,7 +19,7 @@
  */
 import React, { useMemo, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import {
   businessCategories, getStatesByCountry, lgaOptionsFor, shopPositions, shopPositionById, staffOptions,
@@ -45,6 +45,7 @@ const STEPS = 3;
 
 export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, onSkip }) => {
   const c = useTradeFairColors();
+  const insets = useSafeAreaInsets();
   const s = useMemo(() => makeStyles(c), [c]);
   const states = useMemo(() => getStatesByCountry('NG').map((state) => ({ label: state.name, value: state.code })), []);
   const categories = useMemo(() => businessCategories.map((item) => ({ label: item.label, value: item.id })), []);
@@ -136,7 +137,7 @@ export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, o
   return <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
     {/* Shared onboarding step header: TradeFair mark + step label, save/exit, progress bar. */}
     <View>
-      <View style={[s.header, { borderColor: c.divider }]}>
+      <View style={[s.header, { borderColor: c.divider, paddingTop: insets.top }]}>
         <View style={s.headerLeft}>
           <View style={[s.logoMark, { backgroundColor: c.primary }]}>
             <MaterialIcons name="storefront" size={16} color={c.onPrimary} />
@@ -145,7 +146,8 @@ export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, o
             {ready ? 'Workspace ready' : `Step ${STEP} of ${STEPS} · Merchant`}
           </Text>
         </View>
-        {!ready && <TouchableOpacity onPress={onSkip} accessibilityRole="button">
+        {!ready && <TouchableOpacity onPress={onSkip} accessibilityRole="button" accessibilityLabel="Skip setup"
+          style={[s.skipButton, { borderColor: c.divider }]} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
           <Text style={[typography.labelMd, { color: c.onSurfaceVariant }]}>Skip</Text>
         </TouchableOpacity>}
         {ready && <View style={s.headerButton} />}
@@ -257,6 +259,7 @@ function makeStyles(c: Colors) {
     center: { textAlign: 'center' },
     header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingHorizontal: 16, minHeight: 58, borderBottomWidth: StyleSheet.hairlineWidth },
     headerButton: { minWidth: 44, minHeight: 44, justifyContent: 'center' },
+    skipButton: { minWidth: 64, minHeight: 40, paddingHorizontal: 12, borderRadius: 20, alignItems: 'center', justifyContent: 'center', borderWidth: 1, backgroundColor: c.surface },
     headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
     logoMark: { width: 28, height: 28, borderRadius: 8, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
     stepLabel: { flex: 1, minWidth: 0 },
