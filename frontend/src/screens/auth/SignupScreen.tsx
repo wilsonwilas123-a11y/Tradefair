@@ -278,9 +278,15 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   }, [fullName, phone, email, password, passwordLength, validatePolicy, isBuyer]);
 
   const handleSignup = async () => {
+    // === SIGNUP DETECTOR: log every stage so the browser console (F12)
+    // shows exactly where the flow reaches and where it stops. ===
+    console.log('[SIGNUP] 1. Button pressed');
+
     if (loading) {
+      console.log('[SIGNUP] 2. SKIPPED — already loading');
       return;
     }
+    console.log('[SIGNUP] 2. Validation running');
     if (!validateSignup()) {
       // Policy errors (DOB / Terms / Privacy) render near the bottom of the
       // scroll area and can be missed, leaving the button looking unresponsive.
@@ -290,11 +296,13 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
       if (!isValidDateOfBirth(dateOfBirth)) missing.push('a valid date of birth');
       if (!acceptedTerms) missing.push('Terms of Service acceptance');
       if (!acceptedPrivacy) missing.push('Privacy Policy acceptance');
+      console.log('[SIGNUP] 3. VALIDATION FAILED — missing:', missing);
       if (missing.length > 0) {
         Alert.alert('Please complete the form', `Still needed: ${missing.join(', ')}.`);
       }
       return;
     }
+    console.log('[SIGNUP] 3. Validation PASSED');
 
     const normalizedName = fullName.trim();
     const normalizedPhone = phone.trim();
@@ -306,21 +314,29 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
         ? `+${dialCode}${digits.startsWith('0') ? digits.slice(1) : digits}`
         : digits;
 
+    const payload = {
+      fullName: normalizedName,
+      email: normalizedEmail,
+      phone: phoneToSend,
+      password,
+      countryCode,
+      ...policyPayload(),
+    };
+    console.log('[SIGNUP] 4. Sending to API — payload:', payload);
+
     setLoading(true);
+    console.log('[SIGNUP] 5. API call started (loading=true)');
     try {
-      await onSignup({
-        fullName: normalizedName,
-        email: normalizedEmail,
-        phone: phoneToSend,
-        password,
-        countryCode,
-        ...policyPayload(),
-      });
+      const result = await onSignup(payload);
+      console.log('[SIGNUP] 6. API call RESOLVED successfully', result);
       setShowSuccess(true);
+      console.log('[SIGNUP] 7. Success sheet shown');
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : 'Could not create your account.';
+      console.log('[SIGNUP] 6. API call REJECTED — error:', error, '| message:', message);
       Alert.alert('Signup failed', message);
     } finally {
+      console.log('[SIGNUP] 8. Loading reset (loading=false)');
       setLoading(false);
     }
   };
