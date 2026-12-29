@@ -137,12 +137,12 @@ export default function TeamInviteScreen({ businessId, onBack }: TeamInviteScree
 
   return (
     <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <TouchableOpacity onPress={onBack} accessibilityLabel="Back">
-          <Ionicons name="arrow-back" size={24} color={colors.onSurface} />
+      <View style={[styles.header, { borderColor: colors.outlineVariant }]}>
+        <TouchableOpacity onPress={onBack} accessibilityLabel="Back" style={[styles.roundBtn, { borderColor: colors.outlineVariant, backgroundColor: colors.surface }]}>
+          <Ionicons name="arrow-back" size={22} color={colors.onSurface} />
         </TouchableOpacity>
-        <Text style={styles.title}>Team Access</Text>
-        <View style={{ width: 24 }} />
+        <Text style={[styles.title, { flex: 1, minWidth: 0 }]} numberOfLines={1}>Team Access</Text>
+        <View style={{ width: 36 }} />
       </View>
 
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: 24 }}>
@@ -283,6 +283,7 @@ const useStyles = () => {
           borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.divider,
         },
         title: { fontSize: 19, fontWeight: '700', color: colors.onSurface },
+        roundBtn: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
         form: { padding: 20, gap: 8 },
         label: { fontSize: 14, fontWeight: '600', color: colors.onSurface, marginTop: 6 },
         input: {
