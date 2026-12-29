@@ -1,83 +1,122 @@
 /**
- * Palettes aligned to the Stitch design system export
- * (design/stitch_tradefair_platform_ui_ux_system_latest/.../tradefair_design_system.md):
- * deep emerald primary, deep charcoal text, warm amber accents, soft-mint
- * surfaces. Keys the app invented beyond the Stitch tokens (field, subtle,
- * divider, warning, brand/gold/coral aliases) map to the nearest Stitch
- * values. Typography still uses the installed fonts, not Stitch's
- * Wix Madefor Display / Instrument Sans — see docs notes in the beta PR.
+ * Palettes aligned to the TradeFair Electric Green & Obsidian/White design system:
+ * electric green primary (#00D96F / #43F688 / #006D35), deep forest obsidian dark
+ * surfaces (#0E1511), crisp white light surfaces (#FFFFFF), citrus gold (#FDE400),
+ * and coral-orange (#FC5B00) accents.
  */
 const common = {
-  brand: '#005F37', gold: '#B45309', coral: '#8B363D',
-  transparent: 'transparent', black: '#000000', white: '#FFFFFF',
+  brand: '#00D96F',
+  gold: '#FDE400',
+  coral: '#FC5B00',
+  transparent: 'transparent',
+  black: '#000000',
+  white: '#FFFFFF',
 };
 
 export const lightColors = {
   ...common,
-  primary: '#005F37', onPrimary: '#FFFFFF',
-  primaryContainer: '#0F7A4A', onPrimaryContainer: '#FFFFFF',
-  secondary: '#44664F', onSecondary: '#FFFFFF',
-  secondaryContainer: '#E8F4E8', onSecondaryContainer: '#143521',
-  tertiary: '#8B363D', onTertiary: '#FFFFFF',
-  tertiaryContainer: '#FFE6E6', onTertiaryContainer: '#5F131E',
-  background: '#FFFFFF', onBackground: '#181D19',
-  surface: '#FFFFFF', surfaceDim: '#EDF2EB', surfaceBright: '#FFFFFF',
-  field: '#FFFFFF', subtle: '#F2F8F4', divider: '#D5DDD6',
-  surfaceContainerLowest: '#FFFFFF', surfaceContainerLow: '#F3F8F4',
-  surfaceContainer: '#EAEFE8', surfaceContainerHigh: '#E2E8E1',
-  surfaceContainerHighest: '#D8DFD7', onSurface: '#181D19',
-  onSurfaceVariant: '#4B544D', outline: '#6F7A70', outlineVariant: '#D5DDD6',
-  inverseSurface: '#181D19', inverseOnSurface: '#F3F8F4', inversePrimary: '#7CD9A0',
-  success: '#0F7A4A', onSuccess: '#FFFFFF',
-  warning: '#B45309', onWarning: '#FFFFFF', warningContainer: '#FEF3C7',
-  onWarningContainer: '#78350F', error: '#BA1A1A', onError: '#FFFFFF',
-  errorContainer: '#FFDAD6', onErrorContainer: '#93000A',
+  primary: '#006D35',
+  onPrimary: '#FFFFFF',
+  primaryContainer: '#00D96F',
+  onPrimaryContainer: '#00210B',
+  secondary: '#6A5F00',
+  onSecondary: '#FFFFFF',
+  secondaryContainer: '#FDE400',
+  onSecondaryContainer: '#201C00',
+  tertiary: '#A73A00',
+  onTertiary: '#FFFFFF',
+  tertiaryContainer: '#FC5B00',
+  onTertiaryContainer: '#370E00',
+  background: '#FFFFFF',
+  onBackground: '#111F14',
+  surface: '#FFFFFF',
+  surfaceDim: '#F3F4F6',
+  surfaceBright: '#FFFFFF',
+  field: '#FFFFFF',
+  subtle: '#F9FAFB',
+  divider: '#E5E7EB',
+  surfaceContainerLowest: '#FFFFFF',
+  surfaceContainerLow: '#F9FAFB',
+  surfaceContainer: '#F3F4F6',
+  surfaceContainerHigh: '#E5E7EB',
+  surfaceContainerHighest: '#D1D5DB',
+  onSurface: '#111F14',
+  onSurfaceVariant: '#263428',
+  outline: '#536254',
+  outlineVariant: '#E5E7EB',
+  inverseSurface: '#161D19',
+  inverseOnSurface: '#EBF3EB',
+  inversePrimary: '#43F688',
+  success: '#00C564',
+  onSuccess: '#00210B',
+  warning: '#FDE400',
+  onWarning: '#201C00',
+  warningContainer: '#FEF3C7',
+  onWarningContainer: '#78350F',
+  error: '#BA1A1A',
+  onError: '#FFFFFF',
+  errorContainer: '#FFDAD6',
+  onErrorContainer: '#93000A',
 };
 
 export const darkColors: typeof lightColors = {
   ...common,
-  primary: '#7CD9A0', onPrimary: '#00391F',
-  primaryContainer: '#0F7A4A', onPrimaryContainer: '#FFFFFF',
-  secondary: '#AACFB4', onSecondary: '#153723',
-  secondaryContainer: '#2C4E39', onSecondaryContainer: '#D4FADD',
-  tertiary: '#FFB3B5', onTertiary: '#5F131E',
-  tertiaryContainer: '#AA4D54', onTertiaryContainer: '#FFE6E6',
-  background: '#101511', onBackground: '#DFE4DD',
-  field: '#262B27', subtle: '#181D19', divider: '#3F4941',
-  surface: '#101511', surfaceDim: '#0A0F0C', surfaceBright: '#262B27',
-  surfaceContainerLowest: '#0A0F0C', surfaceContainerLow: '#181D19',
-  surfaceContainer: '#1C211D', surfaceContainerHigh: '#262B27',
-  surfaceContainerHighest: '#313632', onSurface: '#DFE4DD',
-  onSurfaceVariant: '#BECABE', outline: '#88948A', outlineVariant: '#3F4941',
-  inverseSurface: '#DFE4DD', inverseOnSurface: '#181D19', inversePrimary: '#005F37',
-  success: '#7CD9A0', onSuccess: '#00391F',
-  warning: '#F5B544', onWarning: '#3B2503', warningContainer: '#FEF3C7',
-  onWarningContainer: '#78350F', error: '#FFB4AB', onError: '#690005',
-  errorContainer: '#93000A', onErrorContainer: '#FFDAD6',
+  primary: '#43F688',
+  onPrimary: '#003918',
+  primaryContainer: '#00D96F',
+  onPrimaryContainer: '#00210B',
+  secondary: '#FDE400',
+  onSecondary: '#201C00',
+  secondaryContainer: '#FDE400',
+  onSecondaryContainer: '#201C00',
+  tertiary: '#FF8C5E',
+  onTertiary: '#370E00',
+  tertiaryContainer: '#FC5B00',
+  onTertiaryContainer: '#370E00',
+  background: '#0E1511',
+  onBackground: '#EBF3EB',
+  field: '#161D19',
+  subtle: '#161D19',
+  divider: '#3C4A3D',
+  surface: '#0E1511',
+  surfaceDim: '#09100C',
+  surfaceBright: '#333B36',
+  surfaceContainerLowest: '#09100C',
+  surfaceContainerLow: '#161D19',
+  surfaceContainer: '#1A211D',
+  surfaceContainerHigh: '#242C27',
+  surfaceContainerHighest: '#2F3632',
+  onSurface: '#EBF3EB',
+  onSurfaceVariant: '#BACBBA',
+  outline: '#859585',
+  outlineVariant: '#3C4A3D',
+  inverseSurface: '#E5F5E3',
+  inverseOnSurface: '#111F14',
+  inversePrimary: '#006D35',
+  success: '#00C564',
+  onSuccess: '#00210B',
+  warning: '#FDE400',
+  onWarning: '#201C00',
+  warningContainer: '#FEF3C7',
+  onWarningContainer: '#78350F',
+  error: '#FFB4AB',
+  onError: '#690005',
+  errorContainer: '#93000A',
+  onErrorContainer: '#FFDAD6',
 };
 
 export type ColorToken = keyof typeof lightColors;
 export type TradeFairColors = typeof lightColors;
 
-/**
- * Which palette the app opens in. White (light) is the default — the Stitch
- * white-variant screens are the product's primary surface, and a phone set to
- * dark mode by its OS should not silently re-skin the whole marketplace. Dark
- * and System remain explicit choices the trader can make in Buyer Settings.
- */
 export type ThemePreference = 'light' | 'dark' | 'system';
 export const DEFAULT_THEME_PREFERENCE: ThemePreference = 'light';
 
-/** The static alias stays the light palette: with white as the default, the
- *  screens that still import it render the default theme correctly. New code
- *  should use `useTradeFairColors()` so an explicit Dark/System choice applies. */
 export const colors = lightColors;
 
 export function isThemePreference(value: unknown): value is ThemePreference {
   return value === 'light' || value === 'dark' || value === 'system';
 }
 
-/** Pure resolution, split out so the default can be unit-tested without a device. */
 export function resolveColors(
   preference: ThemePreference,
   systemIsDark: boolean,
