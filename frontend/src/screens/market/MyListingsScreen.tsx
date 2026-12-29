@@ -1,16 +1,16 @@
 /** The seller's side: choose which products buyers can see, and set wholesale prices. */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, FlatList, Image, ScrollView, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, FlatList, Image, ScrollView, StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
-import { useTradeFairColors } from '@theme';
+import { typography, useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { parseDecimalText, sanitizeDecimalText } from '@utils/input';
 import { apiService } from '../../services/api';
 import { takeFreshProductPhoto } from '../../utils/photos';
 import type { MarketListing, PriceTier, Product } from '../../services/api';
-import { Button, Header, styles } from './common';
+import { Button, styles } from './common';
 import { BusinessCalculator } from '../../components/common/BusinessCalculator';
 
 interface Row {
@@ -42,7 +42,13 @@ export const MyListingsScreen: React.FC<{ navigation: NavigationProp<any>; busin
 
   return (
     <SafeAreaView style={styles.safe}>
-      <Header title="Marketplace listings" onBack={() => navigation.goBack()} />
+      <View style={[mlStyles.topBar, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back" style={[mlStyles.roundBtn, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+          <MaterialIcons name="arrow-back" size={22} color={c.onSurface} />
+        </TouchableOpacity>
+        <Text style={[typography.titleLg, mlStyles.flex, { color: c.onSurface }]}>Marketplace listings</Text>
+        <View style={{ width: 36 }} />
+      </View>
       <FlatList
         data={rows ?? []}
         keyExtractor={(r) => r.product.id}
@@ -151,7 +157,13 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
 
   return (
     <SafeAreaView style={styles.safe}>
-      <Header title={product.name} onBack={() => navigation.goBack()} />
+      <View style={[mlStyles.topBar, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back" style={[mlStyles.roundBtn, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+          <MaterialIcons name="arrow-back" size={22} color={c.onSurface} />
+        </TouchableOpacity>
+        <Text style={[typography.titleLg, mlStyles.flex, { color: c.onSurface }]} numberOfLines={1}>{product.name}</Text>
+        <View style={{ width: 36 }} />
+      </View>
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
         <Text style={styles.muted}>
           Retail price:{' '}
@@ -243,3 +255,9 @@ export const ListingEditorScreen: React.FC<EditorProps> = ({ navigation, busines
     </SafeAreaView>
   );
 };
+
+const mlStyles = StyleSheet.create({
+  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+  roundBtn: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  flex: { flex: 1, minWidth: 0 },
+});
