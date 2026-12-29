@@ -14,6 +14,7 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StackActions } from '@react-navigation/native';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
 import CountryPicker, {
@@ -131,6 +132,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
   const { scaleFont } = useResponsive();
   const isBuyer = role === 'buyer';
   const m = mockupPalette;
+  const insets = useSafeAreaInsets();
 
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
@@ -397,7 +399,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
         {/* Header (fixed — does not scroll) */}
-        <View style={styles.header}>
+        <View style={[styles.header, { paddingTop: insets.top, paddingHorizontal: 12 }]}>
           <View style={styles.headerLeft}>
             <TouchableOpacity
               style={styles.backButton}
