@@ -12,6 +12,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { MaterialIcons } from '@expo/vector-icons';
 import type { NavigationProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
 import { apiService } from '../../services/api';
@@ -106,11 +107,11 @@ export const InsightsScreen: React.FC<Props> = ({ navigation, businessId }) => {
 
   return (
     <SafeAreaView style={s.safe}>
-      <View style={s.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityRole="button" accessibilityLabel="Go back">
-          <Text style={[typography.labelLg, { color: c.primary }]}>Back</Text>
+      <View style={[s.header, { borderColor: c.outlineVariant }]}>
+        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityRole="button" accessibilityLabel="Go back" style={[s.roundBtn, { borderColor: c.outlineVariant, backgroundColor: c.surface }]}>
+          <MaterialIcons name="arrow-back" size={22} color={c.onSurface} />
         </TouchableOpacity>
-        <Text accessibilityRole="header" style={[typography.titleLg, { color: c.onSurface }]}>Insights</Text>
+        <Text accessibilityRole="header" style={[typography.titleLg, s.flex, { color: c.onSurface }]}>Insights</Text>
         <View style={s.spacer} />
       </View>
       <View style={s.tabRow}>
@@ -278,7 +279,8 @@ const makeStyles = (c: ReturnType<typeof useTradeFairColors>) =>
   StyleSheet.create({
     safe: { flex: 1, backgroundColor: c.background },
     center: { padding: 24, alignItems: 'center', justifyContent: 'center' },
-    header: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16 },
+    header: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth },
+    roundBtn: { width: 36, height: 36, borderRadius: 18, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
     spacer: { width: 40 },
     tabRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 16, paddingBottom: 8 },
     tab: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: c.divider },
