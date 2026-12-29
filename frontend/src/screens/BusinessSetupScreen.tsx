@@ -22,7 +22,7 @@ import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { MaterialIcons } from '@expo/vector-icons';
 import {
-  businessCategories, getStatesByCountry, lgaOptionsFor, shopPositions, shopPositionById, staffOptions,
+  businessCategories, countries, getStatesByCountry, lgaOptionsFor, shopPositions, shopPositionById, staffOptions,
 } from '@constants/business-data';
 import { typography, useTradeFairColors } from '@theme';
 import { SelectField } from '../components/common/SelectField';
@@ -47,7 +47,18 @@ export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, o
   const c = useTradeFairColors();
   const insets = useSafeAreaInsets();
   const s = useMemo(() => makeStyles(c), [c]);
-  const states = useMemo(() => getStatesByCountry('NG').map((state) => ({ label: state.name, value: state.code })), []);
+  const [country, setCountry] = useState('NG');
+  // Country drives the state list, the LGA/area suggestions, and the currency/timezone sent to the backend.
+  const countryOptions = useMemo(() => countries.map((c) => ({ label: c.name, value: c.code })), []);
+  const states = useMemo(
+    () => (country ? getStatesByCountry(country).map((state) => ({ label: state.name, value: state.code })) : []),
+    [country],
+  );
+  const countryConfig: Record<string, { currency: string; timezone: string }> = {
+    NG: { currency: 'NGN', timezone: 'Africa/Lagos' },
+    GH: { currency: 'GHS', timezone: 'Africa/Accra' },
+    KE: { currency: 'KES', timezone: 'Africa/Nairobi' },
+  };
   const categories = useMemo(() => businessCategories.map((item) => ({ label: item.label, value: item.id })), []);
   const staff = useMemo(() => staffOptions.map((item) => ({ label: item.label, value: item.id })), []);
 
@@ -79,6 +90,7 @@ export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, o
     if (name.trim().length < 2) return 'Add your business or storefront name.';
     if (!category) return 'Pick the category that fits closest — buyers search by it.';
     if (!model) return 'Say how you sell: retail, wholesale or both.';
+    if (!country) return 'Choose your country.';
     if (!state) return 'Choose your state.';
     if (!lga.trim()) return 'Add your LGA or area.';
     if (!chosen) return 'Choose where the shop sits: inside a market, on a street or along a road.';
@@ -100,11 +112,11 @@ export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, o
         businessName: name.trim(),
         category,
         businessType: model,
-        country: 'NG',
+        country,
         state,
         city: lga.trim(),
-        currency: 'NGN',
-        timezone: 'Africa/Lagos',
+        currency: countryConfig[country]?.currency ?? 'NGN',
+        timezone: countryConfig[country]?.timezone ?? 'Africa/Lagos',
         // Re-checked rather than trusted from `validate()`: TypeScript narrows a `const` only inside
         // the block that tested it, and a fallback here would silently send a position the trader
         // never chose. `validate` already refuses this case, so the branch is unreachable in practice.
@@ -192,15 +204,19 @@ export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, o
         <View style={s.chips}>{([['retailer', 'Retail'], ['wholesaler', 'Wholesale'], ['both', 'Both']] as const).map(([value, label]) =>
           chip(label, model === value, () => setModel(value)))}</View>
 
-        <View style={s.twoUp}>
-          <SelectField label="State" value={state} options={states} placeholder="Select state"
-            sheetTitle="State" required style={s.twoUpCell}
-            onValueChange={(next) => { setState(next); setLga(''); }} />
-          <ShopLocationField label="LGA / Area" value={lga} onChangeText={setLga} kind="area"
-            state={state || undefined} localOptions={lgas} placeholder={state ? 'e.g. Ikeja' : 'Pick a state first'}
-            required helper={lgas.length ? `Lists the ${lgas.length} official LGAs in ${state}, or type your area.`
-              : `${state || 'This area'} has no list yet — type the LGA or area you are known by.`} />
-        </View>
+        <SelectField label="Country" value={country} options={countryOptions} placeholder="Select country"
+          sheetTitle="Country" required
+          onValueChange={(next) => { setCountry(next); setState(''); setLga(''); }} />
+
+        <SelectField label="State" value={state} options={states} placeholder={country ? 'Select state' : 'Pick a country first'}
+          sheetTitle="State" required
+          helper={!country ? 'Choose your country to see its states and regions.' : undefined}
+          onValueChange={(next) => { setState(next); setLga(''); }} />
+
+        <ShopLocationField label="LGA / Area" value={lga} onChangeText={setLga} kind="area"
+          state={state || undefined} localOptions={lgas} placeholder={state ? 'e.g. Ikeja' : 'Pick a state first'}
+          required helper={lgas.length ? `Lists the ${lgas.length} areas in ${state}, or type your own.`
+            : `${state || 'This area'} has no list yet — type the LGA or area you are known by.`} />
 
         <Text style={[typography.labelLg, { color: c.onSurface }]}>Shop position *</Text>
         <View style={s.chips}>{shopPositions.map((option) =>

@@ -187,12 +187,92 @@ export const nigerianLgas: Record<string, string[]> = {
     'Kaduna South', 'Kagarko', 'Kajuru', 'Kaura', 'Kauru', 'Kubau', 'Kudan', 'Lere', 'Makarfi',
     'Sabon Gari', 'Sanga', 'Soba', 'Zangon Kataf', 'Zaria',
   ],
+  Kano: [
+    'Bichi', 'Bunkure', 'Dala', 'Dambatta', 'Danbatta', 'Fagge', 'Gwale', 'Kibiyo', 'Kiru',
+    'Kumbotso', 'Kano Municipal', 'Nassarawa', 'Rano', 'Shawara', 'Sumaila', 'Tarauni', 'Tsanyawa',
+    'Warawa', 'Bebeji', 'Rimin Gado', 'Kirrir', 'Tudun Wada', 'Bompai',
+  ],
+  Rivers: [
+    'Aboh-Mbaise', 'Ahoada-East', 'Ahoada-West', 'Bonny', 'Degema', 'Eleme', 'Etche', 'Gokana',
+    'Ikwerre', 'Khana', 'Obio-Akpor', 'Ogba-Egbema-Ndoni', 'Okrika', 'Onicha', 'Port Harcourt',
+    'Eleme', 'Ikwere', 'Omuku', 'Asari-Toru', 'Emuhia',
+  ],
+  Oyo: [
+    'Akinyele', 'Afijio', 'Atigbo', 'Egbeda', 'Ibadan North', 'Ibadan North-East', 'Ibadan North-West',
+    'Ibadan South-East', 'Ibadan South-West', 'Ibarapa Central', 'Ibarapa East', 'Ibarapa North',
+    'Iwaloye', 'Kajola', 'Lagelu', 'Oluyole', 'Ona-Ara', 'Orelope', 'Oyo', 'Saki',
+  ],
+  Ogun: [
+    'Abeokuta North', 'Abeokuta South', 'Ado-Odo/Ota', 'Agbado', 'Egbado North', 'Egbado South',
+    'Ewekoro', 'Ifo', 'Ijebu-East', 'Ijebu-North', 'Ijebu-Ode', 'Ijebu-Ife', 'Ipokia', 'Obafemi-Owode',
+    'Odeda', 'Ota', 'Sagamu', 'Yewa North', 'Yewa South', 'Owu',
+  ],
+  Anambra: [
+    'Aguata', 'Anambra East', 'Anambra West', 'Ayamelum', 'Dunukofia', 'Ekwusigo', 'Idemili North',
+    'Idemili South', 'Ihiala', 'Njikoka', 'Ogbaru', 'Onitsha North', 'Onitsha South', 'Orumba North',
+    'Orumba South', 'Oyi', 'Awka North', 'Awka South', 'Ekwuluoba', 'Nnewi North', 'Nnewi South',
+  ],
+  Delta: [
+    'Aniocha-North', 'Aniocha-South', 'Asaba', 'Bomadi', 'Burutu', 'Ethiope-East', 'Ethiope-West',
+    'Ika-North-East', 'Ika-South', 'Isoko-North', 'Isoko-South', 'Ndokwa-East', 'Ndokwa-West',
+    'Oshimili-North', 'Oshimili-South', 'Patani', 'Ughelli-North', 'Ughelli-South', 'Uvwie',
+    'Warri-North', 'Warri-South', 'Warri-South-West',
+  ],
+  Edo: [
+    'Akoko-Edo', 'Benin-City', 'Egor', 'Esan-Middle', 'Esan-North', 'Esan-South', 'Etsako-East',
+    'Etsako-Middle', 'Etsako-West', 'Igueben', 'Ikpoba-Okha', 'Owan-East', 'Owan-West', 'Ovia-North-East',
+    'Ovia-South-West', 'Oredo', 'Uhunmwonde', 'Uzen',
+  ],
 };
 
-/** The LGA names for a state, or an empty array meaning "let the trader type it". */
+/**
+ * Ghana districts by region (the "LGA / area" equivalent for Ghana). Regions match
+ * `ghanaRegions`; districts are the administrative areas a trader would name.
+ */
+export const ghanaDistricts: Record<string, string[]> = {
+  'Greater Accra': [
+    'Accra Metropolitan', 'Tema Metropolitan', 'Ashaiman Municipal', 'Adenta Municipal', 'Ga West Municipal',
+    'Ga South Municipal', 'Ga North Municipal', 'Ga Central Municipal', 'Ga East Municipal', 'Ga West Municipal',
+    'Ledzokuku Municipal', 'Krowor Municipal', 'La Nkwantanang-Madina Municipal', 'Ashiedu Keteke Sub-Metropolitan',
+  ],
+  Ashanti: [
+    'Kumasi Metropolitan', 'Asokwa Municipal', 'Kwadaso Municipal', 'Old Tafo Municipal', 'Suame Municipal',
+    'Oforikrom Municipal', 'Ahinsakae Municipal', 'Amansie West Municipal', 'Amansie Central Municipal',
+    'Bekwai Municipal', 'Obuasi Municipal', 'Ejisu Municipal',
+  ],
+  Western: [
+    'Twifo/Ati Morkwa District', 'Wassa Amenfi East Municipal', 'Wassa Amenfi West Municipal', 'Wassa Fomena District',
+    'Aowin District', 'Suaman District', 'Bosome Freho District', 'Axim Municipal', 'Nzema East Municipal',
+    'Shama District', 'Essimin District', 'Wasa Amenfi Central Municipal',
+  ],
+};
+
+/**
+ * Kenya sub-counties by county (the "LGA / area" equivalent for Kenya). Counties match
+ * `kenyaCounties`; sub-counties are the administrative areas a trader would name.
+ */
+export const kenyaSubCounties: Record<string, string[]> = {
+  Nairobi: [
+    'Nairobi East', 'Nairobi West', 'Nairobi Central', 'Nairobi North', 'Nairobi South', 'Kasarani',
+    'Ruaraka', 'Embakasi', 'Makadara', 'Roysambu', 'Westlands', 'Kibera',
+  ],
+  Mombasa: [
+    'Mombasa Island', 'Changamwe', 'Bamburi', 'Likoni', 'Mtaa', 'Old Town', 'Nyeri', 'Tudor',
+    'Port Reitz', 'Kisauni', 'Shauri Mombasa',
+  ],
+  Kisumu: [
+    'Kisumu Central', 'Kisumu East', 'Kisumu West', 'Nyanza', 'Homa Bay', 'Migori', 'Kisii',
+    'Bondo', 'Siaya', 'Ramisi', 'Ahero', 'Ndhiwa',
+  ],
+};
+
+/** The LGA / area names for a state or region, across every country's dataset. */
 export function lgaOptionsFor(state: string | null | undefined): string[] {
   if (!state) return [];
-  return nigerianLgas[state] ?? [];
+  if (nigerianLgas[state]) return nigerianLgas[state];
+  if (ghanaDistricts[state]) return ghanaDistricts[state];
+  if (kenyaSubCounties[state]) return kenyaSubCounties[state];
+  return [];
 }
 
 /** The position record for an id, or undefined. Keeps the screen from indexing the array by guess. */
