@@ -166,7 +166,8 @@ Installed.
 
   1. Edit $AI_DIR/.env — TRADEFAIR_API_BASE_URL must be the real API over https (or loopback on this box).
   2. sudo systemctl restart tradefair-ai
-  3. curl http://127.0.0.1:$AI_PORT/health
+  3. curl http://127.0.0.1:$AI_PORT/health        (expect {"status":"ok"} and nothing else)
+     Provider detail: curl -H "X-TradeFair-Service-Key: <AI_SERVICE_SHARED_SECRET>" http://127.0.0.1:$AI_PORT/health/details
 
 The service listens on $AI_HOST only. Put it behind your existing reverse proxy with TLS if the app reaches it
 from another machine — it forwards bearer tokens, so plain http across a network is not acceptable.

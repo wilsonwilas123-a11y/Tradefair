@@ -104,9 +104,11 @@ services:
       AI_HOST: 0.0.0.0
       AI_PORT: "8100"
       AI_SERVICE_SHARED_SECRET: ${AI_SERVICE_SHARED_SECRET:?AI_SERVICE_SHARED_SECRET must be set}
+    # Required, not optional. The service refuses to start without TRADEFAIR_API_BASE_URL, LM_STUDIO_BASE_URL,
+    # LM_STUDIO_MODEL and OLLAMA_BASE_URL. Copy ai_service/.env.example to deploy/ai.env and fill it in.
+    # deploy/ai.env holds provider keys, so it is git-ignored. Do not commit it.
     env_file:
-      - path: ./ai.env
-        required: false
+      - ./ai.env
     volumes:
       - ai-models:/var/lib/tradefair-ai/models
     networks:

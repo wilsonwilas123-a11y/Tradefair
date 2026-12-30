@@ -113,6 +113,16 @@ All verification uses constant-time comparison.
 - **AI service** (`ai_service/main.py`): every route except `/health` requires
   `X-TradeFair-Service-Key`, compared in constant time. The shared secret is required at startup
   and an empty value is rejected.
+  - `GET /health` is unauthenticated and returns only `{"status":"ok"}`. It calls no other service.
+  - `GET /health/details` returns provider cooldowns, key counts and voice stats. It requires the service key
+    and returns 403 `service_auth_required` without it. No caller depends on the detail: the Dockerfile
+    healthcheck only needs a 200, and `setup.sh` and the README are updated.
+  - Provider keys reach the service through `deploy/ai.env` (git-ignored). The service refuses to start
+    without `TRADEFAIR_API_BASE_URL`, `LM_STUDIO_BASE_URL`, `LM_STUDIO_MODEL` and `OLLAMA_BASE_URL`.
+    `ai_service/.env.example` lists them.
+  - Outbound: the service calls cloud model APIs over HTTPS, Google Gemini among them
+    (`generativelanguage.googleapis.com`). The `ai` network therefore has outbound access. See the decision in
+    open item 5.
 - **Network isolation** (`deploy/docker-compose.prod.yml`, `ai_service/Dockerfile`):
   - The `ai` service has **no `ports:`, no `expose:`, and no `EXPOSE` in its Dockerfile**. Nothing on the
     host or the public edge can reach it.
@@ -120,11 +130,36 @@ All verification uses constant-time comparison.
     service at `http://ai:8100`. `nginx` stays on the default network and cannot resolve or reach the AI service.
   - The service key stays required on the internal network. Isolation is the primary control and the key is
     defence in depth, so a compromised neighbour still cannot call the service freely.
-  - Verification: `deploy/verify_ai_isolation.sh` runs on the Docker host. From a container on the default
-    network it attempts a TCP connect to `ai:8100` by name and by IP. Both must fail at connect, before any HTTP
-    or key check. A positive control from the `ai` network must succeed, so a stopped service cannot pass by
-    accident. The static guards in `tests/test_ai_service_isolation.py` run in CI and stop the port
-    from being published again.
+  - `internal: true` is deliberately **not** set on the `ai` network. The service needs outbound HTTPS to cloud
+    model APIs, and `internal: true` would block it. Isolation comes from the absence of published ports and
+    of any other member, not from blocking egress.
+  - Verification: `deploy/verify_ai_isolation.sh` runs on the Docker host. It checks four things (see
+    "Live verification" below): no host port, TCP connect failure from the default network by name and by IP,
+    the `/health` and `/health/details` behaviour inside the container, and outbound HTTPS to Gemini.
+    The static guards in `backend/tests/test_ai_service_isolation.py` run with the backend suite and stop the
+    port from being published again.
+
+### Live verification (run on the Docker host)
+
+```bash
+cd /path/to/Tradefair
+docker compose -f deploy/docker-compose.prod.yml up -d --build
+bash deploy/verify_ai_isolation.sh
+```
+
+The script runs the individual checks below. Container names are `deploy-ai-1`, `deploy-app-1` and so on,
+unless `COMPOSE_PROJECT_NAME` is set.
+
+| Check | Command | Expected |
+|---|---|---|
+| Liveness payload | `docker compose -f deploy/docker-compose.prod.yml exec -T ai curl -fsS http://127.0.0.1:8100/health` | `{"status":"ok"}` |
+| Details refuse without key | `... exec -T ai sh -c 'curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8100/health/details'` | `403` |
+| Details answer with key | `... exec -T ai sh -c 'curl -s -o /dev/null -w "%{http_code}" -H "X-TradeFair-Service-Key: $AI_SERVICE_SHARED_SECRET" http://127.0.0.1:8100/health/details'` | `200` |
+| Gemini outbound HTTPS | `... exec -T ai sh -c 'curl -sS -o /dev/null -w "%{http_code}" https://generativelanguage.googleapis.com/v1beta/openai/models'` | `401` or `403` without a key. `000` means the path is broken |
+| No host port | `curl -m 3 http://127.0.0.1:8100/health` on the host | connection refused |
+| Not reachable from default network | `docker run --rm --network deploy_default alpine:3.20 nc -z -w 3 ai 8100` | non-zero exit (no route) |
+
+The service key is read inside the container, so the command does not print it.
 
 ## 8. Production startup guards (`create_app`)
 
@@ -174,14 +209,18 @@ These are known and not fixed. Each needs a decision or a larger change.
 4. **Payout routes:** decided and gated as in section 3a. Remaining work is an operator check that the
    step-up request limiter is on Redis in the deployed environment (production startup already requires
    `REDIS_URL`).
-5. **AI service network isolation:** the configuration is in place (section 7). It is **not yet verified
-   live**. Docker was not available in the environment where this was written, so
-   `deploy/verify_ai_isolation.sh` has not been run. Run it on the Docker host before relying on it.
-   Also not decided: `internal: true` on the `ai` network is not set, because it would also cut the AI
-   service's outbound route to any model server it reaches on the host. Decide whether that route is needed.
-6. **AI service `/health` is unauthenticated.** It returns provider state (cooldowns, key counts) and is
-   used by the Docker healthcheck. It is no longer reachable from outside the private network, which limits
-   the exposure. Still open: either trim the response to `status` only, or require the service key for detail.
+5. **AI service network isolation:** the configuration is in place (section 7). Decided: `internal: true`
+   stays **off** on the `ai` network, because the service needs outbound HTTPS to Gemini and other cloud model
+   APIs. **Not yet verified live.** Docker was not available in the environment where this was written, so
+   `deploy/verify_ai_isolation.sh` has not been run on a Docker host. Run it before relying on the isolation.
+   What was run instead: the AI service app under uvicorn on localhost, which confirmed the `/health` and
+   `/health/details` behaviour in code, and the AI service test suite (262 passed). Outbound Gemini HTTPS could
+   not be tested from the sandbox, which allows only GitHub, npm and PyPI.
+6. **AI service `/health` is trimmed (fixed in code).** `/health` returns only `{"status":"ok"}`. Provider state
+   moved to `/health/details`, which requires the service key. Still open: the `ai` container's `ai.env` must
+   set `TRADEFAIR_API_BASE_URL` to a reachable backend. The config refuses plain HTTP to any non-loopback host
+   unless `AI_ALLOW_INSECURE_HTTP=true`. Reaching the backend as `http://app:8000/api/v1` on the private network
+   needs that flag. Setting it is an operator decision, not a default.
 7. **Not verified live:** cross-origin reads of `X-TF-Server-Time` and `X-Step-Up-Required`,
    real-device WebView behaviour, admin cross-origin behaviour, and a screen-reader pass.
 8. **Operational setup:** `REDIS_URL`, `AUDIT_LOG_PUBLIC_KEY`, `CORS_ALLOWED_ORIGINS` and a

@@ -59,3 +59,17 @@ def test_dockerfile_does_not_expose_or_publish_the_port():
     code_lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
     assert not any(ln.lstrip().startswith("EXPOSE") for ln in code_lines), "no EXPOSE in the Dockerfile"
     assert "-p 127.0.0.1:8100" not in text, "the docs must not show a host port mapping"
+
+
+def test_ai_service_config_file_is_required_not_optional():
+    # The service refuses to start without its config. An optional env_file would let the stack come up with
+    # no endpoints and fail later, so the file is required.
+    env_file = _compose()["services"]["ai"]["env_file"]
+    assert env_file == ["./ai.env"], env_file
+
+
+def test_health_details_path_is_not_a_public_route_on_the_edge():
+    # nginx must not forward the AI service's detail route. The AI service is not upstream of nginx at all,
+    # but pin it so a later proxy block cannot expose /health/details without the key.
+    nginx = (ROOT / "deploy" / "nginx.conf").read_text()
+    assert "8100" not in nginx and "ai:" not in nginx

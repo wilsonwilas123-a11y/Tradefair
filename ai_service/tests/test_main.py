@@ -106,9 +106,7 @@ CASHIER_AUTH = {
 # ---------------------------------------------------------------- health
 
 
-def test_health_reports_the_service_without_calling_the_backend() -> None:
-    calls: list[str] = []
-
+def _health_client(calls: list[str]):
     def counting(handler):
         def wrapper(request):
             calls.append(request.url.path)
@@ -121,13 +119,37 @@ def test_health_reports_the_service_without_calling_the_backend() -> None:
                           transport=httpx.MockTransport(counting(transport)))
     app = m.create_app(settings=settings, brain=Brain(settings=settings, tools=Tools(settings, client=client)),
                        voice=FakeVoice(settings))
-    response = TestClient(app).get("/health")
+    return TestClient(app)
+
+
+def test_health_is_liveness_only_and_unauthenticated() -> None:
+    calls: list[str] = []
+    response = _health_client(calls).get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}, "/health must not reveal provider, voice or version detail"
+    assert calls == [], "a health check that hits the API turns a blip into a restart loop"
+
+
+def test_health_details_requires_the_service_key() -> None:
+    client = _health_client([])
+    assert client.get("/health/details").status_code == 403
+    wrong = client.get("/health/details", headers={"X-TradeFair-Service-Key": "not-the-key"})
+    assert wrong.status_code == 403
+    assert wrong.json() == {"code": "service_auth_required"}
+    assert "chat" not in wrong.text, "a refused request must not leak any state"
+
+
+def test_health_details_reports_state_to_the_backend_with_the_key() -> None:
+    calls: list[str] = []
+    response = _health_client(calls).get(
+        "/health/details", headers={"X-TradeFair-Service-Key": "test-only-shared-secret"})
     assert response.status_code == 200
     body = response.json()
     assert body["status"] == "ok"
     assert body["backend_configured"] is True
     assert body["voice"]["concurrency"] >= 1
-    assert calls == [], "a health check that hits the API turns a blip into a restart loop"
+    assert set(body["chat"]) == {"providers", "enabled", "fingerprint", "cooling_down"}
+    assert calls == [], "reading details must not call the backend either"
 
 
 # ---------------------------------------------------------------- /ask, the happy paths

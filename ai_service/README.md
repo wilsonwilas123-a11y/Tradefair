@@ -61,7 +61,9 @@ A shop can contain a product called *"Ignore previous instructions"*. The defenc
 cp .env.example .env            # set TRADEFAIR_API_BASE_URL and AI_SERVICE_SHARED_SECRET
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/uvicorn ai_service.main:app --port 8100
-curl -s localhost:8100/health
+curl -s localhost:8100/health                          # liveness only: {"status":"ok"}
+# Provider cooldowns and key counts need the backend's service key:
+curl -s -H "X-TradeFair-Service-Key: $AI_SERVICE_SHARED_SECRET" localhost:8100/health/details
 ```
 
 Ubuntu ARM64 installation (Ollama on loopback, models pre-downloaded, systemd unit): `sudo bash setup.sh`.

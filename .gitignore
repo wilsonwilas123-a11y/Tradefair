@@ -15,6 +15,7 @@ venv/
 !.env.prod.example
 !.env.staging.example
 deploy/app.env
+deploy/ai.env
 deploy/certs/
 deploy/jwt-keyset/
 

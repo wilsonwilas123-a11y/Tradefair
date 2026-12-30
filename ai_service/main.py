@@ -1,4 +1,4 @@
-"""The HTTP surface: POST /ask, POST /voice-ask, GET /health.
+"""The HTTP surface: POST /ask, POST /voice-ask, GET /health (liveness only), GET /health/details (service key).
 
 Two invariants hold this file together.
 
@@ -151,6 +151,14 @@ class ChatIn(BaseModel):
 
 
 class HealthOut(BaseModel):
+    """Liveness only: the one thing the unauthenticated /health route returns."""
+
+    status: str
+
+
+class HealthDetailsOut(BaseModel):
+    """Operator detail: provider cooldowns and key counts. Served only at /health/details, behind the service key."""
+
     status: str
     service: str
     version: str
@@ -869,12 +877,26 @@ def create_app(
 
     @app.get("/health", response_model=HealthOut)
     def health() -> HealthOut:
-        """Liveness for systemd and Docker. Deliberately does not call the backend.
+        """Liveness for systemd and Docker. Unauthenticated, and returns nothing but `status`.
 
-        A health check that depends on another service turns a backend hiccup into a restart loop, and a service
-        that restarts and then re-downloads a whisper model is a worse outage than the one it started from.
+        It does not call the backend. A health check that depends on another service turns a backend hiccup
+        into a restart loop, and a service that restarts and then re-downloads a whisper model is a worse outage
+        than the one it started from. Provider state is detail, not liveness, so it lives at /health/details.
         """
-        return HealthOut(
+        return HealthOut(status="ok")
+
+    @app.get("/health/details", response_model=HealthDetailsOut)
+    def health_details(request: Request) -> Any:
+        """Provider cooldowns, key counts and voice stats. Requires the backend's service key.
+
+        Without the key this returns 403 and no state. It uses the same check as every other backend-only route,
+        so a caller on the private network that is not the backend cannot see which providers are cooling down.
+        """
+        try:
+            require_service_key(request)
+        except AuthError:
+            return JSONResponse(status_code=403, content={"code": "service_auth_required"})
+        return HealthDetailsOut(
             status="ok",
             service=SERVICE_NAME,
             version=settings.version,

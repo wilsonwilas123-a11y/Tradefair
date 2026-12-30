@@ -256,8 +256,12 @@ def test_streaming_reports_a_total_failure_inside_the_stream() -> None:
     assert "providers_unavailable" in response.text
 
 
-def test_health_tells_an_operator_whether_chat_can_run() -> None:
-    body = build_chat_client(StubRouter()).get("/health").json()
+def test_health_details_tells_an_operator_whether_chat_can_run() -> None:
+    """Chat state is operator detail: it lives at /health/details behind the service key, not on /health."""
+    key = {"X-TradeFair-Service-Key": "test-only-shared-secret"}
+    client = build_chat_client(StubRouter())
+    assert client.get("/health").json() == {"status": "ok"}
+    body = client.get("/health/details", headers=key).json()
     assert body["chat"]["enabled"] is True
     assert body["chat"]["providers"] == 1
     assert set(body["chat"]) == {"providers", "enabled", "fingerprint", "cooling_down"}
