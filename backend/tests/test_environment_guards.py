@@ -115,6 +115,12 @@ def test_production_publishes_no_docs_or_openapi(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("SECRET_KEY", "p" * 48)
     monkeypatch.setenv("JWT_ALLOW_HS256_LEGACY", "false")
+    # Production also refuses to start without shared state, an audit key and real CORS origins
+    # (see create_app). Supply them so this test reaches the docs assertion.
+    monkeypatch.setenv("REDIS_URL", "redis://cache.internal:6379/0")
+    monkeypatch.setenv("AUDIT_LOG_PUBLIC_KEY", "ab" * 32)
+    monkeypatch.setenv("PAYMENTS_DEV_PROVIDER", "false")
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", '["https://app.tradefair.ng"]')
     get_settings.cache_clear()
     reset_keyset_cache()
     try:

@@ -41,6 +41,7 @@ from datetime import datetime
 import hashlib
 import hmac
 import json
+import secrets
 from typing import Any
 import uuid
 
@@ -116,7 +117,17 @@ class LocalDevelopmentProvider(PaymentProvider):
                 "No payment provider is configured. Set PAYMENTS_DEV_PROVIDER=true for "
                 "local work, or add a real adapter in app/core/payments.py."
             )
-        self._secret = (settings.PAYMENTS_WEBHOOK_SECRET or "dev-only-payments-secret").encode()
+        # The dev provider only runs in local environments. Staging is refused as well, since
+        # a known signing key there would let anyone forge payment webhooks.
+        from app.core.config import LOCAL_ENVIRONMENTS
+        if settings.APP_ENV.lower() not in LOCAL_ENVIRONMENTS:
+            raise PaymentProviderNotConfigured(
+                f"The local development payment provider cannot run in {settings.APP_ENV!r}. "
+                "Only local, test and development environments may use it."
+            )
+        # Never a known constant. Without a configured secret, a random per-process key is used,
+        # so webhooks signed by anyone else are rejected.
+        self._secret = (settings.PAYMENTS_WEBHOOK_SECRET or secrets.token_hex(32)).encode()
         self._pending: dict[str, dict[str, Any]] = {}
 
     async def create_checkout(self, *, user_id: str, plan_key: str, amount_minor: int | None,

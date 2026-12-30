@@ -270,8 +270,15 @@ class Settings(BaseSettings):
     # --forwarded-allow-ips=<proxy cidr>`, which sets request.client for us.
     TRUST_PROXY_HEADERS: bool = False
 
-    # Shared rate-limit storage (falls back to in-process when unset)
+    # Shared rate-limit storage (falls back to in-process when unset). In production
+    # the in-process fallback is refused at startup: each worker would keep its own
+    # lockouts, rate limits and step-up attempts, and they would reset on restart.
     REDIS_URL: str | None = None
+
+    # Origins allowed to call the API from a browser. The defaults are the local dev
+    # servers only. Production must list its real origins here, and create_app refuses
+    # to start if a localhost origin is still present.
+    CORS_ALLOWED_ORIGINS: list[str] = ["http://localhost:3000", "http://localhost:8081"]
 
     # --- Request signing ("the lock") ---------------------------------------
     # Every request the signed-in app sends carries an HMAC signature made with

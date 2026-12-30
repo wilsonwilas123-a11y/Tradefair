@@ -180,6 +180,27 @@ def create_app() -> FastAPI:
                 "ever minted with HS256 here, so the window grants nothing and lets a "
                 "leaked SECRET_KEY mint tokens that survive RS256 key rotation."
             )
+        # Shared state. Lockouts, rate limits, step-up attempts and the PoW climb live in
+        # KV. Without REDIS_URL each worker keeps its own copy and it resets on restart.
+        if not settings.REDIS_URL:
+            raise RuntimeError(
+                "REDIS_URL must be set in production: the in-process fallback gives each worker "
+                "its own rate limits, lockouts and step-up attempts."
+            )
+        # The audit log is encrypted to a public key. Without it the audit writer cannot run,
+        # so refuse to start rather than fail on the first audited action.
+        if settings.AUDIT_LOG_MODE == "asymmetric" and not settings.AUDIT_LOG_PUBLIC_KEY:
+            raise RuntimeError(
+                "AUDIT_LOG_PUBLIC_KEY must be set in production (AUDIT_LOG_MODE=asymmetric)."
+            )
+        if settings.PAYMENTS_DEV_PROVIDER:
+            raise RuntimeError("PAYMENTS_DEV_PROVIDER must be false in production.")
+        if not settings.CORS_ALLOWED_ORIGINS or any(
+            "localhost" in origin or "127.0.0.1" in origin for origin in settings.CORS_ALLOWED_ORIGINS
+        ):
+            raise RuntimeError(
+                "CORS_ALLOWED_ORIGINS must list the production app origins, with no localhost entries."
+            )
         # A production process must not mint a throwaway keyset at boot: the key
         # would vanish on restart and every token issued with it would become
         # unverifiable. Mount a keyset instead (see docs/KEY_MANAGEMENT.md).
@@ -260,7 +281,7 @@ def create_app() -> FastAPI:
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:3000", "http://localhost:8081"],
+        allow_origins=list(settings.CORS_ALLOWED_ORIGINS),
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
