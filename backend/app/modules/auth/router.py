@@ -79,6 +79,9 @@ from app.core.age_policy import (
 from app.core.entitlements import evaluate as evaluate_entitlements
 from app.core.time import utc_now
 from app.modules.auth.service import (
+    clear_login_failures,
+    lookup_login_user,
+    record_failed_password,
     authenticate_oauth_user,
     authenticate_user,
     complete_age_policy,
@@ -191,6 +194,43 @@ async def register(
     return await register_user(db, payload, ip_address=ip)
 
 
+# Tools and libraries that a person never signs in with. A browser or the app sends a real browser
+# user agent (or the platform's HTTP stack); these markers mean a script is driving the request.
+_AUTOMATION_UA_MARKERS = (
+    "headless", "python-requests", "python-httpx", "aiohttp", "curl/", "wget/", "go-http-client",
+    "postmanruntime", "httpie", "scrapy",
+)
+
+
+def _account_locked() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_423_LOCKED,
+        detail={
+            "code": "account_locked",
+            "message": "Your account is locked after too many wrong passwords. "
+                       "Use Forgot password to reset it and sign in again.",
+        },
+    )
+
+
+def _challenge_required() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail={"code": "challenge_required", "message": "Complete the security check to continue."},
+    )
+
+
+async def _looks_automated(request: Request, ip: str | None) -> bool:
+    """True when this sign-in should carry a solved maze. Ordinary people never trip this:
+    a missing user agent or a tool's user agent, or an address already failing many sign-ins."""
+    ua = (request.headers.get("user-agent") or "").strip().lower()
+    if not ua or any(marker in ua for marker in _AUTOMATION_UA_MARKERS):
+        return True
+    if ip and await maze_depth.ip_depth(ip) >= get_settings().LOGIN_PUZZLE_IP_FAILURES:
+        return True
+    return False
+
+
 @router.post("/login", response_model=TokenResponse)
 async def login(
     payload: LoginRequest,
@@ -201,6 +241,13 @@ async def login(
     identifier = payload.phone_or_email.strip()
     identifier_type = resolve_identifier_type(identifier, payload.identifier_type)
     rate_key = login_rate_key(identifier, identifier_type, payload.country_code)
+
+    # A real account locked after LOGIN_MAX_FAILED_ATTEMPTS wrong passwords stays locked until a password
+    # reset. Checked before the throttle so a locked account always gets the lock message.
+    known_user = await lookup_login_user(db, identifier, identifier_type, payload.country_code)
+    known_user_id = known_user.id if known_user is not None else None
+    if known_user is not None and known_user.login_locked_at is not None:
+        raise _account_locked()
 
     # Per-identifier lockout survives IP rotation. Redis holds it when configured;
     # otherwise the database does, so it is still shared and survives restarts.
@@ -215,7 +262,9 @@ async def login(
         )
     else:
         locked_for = await throttle.retry_after(db, id_key)
-    if locked_for:
+    # The generic throttle guards identifiers that are not real accounts. A real account is governed by its
+    # persistent lock (until a password reset), so a reset must not be undone by a leftover 15-minute block.
+    if locked_for and known_user is None:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many failed attempts. Please try again later.",
@@ -272,14 +321,12 @@ async def login(
 
     # Layer 2: every sign-in needs a solved maze from this server (single-use).
     # The token carries its trust tier (visual or accessible), signed at issue time.
+    # The maze is shown only to requests that look automated. An ordinary person never sees it.
+    # A refused check does not count as a password failure, because no password was checked.
     challenge_trust = await challenge_core.redeem_challenge(
         get_kv(), payload.challenge_token, payload.fingerprint_id)
-    if maze_puzzle.challenge_enforced() and challenge_trust is None:
-        await _count_failed_attempt(count_ip=False)
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Sign-in check missing or expired. Complete the maze check and try again.",
-        )
+    if maze_puzzle.challenge_enforced() and challenge_trust is None and await _looks_automated(request, ip):
+        raise _challenge_required()
 
     refusal = await enforce_pow(
         request, db,
@@ -300,6 +347,16 @@ async def login(
         if exc.status_code == status.HTTP_401_UNAUTHORIZED:
             await db.rollback()
             await _count_failed_attempt()
+            if known_user_id is not None:
+                left = await record_failed_password(db, known_user_id)
+                if left is None:
+                    raise _account_locked() from exc
+                noun = "try" if left == 1 else "tries"
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail={"code": "invalid_password",
+                            "message": f"Incorrect password. {left} {noun} left."},
+                ) from exc
             if challenge_trust == challenge_core.TRUST_ACCESSIBLE:
                 trust_log.info("trust_tier=%s result=fail reason=signin_rejected session=-",
                                challenge_core.TRUST_ACCESSIBLE)
@@ -312,6 +369,8 @@ async def login(
     if ip:
         await ip_blocker.record_success(db, ip)
     await maze_depth.clear_account_depth(rate_key)  # a success resets THIS account only
+    if known_user_id is not None:
+        await clear_login_failures(db, known_user_id)
     if challenge_trust == challenge_core.TRUST_ACCESSIBLE:
         # The session opened with trust tier "accessible": limited until a step-up.
         trust_log.info("trust_tier=%s result=pass session=%s", challenge_core.TRUST_ACCESSIBLE,

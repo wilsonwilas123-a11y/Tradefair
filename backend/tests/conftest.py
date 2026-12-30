@@ -48,6 +48,17 @@ async def reset_rate_limiters() -> None:
     reset_kv()
 
 
+@pytest.fixture(autouse=True)
+def fresh_depth_store() -> Generator[None, None, None]:
+    """Per-address and per-account failure depth is process-wide. Without a reset, failures from one test
+    count against every later test that signs in from the same test address (127.0.0.1)."""
+    from app.core import maze_depth
+
+    maze_depth.reset_depth_store()
+    yield
+    maze_depth.reset_depth_store()
+
+
 @pytest.fixture(autouse=True, scope="session")
 def shared_test_keyset(tmp_path_factory) -> Generator[str, None, None]:
     """One throwaway RS256 keyset for the whole run, outside the repository.

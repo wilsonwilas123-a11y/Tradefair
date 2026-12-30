@@ -35,6 +35,17 @@ OTP_REQUEST = "/api/v1/auth/phone/request-otp"
 OTP_VERIFY = "/api/v1/auth/phone/verify-otp"
 LOCKOUT_DETAIL = "Too many failed attempts. Please try again later."
 
+def _no_background_pow(monkeypatch) -> None:
+    """Depth 3+ asks sign-in for a background proof-of-work. The app solves it silently. These tests are about
+    the account lock, so the proof-of-work check is stubbed for them."""
+    from app.modules.auth import router as auth_router
+
+    async def _none(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(auth_router, "enforce_pow", _none)
+
+
 
 def _phone(n: int) -> str:
     return f"0803907{n:04d}"
@@ -68,39 +79,41 @@ async def _verify_otp(client, token: str, phone: str, code: str):
 # ------------------------------------------------------------------- login ----
 
 
-async def test_login_locks_at_exactly_five_failures_and_refuses_correct_password(client) -> None:
+async def test_login_locks_at_exactly_five_failures_and_refuses_correct_password(client, monkeypatch) -> None:
+    _no_background_pow(monkeypatch)
     user = await register_verified(client, phone=_phone(1), email="s7-lock@e.ng")
     identifier = "s7-lock@e.ng"
 
-    for attempt in range(1, 6):
+    for attempt in range(1, 5):
         resp = await _login(client, identifier, "WrongPassword999")
         assert resp.status_code == 401, f"attempt {attempt} -> {resp.status_code} {resp.text}"
+        assert resp.json()["detail"]["code"] == "invalid_password"
 
-    sixth = await _login(client, identifier, "WrongPassword999")
-    assert sixth.status_code == 429, sixth.text
-    assert sixth.json()["detail"] == LOCKOUT_DETAIL
-    assert int(sixth.headers.get("retry-after", "0")) > 0
+    # The fifth wrong password locks the account until a password reset.
+    fifth = await _login(client, identifier, "WrongPassword999")
+    assert fifth.status_code == 423, fifth.text
+    assert fifth.json()["detail"]["code"] == "account_locked"
 
     # Locked means locked: the genuine password is not even checked.
     correct = await _login(client, identifier, PASSWORD)
-    assert correct.status_code == 429, correct.text
+    assert correct.status_code == 423, correct.text
 
 
-async def test_login_lockout_expires_and_counter_restarts(client, monkeypatch) -> None:
+async def test_account_lock_does_not_expire_with_time(client, monkeypatch) -> None:
+    """A real account's lock is not a timer. Waiting does not unlock it; only a password reset does."""
+    _no_background_pow(monkeypatch)
     monkeypatch.setattr(get_settings(), "LOGIN_LOCKOUT_SECONDS", 3)
     user = await register_verified(client, phone=_phone(2), email="s7-unlock@e.ng")
     identifier = "s7-unlock@e.ng"
 
-    for _ in range(5):
+    for _ in range(4):
         assert (await _login(client, identifier, "WrongPassword999")).status_code == 401
-    assert (await _login(client, identifier, PASSWORD)).status_code == 429
+    assert (await _login(client, identifier, "WrongPassword999")).status_code == 423
+    assert (await _login(client, identifier, PASSWORD)).status_code == 423
 
-    await asyncio.sleep(3.4)  # the lockout window passes
-    # The lockout itself has expired (no 429). Account depth is still 5 for its
-    # 15-minute window (layer 5), so the sign-in needs a proof-of-work claim: a
-    # plain password is refused, as designed.
+    await asyncio.sleep(3.4)  # longer than the old lockout window
     after = await _login(client, identifier, PASSWORD)
-    assert after.status_code == 401 and after.json().get("code") == "request_signature_invalid"
+    assert after.status_code == 423, after.text
 
 
 async def test_ip_blocked_after_ten_failures_across_identifiers(client) -> None:

@@ -246,6 +246,9 @@ class Settings(BaseSettings):
     UPLOAD_DIR: str = "./uploads"
     LOGIN_MAX_FAILED_ATTEMPTS: int = 5
     LOGIN_LOCKOUT_SECONDS: int = 900
+    # Sign-in failures from one address (across accounts) before the maze is required for that address.
+    # The maze is otherwise shown only to requests that look automated (see auth/router.py).
+    LOGIN_PUZZLE_IP_FAILURES: int = 20
 
     # SMS gateway: Termii by default, or any generic webhook via SMS_PROVIDER_URL
     SMS_PROVIDER: str = "termii"

@@ -125,8 +125,13 @@ async def test_login_failure_gives_no_existence_oracle_in_shape_or_work(client, 
 
     for resp in (known, unknown_email, unknown_phone):
         assert resp.status_code == 401, resp.text
-    # Same words, and the same amount of hashing work behind them.
-    assert unknown_email.json() == known.json() == unknown_phone.json()
+    # The same amount of hashing work behind every answer is the protection that stays.
+    # The words differ by design: a real account reports its tries left so the person can
+    # correct a typo, and an unknown identifier cannot. That makes the account's existence
+    # visible through the message. This is the accepted cost of the tries-left feature
+    # (see docs/SECURITY_ARCHITECTURE.md, login lock).
+    assert unknown_email.json() == unknown_phone.json() == {"detail": "Invalid credentials."}
+    assert known.json()["detail"]["code"] == "invalid_password"
     assert known_work == 1, "wrong password on a real account: exactly one verification"
     assert unknown_email_work == 1, "unknown account must burn the same dummy verification"
     assert unknown_phone_work == 1

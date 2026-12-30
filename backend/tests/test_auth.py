@@ -257,7 +257,11 @@ async def test_password_is_case_sensitive(client: AsyncClient) -> None:
         json={"phone_or_email": "08031234567", "password": "strongpassword123"},
     )
     assert wrong_case.status_code == 401
-    assert wrong_case.json()["detail"] == "Invalid credentials."
+    # A real account reports tries left (the login lock); the password itself is still judged case-sensitively.
+    assert wrong_case.json()["detail"] == {
+        "code": "invalid_password",
+        "message": "Incorrect password. 4 tries left.",
+    }
 
     right_case = await client.post(
         "/api/v1/auth/login",

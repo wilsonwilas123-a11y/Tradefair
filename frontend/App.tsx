@@ -453,7 +453,9 @@ function AppContent(): React.JSX.Element {
       // The server said no. Whatever this device remembered about that password is now wrong, so it goes:
       // keeping it would let someone open the app offline with a password the account no longer uses.
       await forgetVerifier();
-      throw new Error(response.error || 'Login failed');
+      // Keep the server's code (invalid_password, account_locked) so the screen can show the right message.
+      const detailCode = (response.detail as { code?: string } | undefined)?.code;
+      throw Object.assign(new Error(response.error || 'Login failed'), { code: detailCode });
     }
   };
 

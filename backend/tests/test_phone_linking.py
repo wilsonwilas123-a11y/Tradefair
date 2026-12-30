@@ -11,6 +11,17 @@ from app.modules.auth.models import User
 PASSWORD = "StrongPassword123"
 SessionFactory = async_sessionmaker[AsyncSession]
 
+def _no_background_pow(monkeypatch) -> None:
+    """Depth 3+ asks sign-in for a background proof-of-work. The app solves it silently. These tests are about
+    the account lock, so the proof-of-work check is stubbed for them."""
+    from app.modules.auth import router as auth_router
+
+    async def _none(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(auth_router, "enforce_pow", _none)
+
+
 
 async def _register(
     client: AsyncClient,
@@ -267,30 +278,37 @@ async def test_phone_endpoints_require_authentication(client: AsyncClient) -> No
 
 
 async def test_login_identifier_lockout_survives_identifier_change(
-    client: AsyncClient,
+    client: AsyncClient, monkeypatch,
 ) -> None:
+    _no_background_pow(monkeypatch)
     await _register(client, phone="08012340000", email="locked@example.com")
 
-    for _ in range(5):
+    for _ in range(4):
         failed = await client.post(
             "/api/v1/auth/login",
             json={"phone_or_email": "locked@example.com", "password": "WrongPass123"},
         )
         assert failed.status_code == 401
+    fifth = await client.post(
+        "/api/v1/auth/login",
+        json={"phone_or_email": "locked@example.com", "password": "WrongPass123"},
+    )
+    assert fifth.status_code == 423, fifth.text
 
     locked = await client.post(
         "/api/v1/auth/login",
         json={"phone_or_email": "locked@example.com", "password": PASSWORD},
     )
-    assert locked.status_code == 429
-    assert locked.headers.get("Retry-After") is not None
+    # A real account locks at the 5th wrong password until a password reset (423, not a timed 429).
+    assert locked.status_code == 423, locked.text
+    assert locked.json()["detail"]["code"] == "account_locked"
 
-    # The same account can still sign in with its phone number.
+    # The lock belongs to the account, not to the identifier: the phone number is refused too.
     by_phone = await client.post(
         "/api/v1/auth/login",
         json={"phone_or_email": "08012340000", "password": PASSWORD},
     )
-    assert by_phone.status_code == 200, by_phone.text
+    assert by_phone.status_code == 423, by_phone.text
 
 
 async def test_business_name_errors_do_not_reveal_existence(

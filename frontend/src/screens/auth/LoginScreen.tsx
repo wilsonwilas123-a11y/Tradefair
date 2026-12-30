@@ -44,6 +44,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [password, setPassword] = useState('');
   const [identifierError, setIdentifierError] = useState<string | undefined>(undefined);
   const [passwordError, setPasswordError] = useState<string | undefined>(undefined);
+  // Set when the account is locked after too many wrong passwords. It stays until the identifier changes
+  // or a sign-in succeeds, so a locked person keeps seeing why, with Forgot password beside the field.
+  const [lockedNotice, setLockedNotice] = useState<string | undefined>(undefined);
   const [countryCode, setCountryCode] = useState<CountryCode>('NG');
   const [dialCode, setDialCode] = useState('234');
   const [countryPickerVisible, setCountryPickerVisible] = useState(false);
@@ -139,7 +142,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
         showPowTimeoutAlert(() => { void handleLogin(); });
         return;
       }
+      // The server's own codes: a wrong password shows tries left under the field; a lock shows its notice.
+      const code = (error as { code?: string } | null)?.code;
       const message = error instanceof Error ? error.message : 'Check your details and try again.';
+      if (code === 'account_locked') {
+        setLockedNotice(message);
+        return;
+      }
+      if (code === 'invalid_password') {
+        setPasswordError(message);
+        return;
+      }
       Alert.alert('Login failed', message);
     } finally {
       setLoading(false);
@@ -203,6 +216,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             placeholder={identifierPlaceholder}
             onChangeText={(text: string) => {
               setIdentifier(text);
+              setLockedNotice(undefined);
               if (mode !== 'business_name') setMode(text.includes('@') ? 'email' : 'phone');
               setIdentifierError(undefined);
             }}
@@ -266,7 +280,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <Text style={styles.forgotText}>Forgot password?</Text>
             </TouchableOpacity>}
             value={password}
-            error={passwordError}
+            error={passwordError ?? lockedNotice}
             placeholder="Enter your password"
             onChangeText={(text: string) => {
               setPassword(text);

@@ -91,6 +91,10 @@ class User(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         DateTime(timezone=True), nullable=True
     )
     password_reset_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # Wrong-password count for password sign-in. Reset on success and on a completed password reset.
+    failed_login_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # Set when the count reaches LOGIN_MAX_FAILED_ATTEMPTS. Cleared only by a completed password reset.
+    login_locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # OAuth provider fields
     google_id: Mapped[str | None] = mapped_column(String(255), unique=True, index=True, nullable=True)

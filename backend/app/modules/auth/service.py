@@ -695,6 +695,52 @@ async def request_password_reset(
     )
 
 
+async def lookup_login_user(
+    db: AsyncSession, identifier: str, identifier_type: str | None, country_code: str | None = None,
+) -> User | None:
+    """The account a sign-in identifier points at, or None. Used for the per-account lock only.
+
+    Normalises the identifier the same way the password path does, so a phone typed as ``08012340000``
+    finds the same account as ``+2348012340000``. Without this the lock check misses that account.
+    """
+    itype = resolve_identifier_type(identifier.strip(), identifier_type)
+    lookup = identifier.strip()
+    if itype == "email":
+        lookup = lookup.lower()
+    elif itype == "phone":
+        try:
+            lookup = normalize_phone(lookup, country_code or "NG")
+        except ValueError:
+            pass
+    return await _find_user_by_identifier(db, lookup, itype)
+
+
+async def record_failed_password(db: AsyncSession, user_id) -> int | None:
+    """One wrong password for a real account. Returns tries left, or None if this failure locks the account."""
+    user = await db.get(User, user_id)
+    if user is None:
+        return None
+    if user.login_locked_at is not None:
+        return None
+    user.failed_login_count = (user.failed_login_count or 0) + 1
+    limit = get_settings().LOGIN_MAX_FAILED_ATTEMPTS
+    if user.failed_login_count >= limit:
+        user.login_locked_at = utc_now()
+        await db.commit()
+        logger.info("account locked after %d failed sign-ins for user %s", user.failed_login_count, user_id)
+        return None
+    await db.commit()
+    return limit - user.failed_login_count
+
+
+async def clear_login_failures(db: AsyncSession, user_id) -> None:
+    """A successful password sign-in resets the count (a locked account never reaches this point)."""
+    user = await db.get(User, user_id)
+    if user is not None and user.failed_login_count:
+        user.failed_login_count = 0
+        await db.commit()
+
+
 async def confirm_password_reset(
     db: AsyncSession,
     payload: PasswordResetConfirm,
@@ -759,6 +805,9 @@ async def confirm_password_reset(
     user.password_reset_hash = None
     user.password_reset_expires_at = None
     user.password_reset_attempts = 0
+    # A completed reset is the only way out of a login lock, by design.
+    user.failed_login_count = 0
+    user.login_locked_at = None
     revoked = await revoke_all_sessions(db, user.id)  # commits
     logger.info("password reset completed for user %s (%d sessions revoked)", user.id, revoked)
     return PasswordResetConfirmResponse(

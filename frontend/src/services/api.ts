@@ -332,6 +332,13 @@ export interface ProfileUpdate {
 
 export type LoginIdentifierType = 'phone' | 'email' | 'business_name';
 
+/** True when the server asked for the maze check before it would check the password. */
+function isChallengeRequired(error: unknown): boolean {
+  if (!axios.isAxiosError(error)) return false;
+  const detail = (error.response?.data as any)?.detail;
+  return error.response?.status === 403 && detail?.code === 'challenge_required';
+}
+
 export interface LoginCredentials {
   identifier: string;
   password: string;
@@ -1500,25 +1507,34 @@ class APIService {
 
   async login(credentials: LoginCredentials): Promise<APIResponse<AuthResponse>> {
     try {
-      const powHeaders = await this.powHeaderFor(
-        credentials.identifier, credentials.identifierType, credentials.countryCode,
-      );
-      // Layer 2: every sign-in carries a maze check that a person solved in this session.
-      const challenge = credentials.challenge ?? await requestChallenge(API_BASE_URL);
-      if (!challenge) {
-        return {
-          success: false,
-          error: 'Complete the security check to sign in.',
-        };
-      }
-      const response = await this.client.post('/auth/login', {
+      const body = {
         phone_or_email: credentials.identifier,
         password: credentials.password,
         identifier_type: credentials.identifierType,
         ...(credentials.countryCode ? { country_code: credentials.countryCode } : {}),
-        challenge_token: challenge.challenge_token,
-        fingerprint_id: challenge.fingerprint_id,
-      }, { headers: powHeaders });
+      };
+      // People sign in without ever seeing the maze. The server asks for it only when the request looks
+      // automated (challenge_required). Then the app shows the maze once and retries with the solved token.
+      const send = async (challenge: ChallengeResult | null) => {
+        const powHeaders = await this.powHeaderFor(
+          credentials.identifier, credentials.identifierType, credentials.countryCode,
+        );
+        return this.client.post('/auth/login', {
+          ...body,
+          ...(challenge ? { challenge_token: challenge.challenge_token, fingerprint_id: challenge.fingerprint_id } : {}),
+        }, { headers: powHeaders });
+      };
+      let response;
+      try {
+        response = await send(credentials.challenge ?? null);
+      } catch (error) {
+        if (!isChallengeRequired(error)) throw error;
+        const challenge = await requestChallenge(API_BASE_URL);
+        if (!challenge) {
+          return { success: false, error: 'Complete the security check to sign in.' };
+        }
+        response = await send(challenge);
+      }
 
       await this.saveAuth(response.data);
 

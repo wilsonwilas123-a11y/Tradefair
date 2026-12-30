@@ -28,8 +28,8 @@ Related: `SECURITY_AND_SCALING.md` (rationale and measurements), `MAZE_TRIP_POLI
 | Legacy HS256 | `core/config.py` | `JWT_ALLOW_HS256_LEGACY` must be false in production (enforced at startup) |
 | Keyset | `core/keys.py` | Production must load a mounted keyset (enforced). Rotated keys kept 30 days |
 | Sessions | `modules/auth/models.py` | Idle logout after 20 days. Server-side session rows carry trust tier and step-up state |
-| Login lockout | `core/maze_depth.py`, `core/rate_limit.py` | Per-account depth: puzzle at 3, 5 s tarpit at 6, 1 h ban at 10. Account-level only |
-| Login puzzle | `core/maze_puzzle.py`, `modules/auth/challenge_router.py` | Canvas puzzle on every login |
+| Login lockout | `modules/auth/router.py`, `modules/auth/service.py`, `alembic 20261229_35` | **Real accounts:** the 5th wrong password locks the account until a completed password reset. Wrong passwords before that report tries left. Per-account depth still sets short tarpit delays. Unknown identifiers keep the generic throttle |
+| Login puzzle | `core/maze_puzzle.py`, `modules/auth/router.py` | Canvas maze only for requests that look automated: a missing or tool user agent (curl, python-requests, headless browsers and similar), or an address with `LOGIN_PUZZLE_IP_FAILURES` failed sign-ins. A person never sees it. The server refuses an automated sign-in without a solved maze (`challenge_required`), and that refusal is not counted as a password try |
 | Device attestation | `core/attestation.py` | Required (`ATTESTATION_REQUIRED=True`) |
 | Proof of work, register | `core/proof_of_work.py`, `core/hashcash.py` | Required (`POW_REQUIRED_REGISTER=True`). 18-bit floor, per-device climb capped at 20 bits, claims bound to purpose |
 | Proof of work, login | same | **Off** (`POW_REQUIRED=False`). Login relies on the puzzle, by design |
@@ -80,13 +80,36 @@ mutation).
 ## 4. Anti-abuse and depth scoring (Layer 5)
 
 - IP depth adds a short delay only (0.5 s per failure).
-- Account depth drives the puzzle (3+), tarpit (6+) and ban (10+).
+- Account depth 3+ asks sign-in for a silent proof-of-work claim (the app solves it in the background; a person does not see it).
+  Depth drives tarpit delays (6+) and the account ban (10+) for identifiers that are not locked. The visible maze is not driven by depth.
+- Real accounts lock at the 5th wrong password. The lock clears only on a completed password reset.
 - An IP is banned only after 50 or more failed attempts against distinct accounts within 900 s.
 - A successful login resets only that account's depth.
 - Honeytoken, canary and challenge-replay trips count toward IP blocking at threshold 3.
   Fingerprint-flag and heuristic signals are watch-only (`docs/MAZE_TRIP_POLICY.md`).
 - Movement scoring is **log-only**. It cannot be enforced until a calibration pass is documented
   (`MOVEMENT_SCORING_CALIBRATED=False`, enforced at startup in production).
+
+## 4a. Login lock and maze gating
+
+Two rules for sign-in, decided by the product owner:
+
+- **Lock until reset, not a timer.** A real account (identifier matches a user) is locked at the 5th wrong password
+  (`LOGIN_MAX_FAILED_ATTEMPTS = 5`). The lock is stored on the user row (`login_locked_at`) and clears only when a
+  password reset completes. While locked, the server answers 423 `account_locked` without checking the password, so
+  a correct password does not open it. Wrong passwords before the lock answer 401 `invalid_password` with
+  "N tries left". Unknown identifiers keep the generic 15-minute throttle and the generic "Invalid credentials." text.
+  That is a known trade-off: the remaining-tries message reveals that a real account exists.
+- **The maze only for automated requests.** The maze (`challenge_required`, 403) is raised only when the request
+  looks automated: an empty or tool user agent, or the address already has at least `LOGIN_PUZZLE_IP_FAILURES`
+  (20) account failures. A person's first sign-in carries no maze. The app shows the maze only after a
+  `challenge_required` answer, then retries once with the solved token. A refused maze check does not count as a
+  password failure.
+
+Code: `modules/auth/router.py` (`_looks_automated`, `_account_locked`, `_challenge_required`),
+`modules/auth/service.py` (`lookup_login_user`, `record_failed_password`, `clear_login_failures`),
+`frontend/src/services/api.ts` (`login`, `isChallengeRequired`), `frontend/src/screens/auth/LoginScreen.tsx`.
+Tests: `backend/tests/test_login_lock.py`, `frontend/src/services/__tests__/login-maze.test.ts`.
 
 ## 5. Data protection
 
