@@ -144,23 +144,35 @@ All verification uses constant-time comparison.
     without `TRADEFAIR_API_BASE_URL`, `LM_STUDIO_BASE_URL`, `LM_STUDIO_MODEL` and `OLLAMA_BASE_URL`.
     `ai_service/.env.example` lists them.
   - Outbound: the service calls cloud model APIs over HTTPS, Google Gemini among them
-    (`generativelanguage.googleapis.com`). The `ai` network therefore has outbound access. See the decision in
-    open item 5.
-- **Network isolation** (`deploy/docker-compose.prod.yml`, `ai_service/Dockerfile`):
-  - The `ai` service has **no `ports:`, no `expose:`, and no `EXPOSE` in its Dockerfile**. Nothing on the
-    host or the public edge can reach it.
-  - It joins only a private bridge network named `ai`. The only other member is `app`, which reaches the
-    service at `http://ai:8100`. `nginx` stays on the default network and cannot resolve or reach the AI service.
-  - The service key stays required on the internal network. Isolation is the primary control and the key is
-    defence in depth, so a compromised neighbour still cannot call the service freely.
-  - `internal: true` is deliberately **not** set on the `ai` network. The service needs outbound HTTPS to cloud
-    model APIs, and `internal: true` would block it. Isolation comes from the absence of published ports and
-    of any other member, not from blocking egress.
-  - Verification: `deploy/verify_ai_isolation.sh` runs on the Docker host. It checks four things (see
-    "Live verification" below): no host port, TCP connect failure from the default network by name and by IP,
-    the `/health` and `/health/details` behaviour inside the container, and outbound HTTPS to Gemini.
-    The static guards in `backend/tests/test_ai_service_isolation.py` run with the backend suite and stop the
-    port from being published again.
+    (`generativelanguage.googleapis.com`), and a model server on the Docker host. That traffic goes only
+    through `ai-egress`, the non-internal network. See the topology below and open item 5.
+- **Network isolation** (`deploy/docker-compose.prod.yml`, `ai_service/Dockerfile`). The AI service is on two
+  networks, and only one of them is internal:
+
+  | Network | `internal` | Members | Subnet | Purpose |
+  |---|---|---|---|---|
+  | `default` | no | `nginx`, `app`, `postgres`, `redis`, `migrate` | Docker default | Public edge and data stores |
+  | `ai` | **yes** | `app` (backend), `ai` at `172.28.250.10` | `172.28.250.0/24` | Backend-to-AI calls only. No route to the host or the internet |
+  | `ai-egress` | no | `ai` only | Docker default | The AI service's outbound route: cloud model APIs and the host model server |
+
+  - The `ai` service has **no `ports:`, no `expose:`, and no `EXPOSE` in its Dockerfile**. Nothing published
+    reaches it.
+  - It listens only on its `ai` address (`AI_HOST=172.28.250.10`), not on `0.0.0.0`. A connection to its
+    `ai-egress` address on port 8100 is therefore refused at connect, even though that address is on a
+    network the host can reach.
+  - `nginx` is on `default` only and cannot resolve or reach the AI service. The backend reaches it at
+    `http://ai:8100` over `ai`, which is internal.
+  - The service key stays required. Isolation is the primary control. The key is defence in depth, so a
+    compromised neighbour still cannot call the service freely.
+  - **Model server on the host.** The `ai` service maps `host.docker.internal` to the bridge gateway
+    (`extra_hosts: host-gateway`). The model server must listen on that gateway address (for example
+    `172.17.0.1`), not only on `127.0.0.1`, and its firewall should admit only the Docker bridge subnets.
+    `ai.env` must then set `LM_STUDIO_BASE_URL` or `OLLAMA_BASE_URL` to `http://host.docker.internal:<port>`.
+    `127.0.0.1` inside the container is the container itself.
+  - **Limit of the topology.** Bridge addresses are reachable from the Docker host itself, so a process with root
+    on the host may be able to connect to the `ai` address. With the default Docker setup, nothing published
+    and no forwarding rule, traffic from outside the host does not reach these addresses. The service key is
+    what protects against a process on the host. The live check reports whether the host connects.
 
 ### Live verification (run on the Docker host)
 
@@ -170,19 +182,28 @@ docker compose -f deploy/docker-compose.prod.yml up -d --build
 bash deploy/verify_ai_isolation.sh
 ```
 
-The script runs the individual checks below. Container names are `deploy-ai-1`, `deploy-app-1` and so on,
-unless `COMPOSE_PROJECT_NAME` is set.
+**Upgrading a stack that ran before this change:** Docker does not change an existing network's `internal`
+setting or subnet in place. Run `docker compose -f deploy/docker-compose.prod.yml down` first (without `-v`, so
+volumes survive), then `up -d --build`. Otherwise Compose refuses the changed `deploy_ai` network.
 
-| Check | Command | Expected |
+The script checks the following. Container names are `deploy-ai-1`, `deploy-app-1` and so on, unless
+`COMPOSE_PROJECT_NAME` is set. Network names are `deploy_ai` (internal) and `deploy_ai-egress`.
+
+| Check | What it does | Expected |
 |---|---|---|
-| Liveness payload | `docker compose -f deploy/docker-compose.prod.yml exec -T ai curl -fsS http://127.0.0.1:8100/health` | `{"status":"ok"}` |
-| Details refuse without key | `... exec -T ai sh -c 'curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8100/health/details'` | `403` |
-| Details answer with key | `... exec -T ai sh -c 'curl -s -o /dev/null -w "%{http_code}" -H "X-TradeFair-Service-Key: $AI_SERVICE_SHARED_SECRET" http://127.0.0.1:8100/health/details'` | `200` |
-| Gemini outbound HTTPS | `... exec -T ai sh -c 'curl -sS -o /dev/null -w "%{http_code}" https://generativelanguage.googleapis.com/v1beta/openai/models'` | `401` or `403` without a key. `000` means the path is broken |
-| No host port | `curl -m 3 http://127.0.0.1:8100/health` on the host | connection refused |
-| Not reachable from default network | `docker run --rm --network deploy_default alpine:3.20 nc -z -w 3 ai 8100` | non-zero exit (no route) |
+| A. Compose topology | Reads `docker compose config` | `ai` has no ports or expose; `ai` is internal; `ai-egress` is not; `ai` is on `app` and `ai` only; `ai-egress` on `ai` only |
+| B. No host port | Connect to `127.0.0.1:8100` on the host | refused |
+| B. Host to AI addresses | Connect from the host to the `ai-egress` address and to the `ai` address | both refused at connect |
+| C. Default network | Connect from a container on `default` to `ai:8100` and to the `ai` IP | both refused at connect |
+| C. Positive control | Connect from a container on `ai` to `ai:8100` | connects |
+| C. Internal has no internet | Connect from a container on `ai` alone to `1.1.1.1:443` | refused (no route) |
+| D. Liveness | `GET /health` on the `ai` address, inside the container | `{"status":"ok"}` only |
+| D. Details without key | `GET /health/details` without the key | `403` |
+| D. Details with key | `GET /health/details` with `X-TradeFair-Service-Key` | `200` |
+| E. Gemini outbound | HTTPS to `generativelanguage.googleapis.com` from the container | any HTTP answer. `401` or `403` without a key is a pass. `000` is a failure |
+| F. Host model server | HTTP to `LM_STUDIO_BASE_URL` or `OLLAMA_BASE_URL` when it names `host.docker.internal` | any HTTP answer. Skipped when neither points there |
 
-The service key is read inside the container, so the command does not print it.
+The script never prints the service key. It reads it inside the container.
 
 ## 8. Production startup guards (`create_app`)
 
@@ -232,10 +253,13 @@ These are known and not fixed. Each needs a decision or a larger change.
 4. **Payout routes:** decided and gated as in section 3a. Remaining work is an operator check that the
    step-up request limiter is on Redis in the deployed environment (production startup already requires
    `REDIS_URL`).
-5. **AI service network isolation:** the configuration is in place (section 7). Decided: `internal: true`
-   stays **off** on the `ai` network, because the service needs outbound HTTPS to Gemini and other cloud model
-   APIs. **Not yet verified live.** Docker was not available in the environment where this was written, so
-   `deploy/verify_ai_isolation.sh` has not been run on a Docker host. Run it before relying on the isolation.
+5. **AI service network isolation:** the configuration is in place (section 7). The `ai` network is now
+   `internal: true`, and the service's outbound traffic moved to a separate non-internal network, `ai-egress`.
+   This replaces the earlier decision to leave `internal` off. The outbound path is kept, and the backend-facing
+   network has no route out. **Not yet verified live.** Docker was not available in the environment where this
+   was written, so `deploy/verify_ai_isolation.sh` has not been run on a Docker host. Run it before relying on
+   the isolation. Host-side connects to the `ai` address depend on Docker host routing, so the script reports
+   that result as observed, not as assumed.
    What was run instead: the AI service app under uvicorn on localhost, which confirmed the `/health` and
    `/health/details` behaviour in code, and the AI service test suite (262 passed). Outbound Gemini HTTPS could
    not be tested from the sandbox, which allows only GitHub, npm and PyPI.

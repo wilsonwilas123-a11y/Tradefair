@@ -24,16 +24,47 @@ def test_ai_service_publishes_no_port():
     assert "expose" not in ai, "no expose either: nothing outside the private network may see it"
 
 
-def test_ai_service_is_only_on_the_private_ai_network():
+def _members(services: dict, network: str) -> list[str]:
+    return sorted(name for name, svc in services.items() if network in (svc.get("networks") or {}))
+
+
+def test_ai_service_is_on_the_internal_network_and_the_egress_network():
+    ai_nets = set(_compose()["services"]["ai"]["networks"])
+    assert ai_nets == {"ai", "ai-egress"}, ai_nets
+
+
+def test_internal_network_is_internal_and_only_backend_and_ai_are_on_it():
     doc = _compose()
-    assert doc["services"]["ai"]["networks"] == ["ai"]
-    assert doc["networks"]["ai"] == {"driver": "bridge"}
+    assert doc["networks"]["ai"]["internal"] is True, "the backend-shared network must be internal: true"
+    assert _members(doc["services"], "ai") == ["ai", "app"]
 
 
-def test_only_the_backend_joins_the_ai_network():
-    services = _compose()["services"]
-    on_ai = sorted(name for name, svc in services.items() if "ai" in (svc.get("networks") or []))
-    assert on_ai == ["ai", "app"], f"only the AI service and the backend may join the ai network, got {on_ai}"
+def test_egress_network_is_not_internal_and_only_the_ai_service_is_on_it():
+    doc = _compose()
+    assert doc["networks"]["ai-egress"].get("internal") is not True, "outbound model calls need a non-internal network"
+    assert _members(doc["services"], "ai-egress") == ["ai"]
+
+
+def test_ai_service_listens_only_on_its_internal_address():
+    # Binding to 0.0.0.0 would also listen on the ai-egress address, which the host can reach.
+    ai = _compose()["services"]["ai"]
+    internal_ip = ai["networks"]["ai"]["ipv4_address"]
+    assert ai["environment"]["AI_HOST"] == internal_ip
+    assert internal_ip != "0.0.0.0"
+
+
+def test_internal_network_has_a_fixed_subnet_that_holds_the_ai_address():
+    import ipaddress
+
+    doc = _compose()
+    subnet = ipaddress.ip_network(doc["networks"]["ai"]["ipam"]["config"][0]["subnet"])
+    address = ipaddress.ip_address(_compose()["services"]["ai"]["networks"]["ai"]["ipv4_address"])
+    assert address in subnet
+
+
+def test_ai_service_can_reach_a_host_model_server():
+    extra = _compose()["services"]["ai"].get("extra_hosts") or []
+    assert "host.docker.internal:host-gateway" in extra
 
 
 def test_edge_proxy_cannot_reach_the_ai_service():
@@ -59,6 +90,13 @@ def test_dockerfile_does_not_expose_or_publish_the_port():
     code_lines = [ln for ln in text.splitlines() if not ln.lstrip().startswith("#")]
     assert not any(ln.lstrip().startswith("EXPOSE") for ln in code_lines), "no EXPOSE in the Dockerfile"
     assert "-p 127.0.0.1:8100" not in text, "the docs must not show a host port mapping"
+
+
+def test_dockerfile_health_probe_follows_the_bind_address():
+    # The service listens on AI_HOST (its internal address in compose), so a probe pinned to 127.0.0.1 would fail.
+    text = DOCKERFILE.read_text()
+    health = [ln for ln in text.splitlines() if "HEALTHCHECK" in ln or "CMD sh -c" in ln]
+    assert any("AI_HOST" in ln for ln in health), health
 
 
 def test_ai_service_config_file_is_required_not_optional():

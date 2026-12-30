@@ -7,9 +7,13 @@
 # published directly: nginx is the only public port, and it overwrites
 # X-Forwarded-For, which is what makes TRUST_PROXY_HEADERS=true safe.
 #
-# Internal-only AI service: `ai` has NO published port and joins ONLY the private `ai` network, whose
-# sole other member is `app`. Nothing on the host, on the public edge, or in any other container can reach
-# it. The service-key check stays on as defence in depth. Verify with deploy/verify_ai_isolation.sh.
+# Internal-only AI service. `ai` has NO published port and is on two networks:
+#   - `ai`         internal: true. Shared only with `app` (the backend). No route to the internet or the host.
+#   - `ai-egress`  not internal. Joined only by `ai`, for its outbound calls (cloud model APIs, and a model
+#                  server on the host through host.docker.internal).
+# The service binds only to its address on `ai` (AI_HOST), so a connection to its `ai-egress` address on
+# port 8100 is refused. The service-key check stays on as defence in depth. Verify with
+# deploy/verify_ai_isolation.sh. See docs/SECURITY_ARCHITECTURE.md section 7 for the topology.
 #
 # Scaling: raise `deploy.replicas` (and WEB_CONCURRENCY per replica). The
 # nonce replay cache and the global rate limiter both live in Redis, so the
@@ -100,8 +104,14 @@ services:
     restart: unless-stopped
     # Deliberately NO `ports:` and NO `expose:`. Published ports would expose this service to the host
     # and the internet, and a single leaked service key would then be enough to reach it.
+    # Fixed address on the internal `ai` network. The service listens ONLY here, not on 0.0.0.0, so it is
+    # never listening on the `ai-egress` address that the host can reach.
+    extra_hosts:
+      # Lets the service reach a model server running on the Docker host (LM Studio, Ollama). The host
+      # server must listen on the Docker bridge gateway, not only 127.0.0.1. See SECURITY_ARCHITECTURE.md.
+      - "host.docker.internal:host-gateway"
     environment:
-      AI_HOST: 0.0.0.0
+      AI_HOST: "172.28.250.10"
       AI_PORT: "8100"
       AI_SERVICE_SHARED_SECRET: ${AI_SERVICE_SHARED_SECRET:?AI_SERVICE_SHARED_SECRET must be set}
     # Required, not optional. The service refuses to start without TRADEFAIR_API_BASE_URL, LM_STUDIO_BASE_URL,
@@ -112,7 +122,9 @@ services:
     volumes:
       - ai-models:/var/lib/tradefair-ai/models
     networks:
-      - ai
+      ai:
+        ipv4_address: 172.28.250.10
+      ai-egress: {}
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -131,9 +143,18 @@ services:
       - app
 
 networks:
-  # Private. Only `app` and `ai` join it. It publishes no ports, so a container on the default network
-  # (including nginx) cannot reach the AI service by name.
+  # Internal: Docker gives it no route to the host or the internet. Only `app` and `ai` join it, so the
+  # backend reaches the AI service here and nothing else can. A container on `default` (including nginx)
+  # cannot reach the AI service by name or by address.
   ai:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.28.250.0/24
+  # Not internal: the AI service's only route out (cloud model APIs, and the host model server). Only `ai`
+  # joins it. Nothing else can reach the AI service through it, and the service does not listen on it.
+  ai-egress:
     driver: bridge
 
 volumes:

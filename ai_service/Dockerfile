@@ -59,7 +59,9 @@ USER tradefair-ai
 
 # No external service is reachable from a build, so health is liveness only: it proves the process imports,
 # the config parsed, and the routes exist. Backend reachability is proven by the first real question.
+# Probe the address the service actually listens on. In compose that is its internal-network address (AI_HOST);
+# only the bare 0.0.0.0 default falls back to loopback.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=20s --retries=3 \
-  CMD curl -fsS "http://127.0.0.1:${AI_PORT}/health" || exit 1
+  CMD sh -c 'h="${AI_HOST}"; [ "$h" = "0.0.0.0" ] && h=127.0.0.1; curl -fsS "http://$h:${AI_PORT}/health"' || exit 1
 
 CMD ["sh", "-c", "uvicorn ai_service.main:app --host \"$AI_HOST\" --port \"$AI_PORT\" --workers \"${AI_WORKERS:-1}\""]
