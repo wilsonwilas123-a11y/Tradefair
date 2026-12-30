@@ -7,6 +7,10 @@
 # published directly: nginx is the only public port, and it overwrites
 # X-Forwarded-For, which is what makes TRUST_PROXY_HEADERS=true safe.
 #
+# Internal-only AI service: `ai` has NO published port and joins ONLY the private `ai` network, whose
+# sole other member is `app`. Nothing on the host, on the public edge, or in any other container can reach
+# it. The service-key check stays on as defence in depth. Verify with deploy/verify_ai_isolation.sh.
+#
 # Scaling: raise `deploy.replicas` (and WEB_CONCURRENCY per replica). The
 # nonce replay cache and the global rate limiter both live in Redis, so the
 # signing checker and throttling behave identically across every worker —
@@ -64,7 +68,14 @@ services:
     build:
       context: ../backend
     restart: unless-stopped
-    environment: *app-env
+    environment:
+      <<: *app-env
+      # The only caller of the AI service. Its URL is the private service name, not a host address.
+      AI_SERVICE_URL: http://ai:8100
+      AI_SERVICE_SHARED_SECRET: ${AI_SERVICE_SHARED_SECRET:?AI_SERVICE_SHARED_SECRET must be set}
+    networks:
+      - default
+      - ai
     # Provider keys and the rest of the prod env surface: pass through the
     # host environment, or point env_file at an untracked deploy/.env.prod.
     env_file:
@@ -83,6 +94,28 @@ services:
     deploy:
       replicas: 3
 
+  ai:
+    build:
+      context: ../ai_service
+    restart: unless-stopped
+    # Deliberately NO `ports:` and NO `expose:`. Published ports would expose this service to the host
+    # and the internet, and a single leaked service key would then be enough to reach it.
+    environment:
+      AI_HOST: 0.0.0.0
+      AI_PORT: "8100"
+      AI_SERVICE_SHARED_SECRET: ${AI_SERVICE_SHARED_SECRET:?AI_SERVICE_SHARED_SECRET must be set}
+    env_file:
+      - path: ./ai.env
+        required: false
+    volumes:
+      - ai-models:/var/lib/tradefair-ai/models
+    networks:
+      - ai
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+
   nginx:
     image: nginx:1.27-alpine
     restart: unless-stopped
@@ -95,7 +128,14 @@ services:
     depends_on:
       - app
 
+networks:
+  # Private. Only `app` and `ai` join it. It publishes no ports, so a container on the default network
+  # (including nginx) cannot reach the AI service by name.
+  ai:
+    driver: bridge
+
 volumes:
   pgdata:
   redisdata:
   uploads:
+  ai-models:

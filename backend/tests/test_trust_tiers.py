@@ -168,14 +168,17 @@ def test_every_admin_and_payout_route_is_gated():
         ("GET", "/api/v1/businesses/{business_id}/withdrawals/balance"),
         ("GET", "/api/v1/businesses/{business_id}/withdrawals"),
         ("POST", "/api/v1/businesses/{business_id}/withdrawals"),
+        # Report-compromise freezes payouts and signs the owner out everywhere. A stolen limited
+        # session must not be able to do that, so it is step-up gated (see the route's comment).
+        ("POST", "/api/v1/businesses/{business_id}/payout-account/report-compromise"),
     }
-    # Deliberately open (reviewed): the public bank list; the step-up request, which is how
-    # a limited session is lifted; and the protective actions (cancel a pending change,
-    # report a compromise), which a limited session must still be able to take.
+    # Deliberately open (reviewed): the public bank list (read-only reference data); the step-up
+    # request, which is how a limited session is lifted (it sends a code only to the verified phone,
+    # with a cooldown and window limit); and cancel-pending (owner-only, drops a pending change and
+    # moves no money).
     open_payout = {
         ("POST", "/api/v1/businesses/{business_id}/payout-account/step-up"),
         ("POST", "/api/v1/businesses/{business_id}/payout-account/cancel-pending"),
-        ("POST", "/api/v1/businesses/{business_id}/payout-account/report-compromise"),
     }
     remaining = set(gated_payout)
     seen_admin = 0

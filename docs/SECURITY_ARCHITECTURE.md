@@ -48,8 +48,34 @@ Related: `SECURITY_AND_SCALING.md` (rationale and measurements), `MAZE_TRIP_POLI
   (`modules/auth/session_stepup.py`).
 - Gates: `core/deps.py` (`require_trusted_session`, `require_payout_step_up`).
 - Admin routes: every `/api/v1/admin/*` route, plus the payment summary admin route.
-- Payout routes: payout-account, withdrawals and balance. The `banks` list, `cancel-pending` and
-  `report-compromise` are still open (see below).
+- Payout routes: payout-account, withdrawals and balance. The four payout-adjacent routes are each
+  decided on its own (table below). None uses a blanket rule.
+
+### 3a. Payout-adjacent routes (decided one by one)
+
+| Route | Kind | Gate | Why |
+|---|---|---|---|
+| `GET /payments/banks` | read-only reference data (Paystack bank list) | authenticated user, no step-up | Nothing is changed and no money moves. A step-up here would only add friction. Anonymous calls get 401 (`tests/test_payout_adjacent_routes.py`) |
+| `POST payout-account/step-up` | issues an SMS code | business owner, verified phone, service-age check, plus the limits below | It is the only way a limited session lifts its step-up, so it must stay open to limited sessions. It is therefore the most protected route in the set |
+| `POST payout-account/cancel-pending` | state change, moves no money | business owner (`owner_only`) and service-age check. Open to limited sessions | Cancelling a pending change only reduces risk. Blocking it under a limited session would stop a real owner from undoing an attacker's change |
+| `POST payout-account/report-compromise` | state change: freezes payouts, clears pending changes, revokes other sessions | business owner, **plus `require_payout_step_up`** | A stolen limited session could otherwise lock the real owner out of their business. The owner can still use it after one SMS code |
+
+Step-up issuing protections (`modules/payments/service.py`, `request_payout_stepup`):
+
+- Verified phone required.
+- Resend cooldown of `OTP_RESEND_SECONDS` (60 s) per user and purpose, with `Retry-After`.
+- At most `OTP_REQUESTS_PER_WINDOW` (3) requests per `OTP_REQUEST_WINDOW_SECONDS` (900 s) per user and purpose.
+  The counter is Redis-backed when `REDIS_URL` is set. Production requires it, so the limit holds across all
+  app replicas. It is keyed by user and purpose, not by business, which is the stricter choice.
+- Codes expire after `OTP_TTL_SECONDS` (600 s). Each code allows `OTP_MAX_ATTEMPTS` (5) tries, after which
+  it is burned. Codes are single-use and bound to one purpose, so a payout-change code cannot authorise a
+  withdrawal.
+
+IDOR coverage (`tests/test_payout_adjacent_routes.py`): a caller who is not an owner of the target business
+gets 404 on step-up, cancel-pending, report-compromise and the payout PUT. A staff member with a non-owner role
+gets refused on cancel-pending. A limited session gets the step-up response on report-compromise, and the
+owner can complete the route after one code. Removing the gate makes the limited-session test fail (checked by
+mutation).
 
 ## 4. Anti-abuse and depth scoring (Layer 5)
 
@@ -87,6 +113,18 @@ All verification uses constant-time comparison.
 - **AI service** (`ai_service/main.py`): every route except `/health` requires
   `X-TradeFair-Service-Key`, compared in constant time. The shared secret is required at startup
   and an empty value is rejected.
+- **Network isolation** (`deploy/docker-compose.prod.yml`, `ai_service/Dockerfile`):
+  - The `ai` service has **no `ports:`, no `expose:`, and no `EXPOSE` in its Dockerfile**. Nothing on the
+    host or the public edge can reach it.
+  - It joins only a private bridge network named `ai`. The only other member is `app`, which reaches the
+    service at `http://ai:8100`. `nginx` stays on the default network and cannot resolve or reach the AI service.
+  - The service key stays required on the internal network. Isolation is the primary control and the key is
+    defence in depth, so a compromised neighbour still cannot call the service freely.
+  - Verification: `deploy/verify_ai_isolation.sh` runs on the Docker host. From a container on the default
+    network it attempts a TCP connect to `ai:8100` by name and by IP. Both must fail at connect, before any HTTP
+    or key check. A positive control from the `ai` network must succeed, so a stopped service cannot pass by
+    accident. The static guards in `tests/test_ai_service_isolation.py` run in CI and stop the port
+    from being published again.
 
 ## 8. Production startup guards (`create_app`)
 
@@ -133,11 +171,18 @@ These are known and not fixed. Each needs a decision or a larger change.
      this needs a FastAPI upgrade and its own full test pass.
    - `pillow` 13.0.0 (1 advisory), no fixed release available yet. Re-check on each audit.
    - `pytest` 8.3.4 (2 advisories), fix is 9.x. Dev-only, not deployed.
-4. **Payout routes not yet gated:** `/payments/banks`, `payout-account/step-up`,
-   `cancel-pending`, `report-compromise`.
-5. **AI service port** is exposed (`EXPOSE 8100`) in its Dockerfile. It is protected by the
-   service key, but it bypasses the maze. Deployment should keep it on an internal network only.
-6. **Not verified live:** cross-origin reads of `X-TF-Server-Time` and `X-Step-Up-Required`,
+4. **Payout routes:** decided and gated as in section 3a. Remaining work is an operator check that the
+   step-up request limiter is on Redis in the deployed environment (production startup already requires
+   `REDIS_URL`).
+5. **AI service network isolation:** the configuration is in place (section 7). It is **not yet verified
+   live**. Docker was not available in the environment where this was written, so
+   `deploy/verify_ai_isolation.sh` has not been run. Run it on the Docker host before relying on it.
+   Also not decided: `internal: true` on the `ai` network is not set, because it would also cut the AI
+   service's outbound route to any model server it reaches on the host. Decide whether that route is needed.
+6. **AI service `/health` is unauthenticated.** It returns provider state (cooldowns, key counts) and is
+   used by the Docker healthcheck. It is no longer reachable from outside the private network, which limits
+   the exposure. Still open: either trim the response to `status` only, or require the service key for detail.
+7. **Not verified live:** cross-origin reads of `X-TF-Server-Time` and `X-Step-Up-Required`,
    real-device WebView behaviour, admin cross-origin behaviour, and a screen-reader pass.
-7. **Operational setup:** `REDIS_URL`, `AUDIT_LOG_PUBLIC_KEY`, `CORS_ALLOWED_ORIGINS` and a
+8. **Operational setup:** `REDIS_URL`, `AUDIT_LOG_PUBLIC_KEY`, `CORS_ALLOWED_ORIGINS` and a
    mounted keyset must be provisioned before the production guards let the app start.

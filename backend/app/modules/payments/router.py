@@ -105,15 +105,20 @@ async def cancel_pending_payout(ctx: BusinessContext = Depends(require_business_
     return await service.cancel_pending_payout(db, user, ctx.business)
 
 
-@router.post("/businesses/{business_id}/payout-account/report-compromise")
+# Step-up is required even though the report is a protective action. Without it, any session
+# (including an accessible or OAuth sign-in) could freeze a business's payouts and sign its owner out
+# everywhere. The owner can still report: a limited session may request its own SMS code (the
+# step-up request route is open for exactly that), so the cost to a real owner is one code.
+@router.post("/businesses/{business_id}/payout-account/report-compromise",
+             dependencies=[Depends(require_payout_step_up)])
 async def report_payout(ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
                         user: User = Depends(get_current_user),
                         session_id: str = Depends(get_current_session_id),
                         db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """'This change wasn't me': freezes payouts, drops any pending change and
     revokes every other session (the reporter's own device stays signed in).
-    Deliberately no attestation/age friction — the person reporting may be
-    locked out of their own device."""
+    No attestation or age friction: the person reporting may be locked out of their
+    own device. The SMS step-up is the only extra requirement."""
     return await service.report_payout_compromise(db, user, ctx.business, keep_session_id=session_id)
 
 

@@ -9,11 +9,11 @@
 # and downloadable once.
 #
 #   docker build -t tradefair-ai:0.1.0 ai_service/
-#   docker run -d --name tradefair-ai \
-#     --env-file /etc/tradefair/ai.env \
-#     -v /var/lib/tradefair-ai/models:/var/lib/tradefair-ai/models \
-#     -p 127.0.0.1:8100:8100 \
-#     tradefair-ai:0.1.0
+#
+# This service is INTERNAL ONLY. It must never be published to a host port: no `-p` mapping, no `ports:`
+# entry, no `EXPOSE`. The backend reaches it over a private Docker network (see deploy/docker-compose.prod.yml,
+# service `ai`), and nothing else joins that network. The service-key check stays on as defence in depth, so a
+# compromised neighbour on the network still cannot call it freely; it is not a substitute for isolation.
 
 FROM python:3.12-slim-bookworm AS builder
 
@@ -55,7 +55,7 @@ ENV PYTHONPATH=/app \
 
 USER tradefair-ai
 
-EXPOSE 8100
+# No EXPOSE: the port is reachable on the private network only, which is set in compose, not here.
 
 # No external service is reachable from a build, so health is liveness only: it proves the process imports,
 # the config parsed, and the routes exist. Backend reachability is proven by the first real question.
