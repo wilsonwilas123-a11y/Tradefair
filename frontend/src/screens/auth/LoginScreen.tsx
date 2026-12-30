@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { Alert, StyleSheet, Text, TouchableOpacity, View, Platform } from 'react-native';
+import { isPowTimeoutFailure, showPowTimeoutAlert } from './powTimeoutAlert';
 import { Ionicons } from '@expo/vector-icons';
 import { StackActions } from '@react-navigation/native';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
@@ -15,6 +16,7 @@ import type { LoginCredentials, LoginIdentifierType } from '@services/api';
 import { AuthLayout } from './AuthLayout';
 import { GoogleLogo } from './AuthShared';
 import { AgeAssuranceNotice } from './AgeAssuranceNotice';
+import { POW_SLOW_MESSAGE, usePowSolveStatus } from '@utils/powStatus';
 
 
 interface LoginScreenProps {
@@ -34,6 +36,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 }) => {
   const authTokens = useAuthTokens();
   const styles = makeStyles(authTokens);
+  const powSlow = usePowSolveStatus() === 'slow';
   const { scaleFont } = useResponsive();
   const isBuyer = role === 'buyer';
   const [mode, setMode] = useState<LoginIdentifierType>('phone');
@@ -132,6 +135,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       });
     } catch (error: unknown) {
       // API failures only. Field problems are shown inline under the field.
+      if (isPowTimeoutFailure(error)) {
+        showPowTimeoutAlert(() => { void handleLogin(); });
+        return;
+      }
       const message = error instanceof Error ? error.message : 'Check your details and try again.';
       Alert.alert('Login failed', message);
     } finally {
@@ -310,6 +317,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               <Ionicons name="arrow-forward" size={scaleFont(16)} color={authTokens.colors.buttonPrimaryText} />
             )}
           </TouchableOpacity>
+          {powSlow && (
+            <Text testID="pow-slow-hint" style={styles.powSlowHint} accessibilityLiveRegion="polite">
+              {POW_SLOW_MESSAGE}
+            </Text>
+          )}
 
           <View style={styles.divider}>
             <View style={styles.dividerRule} />
@@ -374,6 +386,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
 const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
   form: { gap: 20 },
+  powSlowHint: { color: authTokens.colors.textSecondary, fontSize: 13, textAlign: 'center', marginTop: 10 },
   methodLinks: { flexDirection: 'row', justifyContent: 'space-between', marginTop: -14 },
   methodLink: { color: authTokens.colors.textLink, fontSize: 12, fontWeight: '600' },
   modeRow: {

@@ -228,6 +228,10 @@ class LoginRequest(BaseModel):
     device_name: str | None = Field(default=None, max_length=120)
     country_code: str = Field(default="NG", pattern=r"^[A-Za-z]{2}$")
     identifier_type: Literal["phone", "email", "business_name"] | None = None
+    # Layer 2: the signed token from POST /auth/challenge/{id}/solve (required for every
+    # sign-in), and the fingerprint id it was issued for. The token is single-use.
+    challenge_token: str | None = Field(default=None, max_length=512)
+    fingerprint_id: str | None = Field(default=None, max_length=64)
 
 
 class PowChallengeRequest(BaseModel):
@@ -241,6 +245,11 @@ class PowChallengeRequest(BaseModel):
     identifier: str | None = Field(default=None, max_length=255)
     identifier_type: Literal["phone", "email", "business_name"] | None = None
     country_code: str = Field(default="NG", pattern=r"^[A-Za-z]{2}$")
+    # "register" binds the claim to the register endpoint and raises the floor.
+    purpose: Literal["bootstrap", "register"] = "bootstrap"
+    # Stable per-install id (SecureStore). Opaque, hashed server-side, and client-supplied.
+    # The per-IP climb is the bound that matters if it is spoofed.
+    device_id: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class PowChallengeResponse(BaseModel):
@@ -622,3 +631,22 @@ class AppAttestAssertIn(BaseModel):
     nonce: str = Field(..., min_length=16, max_length=128)  # base64, from the challenge
     action: str = Field(..., pattern=_ATTEST_ACTION_RE)
     emulator: bool | None = None
+
+
+class SessionStepUpVerify(BaseModel):
+    """The SMS code sent by POST /auth/session/step-up/request."""
+    code: str = Field(min_length=4, max_length=8)
+
+
+class PowClientEvent(BaseModel):
+    """A solve-timeout report from the app. It is logged and never acted on: it carries no
+    claim, no account and no decision."""
+
+    event: Literal["pow_solve_timeout"]
+    purpose: Literal["bootstrap", "register"]
+    difficulty: int = Field(ge=1, le=40)
+    budget_ms: int = Field(ge=0, le=600_000)
+    elapsed_ms: int = Field(ge=0, le=600_000)
+    platform: Literal["ios", "android", "web", "other"] = "other"
+    device_id: str | None = Field(default=None, min_length=8, max_length=128)
+    user_agent: str | None = Field(default=None, max_length=300)

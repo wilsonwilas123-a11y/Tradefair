@@ -137,6 +137,7 @@ async def _issue_session_tokens(
     user: User,
     device_name: str | None,
     ip_address: str | None,
+    session_trust: str = "visual",
 ) -> TokenResponse:
     settings = get_settings()
     jti = str(uuid.uuid4())
@@ -144,6 +145,7 @@ async def _issue_session_tokens(
     session = UserSession(
         user_id=user.id,
         refresh_jti=jti,
+        trust_level=session_trust,
         device_name=device_name,
         ip_address=ip_address,
         expires_at=now + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS),
@@ -291,6 +293,7 @@ async def authenticate_user(
     db: AsyncSession,
     payload: LoginRequest,
     ip_address: str | None = None,
+    session_trust: str = "visual",
 ) -> TokenResponse:
     identifier = payload.phone_or_email.strip()
     identifier_type = resolve_identifier_type(identifier, payload.identifier_type)
@@ -337,7 +340,7 @@ async def authenticate_user(
         )
 
     # Phone-less accounts sign in with a restricted token and finish linking.
-    return await _issue_session_tokens(db, user, payload.device_name, ip_address)
+    return await _issue_session_tokens(db, user, payload.device_name, ip_address, session_trust)
 
 
 def _clear_phone_otp(user: User) -> None:
@@ -592,9 +595,21 @@ async def verify_phone_link_otp(
             detail="This phone number is already linked to another account.",
         ) from exc
 
-    # The restricted session is replaced by a full-access session.
+    # The current session is replaced by a fresh one at the SAME trust tier.
+    # Re-issuing at a hard-coded tier would let an accessible-tier session
+    # (the step-up-gated tier) exit the gate just by completing phone OTP.
+    # Only the session row decides the tier, never the request body.
+    current = await db.scalar(
+        select(UserSession).where(
+            UserSession.id == current_session_id,
+            UserSession.user_id == user.id,
+        )
+    )
+    carried_tier = current.trust_level if current is not None else "accessible"
     await revoke_session(db, user.id, current_session_id)
-    return await _issue_session_tokens(db, user, None, ip_address)
+    return await _issue_session_tokens(
+        db, user, None, ip_address, session_trust=carried_tier
+    )
 
 
 async def _find_user_by_identifier(
@@ -1230,6 +1245,14 @@ async def _verify_apple_token(id_token: str) -> dict[str, Any]:
         ) from exc
 
 
+# Trust tier for sessions opened by a provider-verified OAuth/Apple ID token.
+# The provider performs identity and anti-bot checks, so the maze is not applied
+# (accepted decision). The tier is still its own label, not "visual", so it reads
+# accurately in the audit trail. It is not in TRUSTED_SESSION_TIERS, so sensitive
+# routes require a step-up first.
+TRUST_OAUTH_DELEGATED = "oauth_delegated"
+
+
 async def authenticate_oauth_user(
     db: AsyncSession,
     payload: OAuthLoginRequest,
@@ -1339,7 +1362,9 @@ async def authenticate_oauth_user(
             await _record_age_policy_consents(db, user, payload)
         await db.flush()
 
-    return await _issue_session_tokens(db, user, payload.device_name, ip_address)
+    return await _issue_session_tokens(
+        db, user, payload.device_name, ip_address, TRUST_OAUTH_DELEGATED
+    )
 
 
 async def set_delivery_address(db: AsyncSession, user: User, *, lat: float, lng: float,

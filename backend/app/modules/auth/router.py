@@ -1,3 +1,6 @@
+import hashlib
+import logging
+import asyncio
 import base64
 import binascii
 import re
@@ -7,6 +10,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import attestation as att
+from app.core import challenge as challenge_core
+from app.core import maze_depth, maze_puzzle
+from app.core.kv import get_kv
 from app.core.proof_of_work import (
     PowRefused,
     enforce_pow,
@@ -16,7 +22,8 @@ from app.core.proof_of_work import (
 from app.core import throttle, uploads
 from app.core.config import get_settings
 from app.core.deps import get_current_session_id, get_current_user, require_full_access
-from app.core.rate_limit import login_attempt_limiter
+from app.modules.auth import session_stepup
+from app.core.rate_limit import build_sliding_window, login_attempt_limiter
 from app.core.security_middleware import (
     ip_blocker,
     validate_password_strength,
@@ -25,7 +32,7 @@ from app.core.security_middleware import (
 from app.db.session import get_db
 from app.modules.auth.identifiers import login_rate_key, resolve_identifier_type
 from app.modules.auth.models import DeviceAttestation, User
-from app.modules.auth.schemas import PowChallengeRequest, PowChallengeResponse
+from app.modules.auth.schemas import PowChallengeRequest, PowChallengeResponse, PowClientEvent, SessionStepUpVerify
 from app.modules.auth.schemas import (
     AgePolicyFields,
     AppAttestAssertIn,
@@ -103,6 +110,13 @@ from app.modules.auth.service import (
     set_delivery_address,
 )
 
+trust_log = logging.getLogger("tradefair.trust")
+# Solve-timeout reports from the app. A separate logger and tag, so real timeout frequency can be
+# pulled without digging through the generic auth failures. Its own limiter, so these reports can
+# never use up the login or OTP budgets.
+pow_log = logging.getLogger("tradefair.pow")
+pow_event_limiter = build_sliding_window()
+POW_EVENT_LIMIT_PER_MINUTE = 20
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 # STRICT_AGE_ASSURANCE_COUNTRIES now lives in app.core.age_policy (imported
 # above) so the status endpoint and the service gates read one table.
@@ -148,7 +162,13 @@ async def register(
 ) -> TokenResponse:
     ip = request.client.host if request.client else None
 
-    refusal = await enforce_pow(request, db)
+    # Register has its own enforcement flag (default on) and the "register" claim purpose,
+    # so a login-issued claim cannot be replayed here.
+    refusal = await enforce_pow(
+        request, db,
+        required=get_settings().POW_REQUIRED_REGISTER,
+        purpose="register",
+    )
     if refusal is not None:
         return refusal
 
@@ -209,29 +229,80 @@ async def login(
             detail="Too many failed attempts. Please try again later.",
         )
 
+    # Layer 5: adaptive depth. IP depth sets short delays. Account depth sets the
+    # puzzle, the tarpit and the account ban. An IP is banned only when it fails
+    # against many distinct accounts (credential stuffing), never for one account.
+    too_many = HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="Too many failed attempts. Please try again later.",
+    )
+    if ip and await maze_depth.is_ip_banned(ip):
+        raise too_many
+    if await maze_depth.is_account_banned(rate_key):
+        raise too_many
+    if ip and await maze_depth.ip_distinct_accounts(ip) >= settings.MAZE_IP_BAN_DISTINCT_ACCOUNTS:
+        await maze_depth.ban_ip(ip)
+        raise too_many
+    acct_action = maze_depth.account_action_for(await maze_depth.account_depth(rate_key))
+    if acct_action.ban:
+        await maze_depth.ban_account(rate_key)
+        raise too_many
+    ip_wait = maze_depth.ip_delay(await maze_depth.ip_depth(ip)) if ip else 0.0
+    delay = max(ip_wait, acct_action.delay_seconds)
+    if delay:
+        await asyncio.sleep(delay)
+
+    async def _count_failed_attempt(*, count_ip: bool = True) -> None:
+        """A failed attempt (bad password or refused puzzle/proof-of-work) feeds the
+        maze depth and the per-identifier lockout. Only a bad password also feeds the
+        IP blocker: a refused attempt was never checked, and IP-level bans are
+        reserved for credential stuffing across many accounts (see maze_depth)."""
+        await maze_depth.record_failure(ip, rate_key)
+        if use_redis:
+            await login_attempt_limiter.record_failure(rate_key)
+        else:
+            await throttle.record_failure(
+                db, id_key,
+                limit=settings.LOGIN_MAX_FAILED_ATTEMPTS,
+                window=settings.LOGIN_LOCKOUT_SECONDS,
+                block=settings.LOGIN_LOCKOUT_SECONDS,
+            )
+        if count_ip and ip:
+            await ip_blocker.record_failed_attempt(db, ip)
+
+    # Layer 2: every sign-in needs a solved maze from this server (single-use).
+    # The token carries its trust tier (visual or accessible), signed at issue time.
+    challenge_trust = await challenge_core.redeem_challenge(
+        get_kv(), payload.challenge_token, payload.fingerprint_id)
+    if maze_puzzle.challenge_enforced() and challenge_trust is None:
+        await _count_failed_attempt(count_ip=False)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sign-in check missing or expired. Complete the maze check and try again.",
+        )
+
     refusal = await enforce_pow(
         request, db,
         user_id=await subject_for_identifier(db, identifier, identifier_type, payload.country_code),
+        required=True if acct_action.require_puzzle else None,
     )
     if refusal is not None:
+        # A refused attempt (missing or bad proof-of-work) counts as a failure.
+        # Otherwise a caller could sit at depth 3 forever and never reach the ban.
+        await _count_failed_attempt(count_ip=False)
         return refusal
 
     try:
-        result = await authenticate_user(db, payload, ip_address=ip)
+        result = await authenticate_user(
+            db, payload, ip_address=ip,
+            session_trust=challenge_trust or challenge_core.TRUST_VISUAL)
     except HTTPException as exc:
         if exc.status_code == status.HTTP_401_UNAUTHORIZED:
             await db.rollback()
-            if use_redis:
-                await login_attempt_limiter.record_failure(rate_key)
-            else:
-                await throttle.record_failure(
-                    db, id_key,
-                    limit=settings.LOGIN_MAX_FAILED_ATTEMPTS,
-                    window=settings.LOGIN_LOCKOUT_SECONDS,
-                    block=settings.LOGIN_LOCKOUT_SECONDS,
-                )
-            if ip:
-                await ip_blocker.record_failed_attempt(db, ip)
+            await _count_failed_attempt()
+            if challenge_trust == challenge_core.TRUST_ACCESSIBLE:
+                trust_log.info("trust_tier=%s result=fail reason=signin_rejected session=-",
+                               challenge_core.TRUST_ACCESSIBLE)
         raise
 
     if use_redis:
@@ -240,7 +311,52 @@ async def login(
         await throttle.clear(db, id_key)
     if ip:
         await ip_blocker.record_success(db, ip)
+    await maze_depth.clear_account_depth(rate_key)  # a success resets THIS account only
+    if challenge_trust == challenge_core.TRUST_ACCESSIBLE:
+        # The session opened with trust tier "accessible": limited until a step-up.
+        trust_log.info("trust_tier=%s result=pass session=%s", challenge_core.TRUST_ACCESSIBLE,
+                       result.session_id)
     return result
+
+
+@router.post("/session/step-up/request")
+async def request_session_step_up(
+    user: User = Depends(get_current_user),
+    session_id: str = Depends(get_current_session_id),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Send an SMS code that lifts an accessible-path session to full trust.
+    Needed before admin and payout routes; the visual check does not need it."""
+    return await session_stepup.request_session_stepup(db, user, session_id)
+
+
+@router.post("/session/step-up/verify")
+async def verify_session_step_up(
+    payload: SessionStepUpVerify,
+    user: User = Depends(get_current_user),
+    session_id: str = Depends(get_current_session_id),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    return await session_stepup.verify_session_stepup(db, user, session_id, payload.code)
+
+
+@router.post("/pow-client-event", status_code=status.HTTP_204_NO_CONTENT)
+async def pow_client_event(payload: PowClientEvent, request: Request) -> Response:
+    """Record a proof-of-work solve timeout from the app. Always 204, so a probe learns nothing.
+    Only the event fields are logged: the device id is hashed and the user agent is stripped of
+    control characters. A report over the per-IP limit is dropped without a log line."""
+    ip = request.client.host if request.client else "unknown"
+    if await pow_event_limiter.allow(f"pow-event:{ip}", POW_EVENT_LIMIT_PER_MINUTE, 60):
+        device = (
+            hashlib.sha256(payload.device_id.encode()).hexdigest()[:16] if payload.device_id else "none"
+        )
+        agent = re.sub(r"[\x00-\x1f\x7f]", "", payload.user_agent or "")[:200]
+        pow_log.warning(
+            "event=%s purpose=%s difficulty=%s budget_ms=%s elapsed_ms=%s platform=%s device=%s ip=%s ua=%s",
+            payload.event, payload.purpose, payload.difficulty, payload.budget_ms,
+            payload.elapsed_ms, payload.platform, device, ip, agent,
+        )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/pow-challenge", response_model=PowChallengeResponse)
@@ -259,7 +375,8 @@ async def pow_challenge(
     ip = request.client.host if request.client else ""
     try:
         issued = await issue_pow_challenge(
-            db, payload.identifier, payload.identifier_type, ip, payload.country_code
+            db, payload.identifier, payload.identifier_type, ip, payload.country_code,
+            purpose=payload.purpose, device_id=payload.device_id,
         )
     except PowRefused as refused:
         raise HTTPException(
@@ -388,7 +505,31 @@ async def oauth_login(
     Backend verifies the token and creates/logs in the user.
     """
     ip = request.client.host if request.client else None
-    return await authenticate_oauth_user(db, payload, ip_address=ip)
+    # The provider verifies identity and anti-bot checks, so no maze is applied
+    # here (accepted decision). The IP rate controls still apply: an IP that
+    # keeps presenting rejected tokens gets the same blocks and delays as login.
+    too_many = HTTPException(
+        status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+        detail="Too many failed attempts. Please try again later.",
+    )
+    if ip and (await maze_depth.is_ip_banned(ip) or await ip_blocker.is_blocked(db, ip)):
+        raise too_many
+    ip_wait = maze_depth.ip_delay(await maze_depth.ip_depth(ip)) if ip else 0.0
+    if ip_wait:
+        await asyncio.sleep(ip_wait)
+    try:
+        result = await authenticate_oauth_user(db, payload, ip_address=ip)
+    except HTTPException as exc:
+        # Count only a rejected token (401) or an account-linking conflict (409).
+        # Config errors (503) and missing age-gate data (422) are not attacks.
+        if ip and exc.status_code in (status.HTTP_401_UNAUTHORIZED, status.HTTP_409_CONFLICT):
+            await db.rollback()
+            await maze_depth.record_ip_failure(ip)
+            await ip_blocker.record_failed_attempt(db, ip)
+        raise
+    if ip:
+        await ip_blocker.record_success(db, ip)
+    return result
 
 
 @router.post("/refresh", response_model=TokenResponse)
@@ -397,6 +538,14 @@ async def refresh(
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
     return await refresh_user_session(db, payload.refresh_token)
+
+
+@router.get("/me/route-manifest")
+async def route_manifest(request: Request, current_user: User = Depends(get_current_user)) -> dict:
+    """Layer 4: short-lived tokens for the caller's routes at /api/r/{token}/..."""
+    from app.core import route_tokens
+
+    return route_tokens.manifest(route_tokens.get_registry(request.app))
 
 
 @router.get("/me", response_model=UserOut)

@@ -15,40 +15,50 @@ import json
 import pytest
 
 from app.core.maze import DECOYS
+from tests.trade_support import headers, register_verified
 
 pytestmark = pytest.mark.asyncio
 
 DATA_DECOYS = [d for d in DECOYS.values() if d.kind == "data"]
 
 
-async def _hit(client, decoy):
+async def _member(client, phone: str, email: str) -> dict[str, str]:
+    """A signed-in account's headers: account-data decoys answer those, as the real routes do."""
+    user = await register_verified(client, phone=phone, email=email)
+    return headers(user["access_token"])
+
+
+async def _hit(client, decoy, auth: dict[str, str] | None = None):
+    extra = auth if (decoy.needs_auth and auth) else None
     if decoy.method == "POST":
-        return await client.post(decoy.path, json={"username": "admin", "password": "x"})
-    return await client.get(decoy.path)
+        return await client.post(decoy.path, json={"username": "admin", "password": "x"}, headers=extra)
+    return await client.get(decoy.path, headers=extra)
 
 
 async def test_every_data_decoy_regenerates_per_hit(client) -> None:
     assert len(DATA_DECOYS) == 8  # the registry this property must cover
+    auth = await _member(client, "08066600001", "adaptive-regen@example.com")
     for decoy in DATA_DECOYS:
-        first = await _hit(client, decoy)
-        second = await _hit(client, decoy)
+        first = await _hit(client, decoy, auth)
+        second = await _hit(client, decoy, auth)
         assert first.status_code == 200, decoy.path
         assert second.status_code == 200, decoy.path
         assert first.content != second.content, f"{decoy.method} {decoy.path} served identical bytes twice"
 
 
 async def test_regeneration_keeps_shapes_stable(client) -> None:
+    auth = await _member(client, "08066600002", "adaptive-shape@example.com")
     for decoy in DATA_DECOYS:
-        a = (await _hit(client, decoy)).json()
-        b = (await _hit(client, decoy)).json()
+        a = (await _hit(client, decoy, auth)).json()
+        b = (await _hit(client, decoy, auth)).json()
         assert type(a) is type(b), decoy.path
         if isinstance(a, dict):
             assert set(a) == set(b), decoy.path
             for key in a:
                 assert type(a[key]) is type(b[key]), (decoy.path, key)
 
-    users = (await client.get("/api/v1/admin/users")).json()
-    again = (await client.get("/api/v1/admin/users")).json()
+    users = (await client.get("/api/v1/admin/users", headers=auth)).json()
+    again = (await client.get("/api/v1/admin/users", headers=auth)).json()
     assert set(users["items"][0]) == set(again["items"][0])
     # Step 4: identities are STABLE within the caller's universe...
     assert users["items"][0]["id"] == again["items"][0]["id"]
@@ -59,22 +69,25 @@ async def test_regeneration_keeps_shapes_stable(client) -> None:
 async def test_fake_universes_differ_across_callers(client, client_at) -> None:
     # ...but a different caller (different network subject) inhabits a
     # different universe: no shared fake identities to leak across.
-    mine = (await client.get("/api/v1/admin/users")).json()["items"][0]
-    bizes_mine = (await client.get("/api/v1/admin/businesses")).json()["items"]
+    mine_auth = await _member(client, "08066600003", "adaptive-mine@example.com")
+    mine = (await client.get("/api/v1/admin/users", headers=mine_auth)).json()["items"][0]
+    bizes_mine = (await client.get("/api/v1/admin/businesses", headers=mine_auth)).json()["items"]
     async with client_at("127.0.0.2") as other:
-        theirs = (await other.get("/api/v1/admin/users")).json()["items"][0]
-        bizes_theirs = (await other.get("/api/v1/admin/businesses")).json()["items"]
+        theirs_auth = await _member(other, "08066600004", "adaptive-theirs@example.com")
+        theirs = (await other.get("/api/v1/admin/users", headers=theirs_auth)).json()["items"][0]
+        bizes_theirs = (await other.get("/api/v1/admin/businesses", headers=theirs_auth)).json()["items"]
     assert mine["id"] != theirs["id"]
     assert {b["id"] for b in bizes_mine} != {b["id"] for b in bizes_theirs}
     # Hitting the decoys again from the second network stays in ITS universe.
     async with client_at("127.0.0.2") as other:
-        again = (await other.get("/api/v1/admin/users")).json()["items"][0]
+        again = (await other.get("/api/v1/admin/users", headers=theirs_auth)).json()["items"][0]
     assert again["id"] == theirs["id"]
 
 
 async def test_metrics_drift_like_a_live_service(client) -> None:
-    first = (await client.get("/api/v1/internal/metrics")).json()
-    second = (await client.get("/api/v1/internal/metrics")).json()
+    auth = await _member(client, "08066600005", "adaptive-metrics@example.com")
+    first = (await client.get("/api/v1/internal/metrics", headers=auth)).json()
+    second = (await client.get("/api/v1/internal/metrics", headers=auth)).json()
     assert set(first) == {"uptime_s", "requests_per_min", "error_rate"}
     assert second["uptime_s"] > first["uptime_s"]  # time actually passes
     assert 0 < first["error_rate"] < 0.01

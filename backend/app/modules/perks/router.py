@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deps import require_trusted_session
 from app.core.deps import get_current_user, require_admin
 from app.db.session import get_db
 from app.modules.auth.models import User
@@ -82,7 +83,7 @@ async def click(perk_id: str, user: User = Depends(get_current_user), db: AsyncS
     return {"url": perk.url}
 
 
-@router.post("/admin/perks", status_code=status.HTTP_201_CREATED)
+@router.post("/admin/perks", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_trusted_session)])
 async def add_perk(payload: PerkIn, _: User = Depends(require_admin), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     p = Perk(**payload.model_dump())
     db.add(p)
@@ -90,7 +91,7 @@ async def add_perk(payload: PerkIn, _: User = Depends(require_admin), db: AsyncS
     return _perk_out(p)
 
 
-@router.patch("/admin/perks/{perk_id}")
+@router.patch("/admin/perks/{perk_id}", dependencies=[Depends(require_trusted_session)])
 async def edit_perk(perk_id: str, payload: PerkPatch, _: User = Depends(require_admin),
                     db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     p = await db.get(Perk, perk_id)
@@ -102,7 +103,7 @@ async def edit_perk(perk_id: str, payload: PerkPatch, _: User = Depends(require_
     return _perk_out(p)
 
 
-@router.get("/admin/perks/stats")
+@router.get("/admin/perks/stats", dependencies=[Depends(require_trusted_session)])
 async def stats(_: User = Depends(require_admin), db: AsyncSession = Depends(get_db)) -> list[dict[str, Any]]:
     rows = await db.execute(
         select(Perk.id, Perk.title, Perk.partner_name, Perk.is_active, func.count(PerkClick.id))

@@ -174,10 +174,42 @@ X-TF-Signature  HMAC-SHA256(key, METHOD\nPATH\nTIMESTAMP\nNONCE\nSHA256(body))
   single-use nonce claim — fast-verify by design, since a memory-hard
   puzzle's verify costs what solving costs and would make login the
   cheapest DoS amplifier on the platform. Rollout is optional mode
-  (`POW_REQUIRED=true` flips enforcement after the solver-bearing build
-  is fully out): absent claim proceeds with a weak `pow_absent` signal;
-  present-but-invalid/expired/replayed is refused generically in both
-  modes. Unknown identifiers get the base tier (no existence leak);
+  (`POW_REQUIRED=true` flips enforcement for login and password reset
+  after the solver-bearing build is fully out). Register is enforced on
+  its own flag, `POW_REQUIRED_REGISTER` (default on): it has an 18-bit
+  floor, climbs per device (the app sends a stable device id) to a
+  20-bit ceiling, and decays after 60 s. The IP signal counts distinct
+  devices, so a shared carrier IP is not climbed for everyone. Register
+  claims are bound to the `register` purpose, so a login claim cannot be
+  replayed there. Absent claim proceeds with a weak `pow_absent` signal
+  on optional paths; present-but-invalid/expired/replayed is refused
+  generically in both modes.
+
+**Client solve budget and the timeout path.** The app solves with a 30 s wall-clock budget
+(`POW_SOLVE_BUDGET_MS`, `frontend/src/utils/proofOfWork.ts`). The 30 s figure is set above the
+requested 20 s minimum. Measured with the app's own solver at the 18-bit register floor, in
+headless Chromium with CPU throttling (40 fresh nonces per rate, `/tmp/powbench/results_d18_n40.json`):
+
+| Throttle | Median | p90 | p95 | Max | Over 30 s |
+|---|---|---|---|---|---|
+| 4x | 3.1 s | 13.6 s | 15.4 s | 41.0 s | 1 / 40 |
+| 6x | 4.6 s | 13.9 s | 19.2 s | 32.4 s | 1 / 40 |
+
+What this means for the "under about 10 s on a normal first attempt" target: the **median** meets it
+at both throttles. The **p90** does not (about 14 s). Some first attempts will therefore take longer than
+10 s, and a small share will run past 30 s. The solve time is geometric, so no finite budget removes the
+tail, and the 18-bit floor is not lowered to meet a time target. The sample is small (40 per rate), so the
+tail figures are estimates. A 20 s budget would have timed out about 2.5% of these runs at each throttle.
+
+The longer wait is covered by an interim "still verifying" message under the submit button at
+`POW_SLOW_HINT_MS` (15 s). That message is the only UI change before the full budget runs out.
+
+When the budget runs out, the app does not send a claim. It shows "This is taking longer than
+expected on this device. Try again?" with a Try again action (sign-in and sign-up), and the
+stored password verifier is kept, because the password was never judged. The solve-timeout event
+is logged under the `[tradefair.pow]` tag on the device and reported to `POST /auth/pow-client-event`,
+which logs it under the `tradefair.pow` logger (device id hashed; per-IP limit; always 204).
+Filter `event=pow_solve_timeout` to count real timeouts separately from other auth failures. Unknown identifiers get the base tier (no existence leak);
   issuance is IP-rate-limited. Honest limit: SHA-256 grinding favours
   GPUs, so asymmetry against an equipped attacker is small — the value
   is the per-attempt tax on compliant clients, issuance friction, and

@@ -56,7 +56,30 @@ async def register_verified(
     )
     assert consented.status_code == 200, consented.text
     assert consented.json()["entitlements"]["access_tier"] == "full", consented.text
+    # Payout routes need the SMS step-up on every session tier. Trade tests exercise the
+    # payout flows themselves, so they start from a stepped-up session; the gate's own
+    # refusals are asserted in tests/test_payout_step_up.py.
+    await step_up_session(client, verified["access_token"])
     return verified
+
+
+async def step_up_session(client: AsyncClient, token: str) -> None:
+    """Complete the real SMS step-up on this session (request, then verify with the code)."""
+    import re
+    from unittest.mock import patch
+
+    sent: list[str] = []
+
+    async def fake_sms(phone, message):
+        sent.append(message)
+
+    with patch("app.modules.auth.session_stepup.send_sms", fake_sms):
+        requested = await client.post("/api/v1/auth/session/step-up/request", headers=headers(token))
+    assert requested.status_code == 200, requested.text
+    code = re.search(r"code (\d{6})", sent[-1]).group(1)
+    ok = await client.post("/api/v1/auth/session/step-up/verify", headers=headers(token),
+                           json={"code": code})
+    assert ok.status_code == 200, ok.text
 
 
 def headers(token: str) -> dict[str, str]:

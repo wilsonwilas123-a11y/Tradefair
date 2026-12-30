@@ -15,6 +15,10 @@ declare const afterEach: (fn: () => void | Promise<void>) => void;
 declare const jest: {
   fn(impl?: (...args: any[]) => any): any;
   mock(path: string, factory?: () => unknown): void;
+  spyOn(object: object, method: string): any;
+  useFakeTimers(): void;
+  useRealTimers(): void;
+  advanceTimersByTime(ms: number): void;
 };
 declare function require(id: string): any;
 
@@ -33,6 +37,10 @@ interface Matchers<T> {
   toBeNull(): void;
   toBeTruthy(): void;
   toBeFalsy(): void;
+  toMatch(pattern: RegExp | string): void;
+  toHaveBeenCalled(): void;
+  toHaveBeenCalledTimes(n: number): void;
+  rejects: { toThrow(message?: string): Promise<void> };
   not: Matchers<T>;
 }
 

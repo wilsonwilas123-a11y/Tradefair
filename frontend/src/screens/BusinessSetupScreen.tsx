@@ -16,6 +16,9 @@
  *
  * The market and street boxes complete from what other traders already entered, so the list grows with
  * use instead of depending on a dataset someone has to maintain.
+ *
+ * The state list follows the country the trader signed up with. Currency and timezone are not asked for:
+ * the backend derives them from that country when the business is saved.
  */
 import React, { useMemo, useState } from 'react';
 import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
@@ -33,6 +36,8 @@ import { LocationPicker } from '../maps/LocationPicker';
 import type { SavedLocation } from '../maps/html';
 
 interface Props {
+  /** ISO country code from signup. Drives the state list. */
+  country: string;
   onContinue: (data: BusinessSetupFormData) => void | Promise<void>;
   onComplete: () => void;
   onSkip: () => void;
@@ -43,10 +48,14 @@ type Position = NonNullable<BusinessSetupFormData['shopPosition']>;
 const STEP = 2;
 const STEPS = 3;
 
-export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, onSkip }) => {
+export const BusinessSetupScreen: React.FC<Props> = ({ country, onContinue, onComplete, onSkip }) => {
   const c = useTradeFairColors();
   const s = useMemo(() => makeStyles(c), [c]);
-  const states = useMemo(() => getStatesByCountry('NG').map((state) => ({ label: state.name, value: state.code })), []);
+  const countryCode = (country || 'NG').toUpperCase();
+  const states = useMemo(
+    () => getStatesByCountry(countryCode).map((state) => ({ label: state.name, value: state.code })),
+    [countryCode],
+  );
   const categories = useMemo(() => businessCategories.map((item) => ({ label: item.label, value: item.id })), []);
   const staff = useMemo(() => staffOptions.map((item) => ({ label: item.label, value: item.id })), []);
 
@@ -99,11 +108,9 @@ export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, o
         businessName: name.trim(),
         category,
         businessType: model,
-        country: 'NG',
+        country: countryCode,
         state,
         city: lga.trim(),
-        currency: 'NGN',
-        timezone: 'Africa/Lagos',
         // Re-checked rather than trusted from `validate()`: TypeScript narrows a `const` only inside
         // the block that tested it, and a fallback here would silently send a position the trader
         // never chose. `validate` already refuses this case, so the branch is unreachable in practice.
@@ -129,7 +136,8 @@ export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, o
         borderColor: selected ? c.primary : c.divider,
         backgroundColor: selected ? c.primaryContainer : c.field,
       }]}>
-      {!!icon && <MaterialIcons name={icon as never} size={16} color={selected ? c.onPrimaryContainer : c.onSurfaceVariant} />}
+      {icon === 'tradefair' ? <TradeFairMark size={18} />
+        : !!icon && <MaterialIcons name={icon as never} size={16} color={selected ? c.onPrimaryContainer : c.onSurfaceVariant} />}
       <Text style={[typography.labelMd, { color: selected ? c.onPrimaryContainer : c.onSurface }]}>{label}</Text>
     </TouchableOpacity>;
 
@@ -187,9 +195,16 @@ export const BusinessSetupScreen: React.FC<Props> = ({ onContinue, onComplete, o
           chip(label, model === value, () => setModel(value)))}</View>
 
         <View style={s.twoUp}>
-          <SelectField label="State" value={state} options={states} placeholder="Select state"
+          {states.length > 0 ? <SelectField label="State" value={state} options={states} placeholder="Select state"
             sheetTitle="State" required style={s.twoUpCell}
-            onValueChange={(next) => { setState(next); setLga(''); }} />
+            onValueChange={(next) => { setState(next); setLga(''); }} /> : <View style={s.twoUpCell}>
+            <Text style={[typography.labelLg, { color: c.onSurface }]}>State / Region *</Text>
+            <View style={[s.inputBox, { backgroundColor: c.field, borderColor: c.divider }]}>
+              <TextInput value={state} onChangeText={(next) => { setState(next); setLga(''); }}
+                placeholder="Type your state or region" placeholderTextColor={c.outline}
+                style={[s.input, { color: c.onSurface }]} accessibilityLabel="State or region" />
+            </View>
+          </View>}
           <ShopLocationField label="LGA / Area" value={lga} onChangeText={setLga} kind="area"
             state={state || undefined} localOptions={lgas} placeholder={state ? 'e.g. Ikeja' : 'Pick a state first'}
             required helper={lgas.length ? `Lists the ${lgas.length} official LGAs in ${state}, or type your area.`

@@ -20,7 +20,7 @@ from sqlalchemy import select
 from app.core.config import get_settings
 from app.core.maze import DECOYS, _decoy_delay
 from app.modules.admin.models import SecurityEvent
-from tests.trade_support import PASSWORD, register_verified
+from tests.trade_support import PASSWORD, headers, register_verified
 
 LISTINGS = "/api/v1/marketplace/listings"
 ME = "/api/v1/auth/me"
@@ -66,8 +66,9 @@ async def test_decoys_404_when_maze_disabled(client, monkeypatch) -> None:
 
 
 async def test_data_decoy_headers_cloned_from_twin(client) -> None:
+    member = await register_verified(client, phone="08065550010", email="maze-headers@example.com")
     twin = await client.get(LISTINGS)
-    decoy = await client.get("/api/v1/admin/users")
+    decoy = await client.get("/api/v1/admin/users", headers=headers(member["access_token"]))
     assert decoy.status_code == 200
     # Header NAMES cloned from the real twin response (payload swapped,
     # framing mirrors the twin's: gzipped responses carry no length).
@@ -114,7 +115,8 @@ async def test_honeytoken_trip_logged_to_security_feed(client, session_factory) 
 
 
 async def test_non_honey_decoy_hit_is_not_logged_as_trip(client, session_factory) -> None:
-    assert (await client.get("/api/v1/admin/users")).status_code == 200
+    # Account data is refused to an anonymous caller exactly as the real route refuses it.
+    assert (await client.get("/api/v1/admin/users")).status_code == 401
     async with session_factory() as db:
         rows = await db.scalars(select(SecurityEvent).where(
             SecurityEvent.reason == "maze_honeytoken",
@@ -134,14 +136,16 @@ async def test_scanner_sweep_sees_maze_not_map(client, client_at) -> None:
         statuses[(decoy.method, decoy.path)] = resp.status_code
     data_decoys = [d for d in DECOYS.values() if d.kind == "data"]
     twin_decoys = [d for d in DECOYS.values() if d.kind == "twin"]
-    assert all(statuses[(d.method, d.path)] == 200 for d in data_decoys)
+    assert all(statuses[(d.method, d.path)] == (401 if d.needs_auth else 200) for d in data_decoys)
     assert all(statuses[(d.method, d.path)] == 401 for d in twin_decoys)
-    # The sweep tripped honeytokens, so THIS caller is now auto-blocked
-    # (Step 3): real routes refuse 403 - decoys above already proved
-    # unaffected. Controls the maze does not know remain honest 404s and
-    # the real public surface is exactly as before - for a caller that
-    # never touched the maze.
-    assert (await client.get("/api/v1/zzz-not-real")).status_code == 403
+    # The sweep tripped two honeytokens from this network: below the block
+    # threshold, so the address is not blocked yet (a shared NAT address is
+    # never blocked on one anonymous touch).
+    assert (await client.get("/api/v1/zzz-not-real")).status_code == 404
+    # A third trip reaches MAZE_IP_BLOCK_THRESHOLD and THIS caller is blocked:
+    # real routes refuse 403. Decoys above already proved they keep answering.
+    await client.post("/api/v1/auth/admin/login", json={"username": "admin", "password": "x"})
+    assert (await client.get("/api/v1/zzz-not-real")).status_code == 401
     async with client_at("127.0.0.2") as clean:
         assert (await clean.get("/api/v1/zzz-not-real")).status_code == 404
         assert (await clean.get(LISTINGS)).status_code == 200

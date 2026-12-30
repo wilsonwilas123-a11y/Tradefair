@@ -11,8 +11,10 @@ import time
 from app.core.config import LOCAL_ENVIRONMENTS, get_settings, secret_is_dev_default
 from app.core.keys import KeySetError, get_keyset, refresh_remote_jwks
 from app.core.behavioral import BehavioralMiddleware
+from app.modules.auth.challenge_router import router as challenge_router
 from app.core.maze import MazeMiddleware
 from app.core.request_signing import RequestSigningMiddleware
+from app.core.route_tokens import RouteTokenMiddleware
 from app.core.security_middleware import SecurityMiddleware, rate_limit_middleware
 from app.core.time import lagos_now
 from app.db.base import Base
@@ -150,6 +152,15 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 def create_app() -> FastAPI:
     settings = get_settings()
 
+    # Movement scoring must not enforce on uncalibrated thresholds (see config.py).
+    # A warning everywhere; a refusal to start in production.
+    from app.core.config import movement_calibration_problem
+    calibration_problem = movement_calibration_problem(settings)
+    if calibration_problem:
+        if settings.APP_ENV == "production":
+            raise RuntimeError(calibration_problem)
+        log.warning("%s (allowed outside production)", calibration_problem)
+
     if settings.APP_ENV == "production":
         # Fail fast rather than silently running with the checked-in dev secret.
         if secret_is_dev_default(settings.SECRET_KEY):
@@ -253,10 +264,18 @@ def create_app() -> FastAPI:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        # Browsers hide non-safelisted response headers from cross-origin JS.
+        # The step-up prompt needs X-Step-Up-Required to be readable.
+        expose_headers=["X-Step-Up-Required", "X-TF-Server-Time"],
     )
 
     # GZip compression
     app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+    # Route tokens (Layer 4): /api/r/{token}/... is rewritten to the real route. Added
+    # before the signing checker so it sits inside it (outermost first: maze, behavioral,
+    # signing, route tokens). Inert until ROUTE_TOKENS_REQUIRED is on.
+    app.add_middleware(RouteTokenMiddleware)
 
     # Request-signature checker (the lock): added last so it is the outermost
     # layer — unsigned or badly-signed app traffic is refused before routing,
@@ -288,6 +307,8 @@ def create_app() -> FastAPI:
         }
 
     app.include_router(auth_router, prefix=settings.API_V1_PREFIX)
+    # Image-challenge endpoints (Layer 2): /auth/challenge/pow, /auth/challenge, frame, solve.
+    app.include_router(challenge_router, prefix=settings.API_V1_PREFIX)
     app.include_router(admin_router, prefix=settings.API_V1_PREFIX)
     app.include_router(businesses_router, prefix=settings.API_V1_PREFIX)
     app.include_router(billing_router, prefix=settings.API_V1_PREFIX)

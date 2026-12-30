@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Security check</title>
+<style>
+  html { height: 100%; }
+  html, body { margin: 0; background: #fff; color: #111; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100%; padding: 12px; box-sizing: border-box; }
+  #status { font-size: 15px; text-align: center; min-height: 22px; margin-bottom: 8px; }
+  #stage { width: 100%; max-width: 440px; }
+  canvas { width: 100%; height: auto; display: block; touch-action: none; user-select: none; -webkit-user-select: none; border: 1px solid #ddd; border-radius: 8px; background: #fff; }
+  p.hint { font-size: 13px; color: #555; text-align: center; margin: 8px 0 0; }
+  #retry { display: none; margin-top: 12px; padding: 10px 18px; font-size: 15px; border: 0; border-radius: 8px; background: #111; color: #fff; }
+  [hidden] { display: none !important; }
+  button, input { font: inherit; min-height: 44px; }
+  button:focus-visible, input:focus-visible { outline: 3px solid #1a5fb4; outline-offset: 2px; }
+  #a11y-toggle { margin: 6px 0 10px; padding: 8px 14px; border: 2px solid #111; border-radius: 8px; background: #fff; color: #111; cursor: pointer; }
+  #a11y-panel { width: 100%; max-width: 440px; }
+  #a11y-panel h2 { font-size: 18px; margin: 4px 0 6px; }
+  #a11y-panel p { font-size: 15px; margin: 0 0 12px; }
+  .a11y-q { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+  .a11y-q label { font-size: 15px; }
+  .a11y-q input { padding: 8px 10px; font-size: 16px; border: 2px solid #555; border-radius: 6px; }
+  #a11y-submit { padding: 10px 18px; font-size: 15px; border: 0; border-radius: 8px; background: #111; color: #fff; cursor: pointer; }
+</style>
+</head>
+<body>
+<div id="status" role="status" aria-live="polite">Preparing the check&hellip;</div>
+<button id="a11y-toggle" type="button" aria-expanded="false" aria-controls="a11y-panel">Need an accessible option?</button>
+<div id="stage"><canvas id="view" width="10" height="10" role="img" aria-label="Maze check: drag from the green square to the red square with a mouse or touch. Keyboard and screen-reader users: use the accessible option above."></canvas></div>
+<p class="hint">Drag from the green square to the red square without lifting. Needs a mouse or touch.</p>
+<section id="a11y-panel" aria-labelledby="a11y-title" hidden>
+  <h2 id="a11y-title">Accessible check</h2>
+  <p>Answer each question by typing in its box. Press Tab to move between boxes, and Enter to check your answers.</p>
+  <form id="a11y-form" novalidate>
+    <div id="a11y-questions"></div>
+    <button id="a11y-submit" type="submit">Check my answers</button>
+  </form>
+</section>
+<button id="retry" type="button">Try again</button>
+<script>
+(function () {
+  'use strict';
+
+  // Replaced by the host app (React Native / web build). Admin loads this file directly
+  // and passes the API base in the query string instead.
+  var API_BASE = "__API_BASE__";
+  var UNSET = "__" + "API_BASE__";
+  if (API_BASE === UNSET) {
+    API_BASE = new URLSearchParams(location.search).get('api') || (location.origin + '/api/v1');
+  }
+
+  var CHALLENGE_PATH = '/auth/challenge';
+  var view = document.getElementById('view');
+  var ctx = view.getContext('2d');
+  var pix = document.createElement('canvas');
+  var pixCtx = pix.getContext('2d', { willReadFrequently: true });
+  var statusEl = document.getElementById('status');
+  var retryBtn = document.getElementById('retry');
+  var TEXT_ENCODER = new TextEncoder();
+
+  var state = null;       // { id, width, height, cell, margin, frameInterval, issuedAt }
+  var frame = null;       // ImageData of the latest frame, read from pix
+  var frameTimer = null;
+  var frameBusy = false;
+  var fingerprint = null;
+  var stroke = null;      // { active, cur, moves, samples, path, lastT }
+  var finished = false;
+  var generation = 0;     // bumps on restart so late responses are ignored
+
+  // ---------- messaging to the host (React Native WebView or a parent frame)
+  function send(msg) {
+    var text = JSON.stringify(msg);
+    if (window.ReactNativeWebView && window.ReactNativeWebView.postMessage) {
+      window.ReactNativeWebView.postMessage(text);
+    } else if (window.parent && window.parent !== window) {
+      // Target our own origin, never '*': the token must not reach a parent
+      // page on another origin that happens to frame this check. The host
+      // always shares this origin (srcdoc inherits it; admin is same-origin).
+      if (window.location.origin && window.location.origin !== 'null') {
+        window.parent.postMessage(text, window.location.origin);
+      }
+    }
+  }
+
+  function setStatus(text) { statusEl.textContent = text; }
+
+  // ---------- SHA-256 (synchronous, works without a secure context)
+  var K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+  ]);
+  var W = new Uint32Array(64);
+
+  function rotr(x, n) { return (x >>> n) | (x << (32 - n)); }
+
+  // Digest of a byte array, as eight 32-bit words (big-endian order).
+  function sha256Words(msg, out) {
+    var len = msg.length;
+    var padded = new Uint8Array(((len + 9 + 63) >> 6) << 6);
+    padded.set(msg);
+    padded[len] = 0x80;
+    var view32 = new DataView(padded.buffer);
+    var bitLen = len * 8;
+    view32.setUint32(padded.length - 8, Math.floor(bitLen / 4294967296));
+    view32.setUint32(padded.length - 4, bitLen >>> 0);
+    var H = out || new Uint32Array(8);
+    H[0] = 0x6a09e667; H[1] = 0xbb67ae85; H[2] = 0x3c6ef372; H[3] = 0xa54ff53a;
+    H[4] = 0x510e527f; H[5] = 0x9b05688c; H[6] = 0x1f83d9ab; H[7] = 0x5be0cd19;
+    for (var off = 0; off < padded.length; off += 64) {
+      var i;
+      for (i = 0; i < 16; i++) W[i] = view32.getUint32(off + i * 4);
+      for (i = 16; i < 64; i++) {
+        var x = W[i - 15], y = W[i - 2];
+        var s0 = rotr(x, 7) ^ rotr(x, 18) ^ (x >>> 3);
+        var s1 = rotr(y, 17) ^ rotr(y, 19) ^ (y >>> 10);
+        W[i] = (W[i - 16] + s0 + W[i - 7] + s1) | 0;
+      }
+      var a = H[0], b = H[1], c = H[2], d = H[3], e = H[4], f = H[5], g = H[6], h = H[7];
+      for (i = 0; i < 64; i++) {
+        var S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        var ch = (e & f) ^ (~e & g);
+        var t1 = (h + S1 + ch + K[i] + W[i]) | 0;
+        var S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        var maj = (a & b) ^ (a & c) ^ (b & c);
+        var t2 = (S0 + maj) | 0;
+        h = g; g = f; f = e; e = (d + t1) | 0;
+        d = c; c = b; b = a; a = (t1 + t2) | 0;
+      }
+      H[0] = (H[0] + a) | 0; H[1] = (H[1] + b) | 0; H[2] = (H[2] + c) | 0; H[3] = (H[3] + d) | 0;
+      H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
+    }
+    return H;
+  }
+
+  function leadingZeroBits(H) {
+    var bits = 0;
+    for (var i = 0; i < 8; i++) {
+      if (H[i] === 0) { bits += 32; continue; }
+      return bits + Math.clz32(H[i]);
+    }
+    return bits;
+  }
+
+  // Finds a nonce where sha256(seed + nonce) has `bits` leading zero bits.
+  // Works in slices so the page stays responsive while it runs.
+  function solvePow(seed, bits) {
+    return new Promise(function (resolve) {
+      var seedBytes = TEXT_ENCODER.encode(seed);
+      var nonce = 0;
+      var words = new Uint32Array(8);
+      function slice() {
+        var stop = Date.now() + 30;
+        while (Date.now() < stop) {
+          for (var k = 0; k < 500; k++) {
+            var digits = TEXT_ENCODER.encode(String(nonce));
+            var msg = new Uint8Array(seedBytes.length + digits.length);
+            msg.set(seedBytes, 0);
+            msg.set(digits, seedBytes.length);
+            sha256Words(msg, words);
+            if (leadingZeroBits(words) >= bits) {
+              resolve(String(nonce));
+              return;
+            }
+            nonce++;
+          }
+        }
+        setTimeout(slice, 0);
+      }
+      slice();
+    });
+  }
+
+  // ---------- automation signals (evidence only; the server decides)
+  function webglStrings() {
+    try {
+      var gl = document.createElement('canvas').getContext('webgl');
+      var ext = gl && gl.getExtension('WEBGL_debug_renderer_info');
+      if (!gl || !ext) return { vendor: null, renderer: null };
+      return {
+        vendor: String(gl.getParameter(ext.UNMASKED_VENDOR_WEBGL)),
+        renderer: String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL))
+      };
+    } catch (err) {
+      return { vendor: null, renderer: null };
+    }
+  }
+
+  function stackProbe() {
+    try {
+      var err = new Error('probe');
+      var read = 0, started = 0;
+      Object.defineProperty(err, 'stack', {
+        get: function () { read = performance.now() - started; return ''; }
+      });
+      started = performance.now();
+      console.debug(err);
+      return read;
+    } catch (err) {
+      return null;
+    }
+  }
+
+  function collectSignals() {
+    var nav = navigator;
+    var gl = webglStrings();
+    var permissions = null;
+    var probe = stackProbe();
+    var pending = (nav.permissions && nav.permissions.query)
+      ? nav.permissions.query({ name: 'notifications' }).then(function (s) { return s.state; }, function () { return null; })
+      : Promise.resolve(null);
+    return pending.then(function (state) {
+      permissions = state;
+      return {
+        ua: nav.userAgent,
+        webdriver: nav.webdriver === true,
+        chrome_runtime: typeof window.chrome !== 'undefined',
+        plugins: nav.plugins ? nav.plugins.length : 0,
+        languages: Array.prototype.slice.call(nav.languages || []),
+        webgl_vendor: gl.vendor,
+        webgl_renderer: gl.renderer,
+        permissions_notification: permissions,
+        notification_permission: (typeof Notification !== 'undefined') ? Notification.permission : null,
+        hardware_concurrency: nav.hardwareConcurrency || null,
+        platform: nav.platform,
+        screen: [window.screen.width, window.screen.height],
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        stack_probe_ms: probe
+      };
+    });
+  }
+
+  // ---------- network
+  function post(path, body) {
+    return fetch(API_BASE + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      credentials: 'omit',
+      cache: 'no-store'
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (data) {
+        return { status: res.status, body: data };
+      });
+    });
+  }
+
+  // ---------- maze rendering and wall reads (the same pixels the user sees)
+  function drawView() {
+    if (!frame) return;
+    view.width = pix.width;
+    view.height = pix.height;
+    ctx.drawImage(pix, 0, 0);
+    if (stroke && stroke.path.length > 1) {
+      ctx.strokeStyle = '#1e9e4a';
+      ctx.lineWidth = 4;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(stroke.path[0].x, stroke.path[0].y);
+      for (var i = 1; i < stroke.path.length; i++) ctx.lineTo(stroke.path[i].x, stroke.path[i].y);
+      ctx.stroke();
+    }
+    drawEnds();
+  }
+
+  function drawEnds() {
+    var c = state.cell, m = state.margin, w = state.width, h = state.height;
+    ctx.fillStyle = 'rgba(30,158,74,0.35)';
+    ctx.fillRect(m + 4, m + 4, c - 8, c - 8);
+    ctx.fillStyle = 'rgba(200,40,40,0.35)';
+    ctx.fillRect(m + (w - 1) * c + 4, m + (h - 1) * c + 4, c - 8, c - 8);
+  }
+
+  function loadFrame(gen) {
+    if (frameBusy || !state) return Promise.resolve();
+    frameBusy = true;
+    return fetch(API_BASE + CHALLENGE_PATH + '/' + state.id + '/frame', { credentials: 'omit', cache: 'no-store' })
+      .then(function (res) {
+        if (res.status === 404) { throw new Error('expired'); }
+        if (!res.ok) { return null; }  // rate-limited or transient: keep the last frame
+        return res.blob().then(function (blob) { return createImageBitmap(blob); }).then(function (bmp) {
+          if (gen !== generation) return;
+          pix.width = bmp.width;
+          pix.height = bmp.height;
+          pixCtx.drawImage(bmp, 0, 0);
+          frame = pixCtx.getImageData(0, 0, pix.width, pix.height);
+          drawView();
+        });
+      })
+      .catch(function (err) {
+        if (err && err.message === 'expired') fail('That check expired.');
+      })
+      .then(function () { frameBusy = false; });
+  }
+
+  function isDark(x, y) {
+    var i = (y * frame.width + x) * 4;
+    return (frame.data[i] + frame.data[i + 1] + frame.data[i + 2]) < 384;
+  }
+
+  // True when the edge between two adjacent cells is open in the current frame.
+  function wallOpen(a, b) {
+    if (!frame) return false;
+    var c = state.cell, m = state.margin, dx, dy, k, i;
+    if (b.x !== a.x) {
+      var ex = m + Math.max(a.x, b.x) * c;
+      var y0 = m + a.y * c + 4, y1 = y0 + c - 8;
+      for (i = y0; i <= y1; i++) for (dx = -1; dx <= 1; dx++) if (isDark(ex + dx, i)) return false;
+    } else {
+      var ey = m + Math.max(a.y, b.y) * c;
+      var x0 = m + a.x * c + 4, x1 = x0 + c - 8;
+      for (k = x0; k <= x1; k++) for (dy = -1; dy <= 1; dy++) if (isDark(k, ey + dy)) return false;
+    }
+    return true;
+  }
+
+  function cellAt(p) {
+    var c = state.cell, m = state.margin;
+    var cx = Math.floor((p.x - m) / c), cy = Math.floor((p.y - m) / c);
+    if (cx < 0 || cy < 0 || cx >= state.width || cy >= state.height) return null;
+    return { x: cx, y: cy };
+  }
+
+  function toImage(ev) {
+    var r = view.getBoundingClientRect();
+    return {
+      x: (ev.clientX - r.left) * (view.width / r.width),
+      y: (ev.clientY - r.top) * (view.height / r.height)
+    };
+  }
+
+  // ---------- drawing the route (telemetry is taken from the same pointer stream)
+  function beginStroke() {
+    stroke = { active: true, cur: { x: 0, y: 0 }, moves: [], samples: [], path: [], lastT: -1 };
+  }
+
+  function elapsed() {
+    return performance.now() - state.issuedAt;
+  }
+
+  function onDown(ev) {
+    if (!state || finished || !frame) return;
+    var p = toImage(ev);
+    var cell = cellAt(p);
+    if (!cell || cell.x !== 0 || cell.y !== 0) {
+      setStatus('Start from the green square.');
+      return;
+    }
+    beginStroke();
+    view.setPointerCapture(ev.pointerId);
+    setStatus('Keep dragging to the red square.');
+    addSample(p);
+    drawView();
+  }
+
+  function addSample(p) {
+    var t = Math.max(0, elapsed());
+    if (t <= stroke.lastT) return;  // telemetry needs strictly increasing time
+    stroke.lastT = t;
+    if (stroke.samples.length < 4000) stroke.samples.push([Math.round(t * 10) / 10, p.x, p.y]);
+    stroke.path.push(p);
+  }
+
+  function onMove(ev) {
+    if (!stroke || !stroke.active || finished) return;
+    var p = toImage(ev);
+    addSample(p);
+    var cell = cellAt(p);
+    if (cell && (cell.x !== stroke.cur.x || cell.y !== stroke.cur.y)) {
+      var adjacent = Math.abs(cell.x - stroke.cur.x) + Math.abs(cell.y - stroke.cur.y) === 1;
+      if (adjacent && wallOpen(stroke.cur, cell)) {
+        var m = cell.x - stroke.cur.x === 1 ? 'E' : cell.x - stroke.cur.x === -1 ? 'W'
+          : cell.y - stroke.cur.y === 1 ? 'S' : 'N';
+        stroke.moves.push({ m: m, t: Math.round(elapsed()) });
+        stroke.cur = cell;
+        if (cell.x === state.width - 1 && cell.y === state.height - 1) {
+          drawView();
+          finish();
+          return;
+        }
+      }
+    }
+    drawView();
+  }
+
+  function onUp() {
+    if (!stroke || !stroke.active || finished) return;
+    // Lifting before the exit: the route is discarded and the same check can be restarted.
+    stroke = null;
+    setStatus('Keep your finger on the maze until you reach the red square.');
+    drawView();
+  }
+
+  // ---------- finishing: send route + telemetry, get the token
+  function finish() {
+    finished = true;
+    stopFrames();
+    var payload = {
+      moves: stroke.moves,
+      telemetry: stroke.samples,
+      fingerprint: fingerprint
+    };
+    setStatus('Checking your answer…');
+    post(CHALLENGE_PATH + '/' + state.id + '/solve', payload).then(function (res) {
+      if (res.status === 200 && res.body && res.body.challenge_token) {
+        setStatus('Verified.');
+        send({
+          type: 'tradefair-challenge',
+          status: 'ok',
+          challenge_token: res.body.challenge_token,
+          fingerprint_id: res.body.fingerprint_id
+        });
+      } else {
+        fail(res.status === 429 ? 'Too many attempts. Wait a minute and try again.'
+          : 'We could not verify this check. Try again.');
+      }
+    }, function () {
+      fail('Network problem. Check your connection and try again.');
+    });
+  }
+
+  function stopFrames() {
+    if (frameTimer) { clearInterval(frameTimer); frameTimer = null; }
+  }
+
+  function fail(message) {
+    stopFrames();
+    stroke = null;
+    setStatus(message);
+    retryBtn.style.display = 'inline-block';
+    send({ type: 'tradefair-challenge', status: 'refused' });
+  }
+
+  // ---------- the flow: signals -> PoW -> issue -> frames -> solve
+  function start() {
+    generation++;
+    var gen = generation;
+    stopFrames();
+    stroke = null;
+    finished = false;
+    frame = null;
+    retryBtn.style.display = 'none';
+    setStatus('Checking your browser…');
+
+    collectSignals().then(function (signals) {
+      if (gen !== generation) return null;
+      fingerprint = signals;
+      setStatus('Preparing the maze…');
+      return post(CHALLENGE_PATH + '/pow', { fingerprint: signals }).then(function (res) {
+        if (gen !== generation) return null;
+        if (res.status !== 200) { throw { refused: res }; }
+        return solvePow(res.body.seed, res.body.bits).then(function (nonce) {
+          if (gen !== generation) return null;
+          return post(CHALLENGE_PATH, { seed: res.body.seed, nonce: nonce, fingerprint: signals });
+        });
+      });
+    }).then(function (res) {
+      if (!res || gen !== generation) return;
+      if (res.status !== 200) { throw { refused: res }; }
+      state = {
+        id: res.body.challenge_id,
+        width: res.body.width,
+        height: res.body.height,
+        cell: res.body.cell,
+        margin: res.body.margin,
+        frameInterval: res.body.frame_interval_ms || 1000,
+        issuedAt: performance.now()
+      };
+      setStatus('Drag from the green square to the red square.');
+      return loadFrame(gen).then(function () {
+        if (gen !== generation) return;
+        frameTimer = setInterval(function () { loadFrame(gen); }, state.frameInterval);
+      });
+    }).catch(function (err) {
+      if (gen !== generation) return;
+      if (err && err.refused) {
+        var s = err.refused.status;
+        fail(s === 429 ? 'Too many attempts. Wait a minute and try again.'
+          : 'We could not start the check. Try again.');
+      } else {
+        fail('We could not start the check. Try again.');
+      }
+    });
+  }
+
+  view.addEventListener('pointerdown', onDown);
+  view.addEventListener('pointermove', onMove);
+  view.addEventListener('pointerup', onUp);
+  view.addEventListener('pointercancel', onUp);
+  view.addEventListener('lostpointercapture', onUp);
+  // ---------- accessible path: text questions for keyboard and screen-reader users
+  // Same PoW gate, same single-use token. The answers are checked on the server only.
+  var mode = 'visual';
+  var accessibleChallenge = null;  // { id, gen } while questions are on screen
+  var toggleBtn = document.getElementById('a11y-toggle');
+  var panel = document.getElementById('a11y-panel');
+  var a11yForm = document.getElementById('a11y-form');
+  var questionsEl = document.getElementById('a11y-questions');
+  var stageEl = document.getElementById('stage');
+  var hintEl = document.querySelector('p.hint');
+
+  function showMode(next) {
+    mode = next;
+    var accessible = next === 'accessible';
+    stageEl.hidden = accessible;
+    hintEl.hidden = accessible;
+    panel.hidden = !accessible;
+    toggleBtn.setAttribute('aria-expanded', String(accessible));
+    toggleBtn.textContent = accessible ? 'Use the visual check instead' : 'Need an accessible option?';
+  }
+
+  function refusedText(err) {
+    var s = err && err.refused ? err.refused.status : 0;
+    return s === 429 ? 'Too many attempts. Wait a minute and try again.'
+      : 'We could not start the check. Try again.';
+  }
+
+  function startAccessible() {
+    generation++;
+    var gen = generation;
+    stopFrames();
+    stroke = null;
+    finished = false;
+    state = null;
+    accessibleChallenge = null;
+    questionsEl.textContent = '';
+    retryBtn.style.display = 'none';
+    setStatus('Checking your browser…');
+    collectSignals().then(function (signals) {
+      if (gen !== generation) return null;
+      fingerprint = signals;
+      setStatus('Preparing your questions…');
+      return post(CHALLENGE_PATH + '/pow', { fingerprint: signals }).then(function (res) {
+        if (gen !== generation) return null;
+        if (res.status !== 200) { throw { refused: res }; }
+        return solvePow(res.body.seed, res.body.bits).then(function (nonce) {
+          if (gen !== generation) return null;
+          return post(CHALLENGE_PATH + '/accessible', { seed: res.body.seed, nonce: nonce, fingerprint: signals });
+        });
+      });
+    }).then(function (res) {
+      if (!res || gen !== generation) return;
+      if (res.status !== 200) { throw { refused: res }; }
+      renderQuestions(res.body, gen);
+    }).catch(function (err) {
+      if (gen !== generation) return;
+      fail(refusedText(err));
+    });
+  }
+
+  function renderQuestions(body, gen) {
+    accessibleChallenge = { id: body.challenge_id, gen: gen };
+    questionsEl.textContent = '';
+    body.questions.forEach(function (q, i) {
+      var wrap = document.createElement('div');
+      wrap.className = 'a11y-q';
+      var label = document.createElement('label');
+      label.htmlFor = 'a11y-q' + i;
+      label.textContent = (i + 1) + '. ' + q.prompt;
+      var input = document.createElement('input');
+      input.type = 'text';
+      input.id = 'a11y-q' + i;
+      input.name = 'a11y-q' + i;
+      input.autocomplete = 'off';
+      input.autocapitalize = 'none';
+      input.spellcheck = false;
+      input.required = true;
+      wrap.append(label, input);
+      questionsEl.append(wrap);
+    });
+    setStatus('Answer each question, then choose Check my answers. You have ' +
+      (body.max_attempts || 3) + ' attempts.');
+    var first = questionsEl.querySelector('input');
+    if (first) first.focus();
+  }
+
+  toggleBtn.addEventListener('click', function () {
+    if (mode === 'visual') {
+      showMode('accessible');
+      startAccessible();
+    } else {
+      showMode('visual');
+      start();
+    }
+  });
+
+  a11yForm.addEventListener('submit', function (event) {
+    event.preventDefault();
+    if (!accessibleChallenge || mode !== 'accessible') return;
+    var inputs = questionsEl.querySelectorAll('input');
+    var answers = [];
+    var firstEmpty = null;
+    inputs.forEach(function (input) {
+      var value = input.value.trim();
+      answers.push(value);
+      if (!value && !firstEmpty) firstEmpty = input;
+    });
+    if (firstEmpty) {
+      setStatus('Please answer every question.');
+      firstEmpty.focus();
+      return;
+    }
+    var gen = accessibleChallenge.gen;
+    var id = accessibleChallenge.id;
+    setStatus('Checking your answers…');
+    post(CHALLENGE_PATH + '/accessible/' + id + '/answer', { answers: answers, fingerprint: fingerprint })
+      .then(function (res) {
+        if (gen !== generation) return;
+        if (res.status === 200 && res.body && res.body.challenge_token) {
+          accessibleChallenge = null;
+          setStatus('Verified.');
+          send({
+            type: 'tradefair-challenge',
+            status: 'ok',
+            challenge_token: res.body.challenge_token,
+            fingerprint_id: res.body.fingerprint_id
+          });
+        } else if (res.status === 403 && res.body && /not right/.test(res.body.detail || '')) {
+          setStatus('Some answers are not right. Check them and try again.');
+          var first = inputs[0];
+          for (var i = 0; i < inputs.length; i++) { if (!inputs[i].value.trim()) { first = inputs[i]; break; } }
+          first.focus();
+        } else {
+          accessibleChallenge = null;
+          fail(res.status === 429 ? 'Too many attempts. Wait a minute and try again.'
+            : 'This check has ended. Start it again.');
+        }
+      }, function () {
+        if (gen !== generation) return;
+        accessibleChallenge = null;
+        fail('Network problem. Check your connection and try again.');
+      });
+  });
+
+  function restart() {
+    if (mode === 'accessible') startAccessible(); else start();
+  }
+
+  retryBtn.addEventListener('click', restart);
+
+  window.addEventListener('beforeunload', stopFrames);
+  start();
+})();
+</script>
+</body>
+</html>

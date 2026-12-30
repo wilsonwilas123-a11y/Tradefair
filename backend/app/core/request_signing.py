@@ -729,10 +729,12 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
 
         if (
             request.method == "OPTIONS"
-            or not path.startswith(settings.API_V1_PREFIX)
+            or not path.startswith((settings.API_V1_PREFIX, "/api/r/"))
             or is_public_infra_path(path)
             or _is_webhook_path(path)
             or path.rstrip("/") in _bootstrap_paths(settings.API_V1_PREFIX)
+            # Pre-login image challenge (PoW-gated, rate-limited): before any key exists.
+            or path.startswith(f"{settings.API_V1_PREFIX.rstrip('/')}/auth/challenge")
         ):
             return await _pass()
 

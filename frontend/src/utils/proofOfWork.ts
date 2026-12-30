@@ -28,10 +28,44 @@ export interface PowChallenge {
 
 export const POW_HEADER = 'X-TF-PoW';
 
-/** Default wall-clock budget for one solve; ~100x the expected cost at
- *  the highest server tier on modest hardware, so only a pathological
- *  challenge (buggy server, absurd difficulty) ever hits it. */
-export const POW_SOLVE_BUDGET_MS = 10_000;
+/** Default wall-clock budget for one solve, measured from the start of the grind.
+ *  30 s, measured with the app's own solver in headless Chromium at the 18-bit register floor
+ *  (40 trials per throttle, /tmp/powbench/results_d18_n40.json):
+ *    4x CPU throttle: median 3.1 s, p90 13.6 s, p95 15.4 s, max 41.0 s, 1 of 40 over 30 s.
+ *    6x CPU throttle: median 4.6 s, p90 13.9 s, p95 19.2 s, max 32.4 s, 1 of 40 over 30 s.
+ *  The tail is sampled, so these are estimates. A 20 s budget would time out roughly 2.5% of
+ *  first attempts at 4x and at 6x; 30 s cuts that tail further. The longer wait is covered by an
+ *  interim "still verifying" message at POW_SLOW_HINT_MS. The server's 120 s claim lifetime
+ *  (POW_TTL_SECONDS) still comfortably covers it. The difficulty floor is not lowered to meet a
+ *  time budget. */
+export const POW_SOLVE_BUDGET_MS = 30_000;
+
+/** When a solve is still running after this long, the UI shows the interim status. The
+ *  retry alert is shown only once the full POW_SOLVE_BUDGET_MS has been used. */
+export const POW_SLOW_HINT_MS = 15_000;
+
+/** Tag carried by a solve that ran out of budget. Callers check `code`, not `instanceof`,
+ *  because transpiled Error subclasses do not always keep `instanceof`. */
+export const POW_TIMEOUT_CODE = 'pow_timeout';
+
+export class PowSolveTimeoutError extends Error {
+  readonly code = POW_TIMEOUT_CODE;
+  readonly difficulty: number;
+  readonly budgetMs: number;
+  readonly elapsedMs: number;
+
+  constructor(difficulty: number, budgetMs: number, elapsedMs: number) {
+    super('Proof-of-work solve exceeded its time budget.');
+    this.name = 'PowSolveTimeoutError';
+    this.difficulty = difficulty;
+    this.budgetMs = budgetMs;
+    this.elapsedMs = elapsedMs;
+  }
+}
+
+export function isPowSolveTimeout(error: unknown): error is PowSolveTimeoutError {
+  return (error as { code?: unknown } | null)?.code === POW_TIMEOUT_CODE;
+}
 
 const MAX_DIFFICULTY = 40;
 const CHUNK = 8192;
@@ -55,8 +89,11 @@ function meetsDifficulty(digest: Uint8Array, difficulty: number): boolean {
 
 /**
  * Grind `counter` until SHA256("<nonce>:<counter>") meets the difficulty.
- * Returns the counter as a string, or null on timeout / invalid input.
+ * Returns the counter as a string. Returns null for an invalid or already-expired challenge.
+ * Throws PowSolveTimeoutError when the budget runs out, so the caller can say "this is taking
+ * longer than expected" instead of sending no claim and getting a generic refusal.
  */
+
 export async function solvePowChallenge(
   challenge: PowChallenge,
   budgetMs: number = POW_SOLVE_BUDGET_MS,
@@ -65,7 +102,8 @@ export async function solvePowChallenge(
   if (!nonce || !Number.isInteger(difficulty) || difficulty < 1 || difficulty > MAX_DIFFICULTY) {
     return null;
   }
-  const deadline = Date.now() + budgetMs;
+  const start = Date.now();
+  const deadline = start + budgetMs;
   if (expires_at && expires_at * 1000 <= Date.now()) {
     return null; // already dead — don't burn battery on it
   }
@@ -79,7 +117,7 @@ export async function solvePowChallenge(
       }
     }
     if (Date.now() > deadline) {
-      return null;
+      throw new PowSolveTimeoutError(difficulty, budgetMs, Date.now() - start);
     }
     // Yield so the UI thread stays responsive during the grind.
     await new Promise((resolve) => setTimeout(resolve, 0));

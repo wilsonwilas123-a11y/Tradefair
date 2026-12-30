@@ -48,6 +48,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import throttle
+from app.core.kv import get_kv
 from app.core.config import get_settings
 from app.core.request_signing import get_nonce_store
 from app.core.risk import evaluate_risk, record_risk_signal
@@ -69,11 +70,19 @@ class PowRefused(Exception):
         self.retry_after = retry_after
 
 
-def _mac(nonce: str, bits: int, expires: int) -> str:
+def _mac(nonce: str, bits: int, expires: int, purpose: str = "bootstrap") -> str:
+    """HMAC over the claim. The purpose is inside the MAC (not the header), so a claim
+    issued for login cannot be replayed at register, where the floor is higher. The
+    bootstrap purpose keeps the original message, so existing claims still verify."""
     secret = get_settings().SECRET_KEY.encode()
+    tag = "tf-pow:v1" if purpose == "bootstrap" else f"tf-pow:v1:{purpose}"
     return hmac.new(
-        secret, f"tf-pow:v1|{nonce}|{bits}|{expires}".encode(), hashlib.sha256
+        secret, f"{tag}|{nonce}|{bits}|{expires}".encode(), hashlib.sha256
     ).hexdigest()
+
+
+def _device_key(device_id: str) -> str:
+    return hashlib.sha256(device_id.encode()).hexdigest()[:32]
 
 
 def leading_zero_bits(digest: bytes) -> int:
@@ -119,7 +128,8 @@ async def subject_for_identifier(
 
 async def issue_pow_challenge(
     db: AsyncSession, identifier: str | None, identifier_type, ip: str,
-    country_code: str = "NG",
+    country_code: str = "NG", *, purpose: str = "bootstrap",
+    device_id: str | None = None,
 ) -> dict:
     """Mint a challenge, tiered by the account's current risk decision.
 
@@ -153,17 +163,37 @@ async def issue_pow_challenge(
             elif score >= 20:
                 bits = settings.POW_BITS_MID
 
+    if purpose == "register":
+        bits = max(bits, settings.POW_BITS_REGISTER)
+    # Per-fingerprint climb (same window mechanics as app/core/hashcash.py). The primary
+    # signal is this device's request count in a 60 s window: +1 bit per POW_CLIMB_STEP
+    # requests. The IP signal is secondary and counts DISTINCT devices, so a shared carrier
+    # NAT with many honest phones does not climb for everyone; it adds +1 only once
+    # POW_CLIMB_IP_DEVICES distinct devices have been seen from one IP. A client that sends
+    # no device id falls back to a per-IP request count, which is the stricter reading.
+    kv = get_kv()
+    step = max(1, settings.POW_CLIMB_STEP)
+    if device_id:
+        device_count = await kv.incr(f"pow-climb:dev:{_device_key(device_id)}", 60)
+        extra = device_count // step
+        if device_count == 1:
+            distinct = await kv.incr(f"pow-climb:ip-devices:{ip or 'unknown'}", 60)
+            if distinct >= settings.POW_CLIMB_IP_DEVICES:
+                extra += 1
+    else:
+        extra = (await kv.incr(f"pow-climb:ip:{ip or 'unknown'}", 60)) // step
+    bits = min(settings.POW_CLIMB_CAP_BITS, bits + extra) if extra else bits
     nonce = secrets.token_hex(16)
     expires = int(time.time()) + settings.POW_TTL_SECONDS
     return {
         "nonce": nonce,
         "difficulty": bits,
         "expires_at": expires,
-        "mac": _mac(nonce, bits, expires),
+        "mac": _mac(nonce, bits, expires, purpose),
     }
 
 
-async def verify_pow(value: str) -> str:
+async def verify_pow(value: str, purpose: str = "bootstrap") -> str:
     """Classify a submitted claim: ok | absent | invalid | expired | replayed."""
     if not value:
         return "absent"
@@ -179,7 +209,7 @@ async def verify_pow(value: str) -> str:
         return "invalid"
     if not (1 <= bits <= 40) or counter < 0:
         return "invalid"
-    if not hmac.compare_digest(_mac(nonce, bits, expires), mac.strip().lower()):
+    if not hmac.compare_digest(_mac(nonce, bits, expires, purpose), mac.strip().lower()):
         return "invalid"
     now = int(time.time())
     if now > expires:
@@ -193,7 +223,9 @@ async def verify_pow(value: str) -> str:
     return "ok"
 
 
-async def enforce_pow(request, db: AsyncSession, user_id: str | None = None) -> JSONResponse | None:
+async def enforce_pow(request, db: AsyncSession, user_id: str | None = None,
+                     required: bool | None = None,
+                     purpose: str = "bootstrap") -> JSONResponse | None:
     """Gate one bootstrap attempt. None = proceed; a response = refuse with it.
 
     Optional mode (``POW_REQUIRED=False``): missing claim proceeds and
@@ -201,11 +233,14 @@ async def enforce_pow(request, db: AsyncSession, user_id: str | None = None) -> 
     modes. Recording is best-effort and never changes a proceed decision.
     """
     settings = get_settings()
+    # Layer 5 (depth) can demand a claim for one request even when the global
+    # POW_REQUIRED is off. None = use the global setting.
+    required = settings.POW_REQUIRED if required is None else required
     ip = request.client.host if request.client else ""
-    outcome = await verify_pow((request.headers.get(HEADER_POW) or "").strip())
+    outcome = await verify_pow((request.headers.get(HEADER_POW) or "").strip(), purpose)
     if outcome == "ok":
         return None
-    if outcome == "absent" and not settings.POW_REQUIRED:
+    if outcome == "absent" and not required:
         await record_risk_signal(
             db, reason="pow_absent", user_id=user_id,
             method=request.method, path=request.url.path, ip_address=ip,

@@ -139,7 +139,7 @@ class BehavioralMiddleware:
             return
         method = scope.get("method", "GET")
         path = scope.get("path", "")
-        if method != "GET" or not path.startswith("/api/v1/"):
+        if method != "GET" or not path.startswith(("/api/v1/", "/api/r/")):
             await self.app(scope, receive, send)
             return
 

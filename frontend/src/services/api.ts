@@ -5,6 +5,7 @@
  */
 
 import axios, { AxiosInstance, AxiosError, InternalAxiosRequestConfig } from 'axios';
+import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import type { BusinessSetupFormData } from '../types/design-system.types';
 import type {
@@ -34,7 +35,15 @@ import {
 } from '../utils/signing';
 import { captureMotionClaim, isMotionSensitive } from '../utils/motion';
 import { computeDeviceClaim } from '../utils/deviceSignals';
-import { buildPowHeader, POW_HEADER, solvePowChallenge, type PowChallenge } from '../utils/proofOfWork';
+import {
+  buildPowHeader, isPowSolveTimeout, POW_HEADER, POW_TIMEOUT_CODE, solvePowChallenge,
+  type PowChallenge, type PowSolveTimeoutError,
+} from '../utils/proofOfWork';
+import { stableDeviceId } from '../utils/deviceId';
+import { logPowTimeout } from '../utils/powTelemetry';
+import { trackPowSolve } from '../utils/powStatus';
+import { requestChallenge, type ChallengeResult } from '../security/challengeBroker';
+import { requestStepUp } from '../security/stepUpBroker';
 import { clampOccurredAt, existingRecordId, type OpKind, type OutboxOp } from '../utils/outbox';
 import type { SavedLocation } from '../maps/html';
 export type { SavedLocation };
@@ -44,7 +53,7 @@ export type { SavedLocation };
 // iOS simulator: localhost works directly
 // Physical device: use your machine's LAN IP (e.g., 192.168.x.x)
 // Set EXPO_PUBLIC_API_URL to reach a backend on your LAN (physical device, iOS simulator).
-const API_BASE_URL =
+export const API_BASE_URL =
   process.env.EXPO_PUBLIC_API_URL ??
   (__DEV__
     ? 'http://10.0.2.2:8000/api/v1' // Android emulator
@@ -55,6 +64,8 @@ export interface APIResponse<T = any> {
   success: boolean;
   data?: T;
   error?: string;
+  /** Set for client-side failures the UI can act on (e.g. 'pow_timeout'). */
+  code?: string;
   message?: string;
   status?: number;
   /**
@@ -326,6 +337,8 @@ export interface LoginCredentials {
   password: string;
   identifierType: LoginIdentifierType;
   countryCode?: string;
+  /** Solved maze check. When absent, login asks the check UI for one. */
+  challenge?: ChallengeResult;
 }
 
 export interface OAuthLoginData {
@@ -1213,6 +1226,27 @@ function requestSigningBody(data: unknown): string {
   return JSON.stringify(data);
 }
 
+/** The device id is an optional climb key: if SecureStore is unavailable the challenge is
+ *  still issued (per-IP climb applies), so a failure here must never block sign-in. */
+async function safeDeviceId(): Promise<string | undefined> {
+  try {
+    const id = await stableDeviceId();
+    return id && id.length >= 8 && id.length <= 128 ? id : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Shown when this device could not finish the security check within its time budget. The
+ *  user can retry; it is not a credentials problem and not an app-version problem. */
+export const POW_TIMEOUT_MESSAGE =
+  'This is taking longer than expected on this device. Try again?';
+
+function platformLabel(): 'ios' | 'android' | 'web' | 'other' {
+  const os = Platform?.OS;
+  return os === 'ios' || os === 'android' || os === 'web' ? os : 'other';
+}
+
 class APIService {
   private client: AxiosInstance;
   private accessToken: string | null = null;
@@ -1340,7 +1374,7 @@ class APIService {
         // validation errors echo submitted input) is ever written to the
         // device log, in any build. The rejection itself is the signal.
         const config = error.config as
-          | (InternalAxiosRequestConfig & { _tfSignRetry?: boolean })
+          | (InternalAxiosRequestConfig & { _tfSignRetry?: boolean; _tfStepUpRetry?: boolean })
           | undefined;
         const code = (error.response?.data as { code?: string } | undefined)?.code;
         const url = config?.url ?? '';
@@ -1357,6 +1391,17 @@ class APIService {
           config._tfSignRetry = true;
           return this.refreshTokens().then((ok) =>
             ok ? this.client.request(config) : Promise.reject(error),
+          );
+        }
+        // Step-up: a sensitive route refused a session that has not proven a second factor.
+        // Ask for the code, then replay the original request once. Declined or failed:
+        // the original 403 goes on to the caller unchanged.
+        const stepUpRequired = error.response?.status === 403 &&
+          error.response?.headers?.['x-step-up-required'];
+        if (config && stepUpRequired && !config._tfStepUpRetry && !url.includes('/auth/session/step-up')) {
+          config._tfStepUpRetry = true;
+          return requestStepUp().then((passed) =>
+            passed ? this.client.request(config) : Promise.reject(error),
           );
         }
         const request = error.config;
@@ -1390,18 +1435,67 @@ class APIService {
     identifier?: string,
     identifierType?: string,
     countryCode?: string,
+    options?: { purpose?: 'bootstrap' | 'register' },
   ): Promise<Record<string, string> | undefined> {
     try {
+      // Register sends no identifier: the challenge must not reveal whether a phone or
+      // email already has an account, so it is issued at the base tier for the register purpose.
+      const purpose = options?.purpose ?? 'bootstrap';
+      const deviceId = await safeDeviceId();
       const { data } = await this.client.post<PowChallenge>('/auth/pow-challenge', {
-        ...(identifier ? { identifier } : {}),
-        ...(identifierType ? { identifier_type: identifierType } : {}),
+        ...(purpose === 'bootstrap' && identifier ? { identifier } : {}),
+        ...(purpose === 'bootstrap' && identifierType ? { identifier_type: identifierType } : {}),
         ...(countryCode ? { country_code: countryCode } : {}),
+        ...(purpose === 'register' ? { purpose: 'register' } : {}),
+        ...(deviceId ? { device_id: deviceId } : {}),
       });
-      const counter = await solvePowChallenge(data);
+      const counter = await trackPowSolve(() => solvePowChallenge(data));
       return counter ? { [POW_HEADER]: buildPowHeader(data, counter) } : undefined;
-    } catch {
+    } catch (error) {
+      if (isPowSolveTimeout(error)) {
+        // Not swallowed: sending no claim would get the generic refusal instead of a retry.
+        void this.reportPowSolveTimeout(error, options?.purpose ?? 'bootstrap');
+        throw error;
+      }
       return undefined;
     }
+  }
+
+  /** Solve-timeout event: a console line under the [tradefair.pow] tag, plus a best-effort
+   *  report to the server's tradefair.pow logger. Never throws and never changes the user's flow:
+   *  it is fired without awaiting, so every failure here has to stay inside this method. */
+  private async reportPowSolveTimeout(error: PowSolveTimeoutError, purpose: string): Promise<void> {
+    try {
+      const event = {
+        event: 'pow_solve_timeout' as const,
+        purpose,
+        difficulty: error.difficulty,
+        budget_ms: error.budgetMs,
+        elapsed_ms: error.elapsedMs,
+        platform: platformLabel(),
+      };
+      logPowTimeout(event);
+      const deviceId = await safeDeviceId();
+      await this.client.post('/auth/pow-client-event', {
+        ...event,
+        ...(deviceId ? { device_id: deviceId } : {}),
+        user_agent: typeof navigator !== 'undefined' ? navigator.userAgent : undefined,
+      }, { timeout: 5000 });
+    } catch {
+      // Best-effort. A failed report must not add a second error to the user.
+    }
+  }
+
+  /** Step-up (session trust): send the SMS code that lifts a limited session. */
+  requestSessionStepUp() {
+    return this.client.post<{ sent: boolean; expires_in_seconds: number }>(
+      '/auth/session/step-up/request', {},
+    );
+  }
+
+  /** Step-up: check the SMS code. Resolves with the new trust level on success. */
+  verifySessionStepUp(code: string) {
+    return this.client.post<{ trust_level: string }>('/auth/session/step-up/verify', { code });
   }
 
   async login(credentials: LoginCredentials): Promise<APIResponse<AuthResponse>> {
@@ -1409,11 +1503,21 @@ class APIService {
       const powHeaders = await this.powHeaderFor(
         credentials.identifier, credentials.identifierType, credentials.countryCode,
       );
+      // Layer 2: every sign-in carries a maze check that a person solved in this session.
+      const challenge = credentials.challenge ?? await requestChallenge(API_BASE_URL);
+      if (!challenge) {
+        return {
+          success: false,
+          error: 'Complete the security check to sign in.',
+        };
+      }
       const response = await this.client.post('/auth/login', {
         phone_or_email: credentials.identifier,
         password: credentials.password,
         identifier_type: credentials.identifierType,
         ...(credentials.countryCode ? { country_code: credentials.countryCode } : {}),
+        challenge_token: challenge.challenge_token,
+        fingerprint_id: challenge.fingerprint_id,
       }, { headers: powHeaders });
 
       await this.saveAuth(response.data);
@@ -1423,13 +1527,24 @@ class APIService {
         data: response.data,
       };
     } catch (error) {
+      if (isPowSolveTimeout(error)) return { success: false, error: POW_TIMEOUT_MESSAGE, code: POW_TIMEOUT_CODE };
       return this.handleError(error);
     }
   }
 
   async signup(data: SignupData): Promise<APIResponse<AuthResponse>> {
     try {
-      const powHeaders = await this.powHeaderFor(data.phone, 'phone', data.countryCode);
+      const powHeaders = await this.powHeaderFor(undefined, undefined, data.countryCode, { purpose: 'register' });
+      // Registration requires a proof-of-work claim (POW_REQUIRED_REGISTER). If the claim could not
+      // be built, refuse here rather than send an unclaimed request that the server would reject with
+      // a generic error the user cannot act on.
+      if (!powHeaders) {
+        return {
+          success: false,
+          error: 'We could not complete the security check on this device. Please try again.',
+          code: 'pow_unavailable',
+        };
+      }
       const response = await this.client.post('/auth/register', {
         full_name: data.fullName,
         password: data.password,
@@ -1448,6 +1563,7 @@ class APIService {
         data: response.data,
       };
     } catch (error) {
+      if (isPowSolveTimeout(error)) return { success: false, error: POW_TIMEOUT_MESSAGE, code: POW_TIMEOUT_CODE };
       return this.handleError(error);
     }
   }

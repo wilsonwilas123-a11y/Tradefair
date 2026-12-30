@@ -96,7 +96,8 @@ async def test_scanner_sweep_never_errors_and_only_sees_maze_or_404(client, sess
 
     for decoy in DECOYS.values():
         status = results[(decoy.method, decoy.path)]
-        expected = 401 if decoy.kind == "twin" else 200
+        # Twins and account-data decoys refuse anonymous callers with the real 401.
+        expected = 401 if (decoy.kind == "twin" or decoy.needs_auth) else 200
         assert status == expected, (decoy.method, decoy.path, status)
 
     # The two honeytokens in the wordlist tripped the feed exactly once
@@ -108,12 +109,12 @@ async def test_scanner_sweep_never_errors_and_only_sees_maze_or_404(client, sess
     assert tripped == {("POST", "/api/v1/auth/admin/login"),
                        ("GET", "/api/v1/users/export")}, tripped
 
-    # Step 3 engaged mid-sweep: the scanner's IP is auto-blocked, so its
-    # real-route probes refuse 403 (the decoy statuses above are exact),
-    # while a clean caller on another network sees the controls exactly
-    # as before the maze existed.
-    assert 403 in results.values()
-    assert (await client.get(LISTINGS)).status_code == 403
+    # Two honeytokens are below the block threshold: the scanner's network is
+    # not blocked yet. A third trip reaches it and its real-route probes refuse
+    # 403; a clean caller on another network sees the controls exactly as before.
+    assert (await client.get(LISTINGS)).status_code == 200
+    await client.post("/api/v1/auth/admin/login", json={"username": "admin", "password": "x"})
+    assert (await client.get(LISTINGS)).status_code == 401
     async with client_at("127.0.0.2") as clean:
         assert (await clean.get(LISTINGS)).status_code == 200
         assert (await clean.get("/api/v1/zzz-not-real")).status_code == 404
@@ -144,7 +145,10 @@ async def test_maze_slows_the_scanner_vs_the_bare_app(client, monkeypatch) -> No
 
 
 async def test_scanner_requests_progressively_slow_down(client) -> None:
-    data_gets = [d.path for d in DECOYS.values() if d.kind == "data" and d.method == "GET"]
+    # Anonymous scanner: account-data decoys answer 401, so the tarpit is
+    # measured on the decoys that answer anonymously.
+    data_gets = [d.path for d in DECOYS.values()
+                 if d.kind == "data" and d.method == "GET" and not d.needs_auth]
     durations = []
     for i in range(10):
         elapsed, resp = await _timed_hit(client, "GET", data_gets[i % len(data_gets)])
@@ -163,7 +167,10 @@ async def test_legitimate_traffic_unaffected_during_the_sweep(client, client_at)
     tok = owner["access_token"]
 
     # Heat the tarpit up with scanner traffic first.
-    data_gets = [d.path for d in DECOYS.values() if d.kind == "data" and d.method == "GET"]
+    # Anonymous scanner: account-data decoys answer 401, so the tarpit is
+    # measured on the decoys that answer anonymously.
+    data_gets = [d.path for d in DECOYS.values()
+                 if d.kind == "data" and d.method == "GET" and not d.needs_auth]
     last_decoy = 0.0
     for i in range(8):
         last_decoy, _ = await _timed_hit(client, "GET", data_gets[i % len(data_gets)])
@@ -223,8 +230,9 @@ async def test_decoy_401s_are_byte_identical_to_real_ones(client) -> None:
 async def test_data_decoys_carry_the_real_header_set(client) -> None:
     twin = await client.get(LISTINGS)
     assert twin.status_code == 200
+    user = await register_verified(client, phone="08039040010", email="s4-headers@e.ng")
     for path in ("/api/v1/admin/users", "/api/v1/internal/metrics"):
-        fake = await client.get(path)
+        fake = await client.get(path, headers=headers(user["access_token"]))
         assert fake.status_code == 200, path
         assert set(fake.headers) == set(twin.headers), path
         assert fake.headers["content-type"] == twin.headers["content-type"]
@@ -237,8 +245,10 @@ async def test_data_decoys_carry_the_real_header_set(client) -> None:
 
 async def test_honeytoken_touch_autoblocks_the_caller(client, session_factory) -> None:
     owner = await register_verified(client, phone="08039040002", email="s4-block@e.ng")
-    await client.post("/api/v1/auth/admin/login", json={"username": "admin", "password": "x"})
-    await client.get("/api/v1/users/export")
+    # Signed in: the first trip blocks the account (not the shared network).
+    tok = headers(owner["access_token"])
+    await client.post("/api/v1/auth/admin/login", json={"username": "admin", "password": "x"}, headers=tok)
+    await client.get("/api/v1/users/export", headers=tok)
 
     # The trip is logged today...
     async with session_factory() as db:
@@ -248,7 +258,7 @@ async def test_honeytoken_touch_autoblocks_the_caller(client, session_factory) -
 
     # ...and the caller IS blocked from real routes (Step 3).
     resp = await client.get(ME, headers=headers(owner["access_token"]))
-    assert resp.status_code in (403, 429), (
+    assert resp.status_code == 401, (
         f"honeytoken caller still reaches real routes: {resp.status_code}")
 
     # Decoys keep responding to the blocked caller - the maze never

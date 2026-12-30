@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Animated, StyleSheet, Text, TouchableOpacity, View, Platform } from 'react-native';
+import { isPowTimeoutFailure, showPowTimeoutAlert } from './powTimeoutAlert';
 import { Ionicons } from '@expo/vector-icons';
 import { StackActions } from '@react-navigation/native';
 import type { NavigationProp, ParamListBase } from '@react-navigation/native';
@@ -16,6 +17,7 @@ import { AuthLayout } from './AuthLayout';
 import { goBackSafe } from './authBack';
 import { GoogleLogo } from './AuthShared';
 import { AgeAssuranceNotice } from './AgeAssuranceNotice';
+import { POW_SLOW_MESSAGE, usePowSolveStatus } from '@utils/powStatus';
 import {
   AgePolicyFields,
   isValidDateOfBirth,
@@ -113,6 +115,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
 }) => {
   const authTokens = useAuthTokens();
   const styles = makeStyles(authTokens);
+  const powSlow = usePowSolveStatus() === 'slow';
   const { scaleFont } = useResponsive();
   const isBuyer = role === 'buyer';
   const [fullName, setFullName] = useState('');
@@ -260,6 +263,10 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
       });
     } catch (error: unknown) {
       // API failures only. Field problems are shown inline under the field.
+      if (isPowTimeoutFailure(error)) {
+        showPowTimeoutAlert(() => { void handleSignup(); });
+        return;
+      }
       const message = error instanceof Error ? error.message : 'Could not create your account.';
       Alert.alert('Signup failed', message);
     } finally {
@@ -474,6 +481,11 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
               <Ionicons name="arrow-forward" size={scaleFont(18)} color={authTokens.colors.buttonPrimaryText} />
             )}
           </TouchableOpacity>
+          {powSlow && (
+            <Text testID="pow-slow-hint" style={styles.powSlowHint} accessibilityLiveRegion="polite">
+              {POW_SLOW_MESSAGE}
+            </Text>
+          )}
 
           <View style={styles.divider}>
             <View style={styles.dividerRule} />
@@ -537,6 +549,7 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
 };
 
 const makeStyles = (authTokens: AuthTokens) => StyleSheet.create({
+  powSlowHint: { color: authTokens.colors.textSecondary, fontSize: 13, textAlign: 'center', marginTop: 10 },
   form: { gap: 20 },
   passwordChecklist: {
     gap: 8,

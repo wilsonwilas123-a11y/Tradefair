@@ -10,6 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deps import require_trusted_session
 from app.core.deps import get_current_user, require_admin
 from app.core.entitlements import evaluate as evaluate_entitlements
 from app.core.payments import (
@@ -180,7 +181,7 @@ async def payment_webhook(request: Request, db: AsyncSession = Depends(get_db)) 
 # ------------------------------------------------------------- admin ------
 
 
-@router.post("/admin/plans", response_model=PlanOut, status_code=status.HTTP_201_CREATED)
+@router.post("/admin/plans", response_model=PlanOut, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_trusted_session)])
 async def admin_create_plan(
     payload: PlanCreate,
     actor: User = Depends(require_admin),
@@ -210,7 +211,7 @@ async def admin_create_plan(
     }
 
 
-@router.post("/admin/overrides", response_model=OverrideOut, status_code=status.HTTP_201_CREATED)
+@router.post("/admin/overrides", response_model=OverrideOut, status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_trusted_session)])
 async def admin_set_override(
     payload: OverrideCreate,
     actor: User = Depends(require_admin),
@@ -235,7 +236,7 @@ async def admin_set_override(
     )
 
 
-@router.delete("/admin/overrides/{override_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/admin/overrides/{override_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_trusted_session)])
 async def admin_revoke_override(
     override_id: str,
     actor: User = Depends(require_admin),
@@ -244,7 +245,7 @@ async def admin_revoke_override(
     await revoke_override(db, actor, override_id)
 
 
-@router.get("/admin/audit/{user_id}", response_model=list[AuditEntry])
+@router.get("/admin/audit/{user_id}", response_model=list[AuditEntry], dependencies=[Depends(require_trusted_session)])
 async def admin_audit(
     user_id: str,
     actor: User = Depends(require_admin),

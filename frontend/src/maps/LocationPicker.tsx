@@ -39,7 +39,9 @@ export const LocationPicker: React.FC<Props> = ({
   value, onChange, label, manualAddress, onManualAddress, height = 300,
 }) => {
   const c = useTradeFairColors();
-  const [mapsFailed, setMapsFailed] = useState(false);
+  // With no Maps key there is nothing to load: go straight to manual entry instead of showing an
+  // empty bordered box for the whole timeout.
+  const [mapsFailed, setMapsFailed] = useState(!GOOGLE_MAPS_API_KEY);
   const [ready, setReady] = useState(false);
   const [manualText, setManualText] = useState(manualAddress ?? '');
   const [locating, setLocating] = useState(false);

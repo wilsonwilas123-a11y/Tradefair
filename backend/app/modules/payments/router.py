@@ -13,7 +13,11 @@ from app.core.attestation import (
     PAYOUT_ACCOUNT_ACTION,
     require_attestation,
 )
-from app.core.deps import BusinessContext, get_current_session_id, get_current_user, require_admin, require_business_access
+from app.core.deps import (
+    BusinessContext, get_current_session_id, get_current_user, require_admin, require_business_access,
+    require_payout_step_up,
+    require_trusted_session,
+)
 from app.db.session import get_db
 from app.modules.auth.models import User
 from app.modules.payments import channels, opay, paystack, service
@@ -59,13 +63,14 @@ async def banks(_: User = Depends(get_current_user)) -> list[dict[str, str]]:
     return await service.banks()
 
 
-@router.get("/businesses/{business_id}/payout-account")
+@router.get("/businesses/{business_id}/payout-account", dependencies=[Depends(require_payout_step_up)])
 async def get_payout(ctx: BusinessContext = Depends(require_business_access("financials:read")),
                      db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     return await service.load_payout_out(db, ctx.business.id)
 
 
-@router.put("/businesses/{business_id}/payout-account")
+# Payout routes need a full-trust session: an accessible sign-in must step up first.
+@router.put("/businesses/{business_id}/payout-account", dependencies=[Depends(require_payout_step_up)])
 async def put_payout(payload: PayoutIn, ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
                      user: User = Depends(get_current_user),
                      db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
@@ -112,7 +117,7 @@ async def report_payout(ctx: BusinessContext = Depends(require_business_access(o
     return await service.report_payout_compromise(db, user, ctx.business, keep_session_id=session_id)
 
 
-@router.get("/businesses/{business_id}/withdrawals/balance")
+@router.get("/businesses/{business_id}/withdrawals/balance", dependencies=[Depends(require_payout_step_up)])
 async def withdrawal_balance(ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
                              user: User = Depends(get_current_user),
                              db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
@@ -121,7 +126,7 @@ async def withdrawal_balance(ctx: BusinessContext = Depends(require_business_acc
     return await service.withdrawal_balance_out(db, ctx.business.id)
 
 
-@router.get("/businesses/{business_id}/withdrawals")
+@router.get("/businesses/{business_id}/withdrawals", dependencies=[Depends(require_payout_step_up)])
 async def list_withdrawals(ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
                            user: User = Depends(get_current_user),
                            db: AsyncSession = Depends(get_db)) -> list[dict[str, Any]]:
@@ -129,7 +134,7 @@ async def list_withdrawals(ctx: BusinessContext = Depends(require_business_acces
     return await service.list_withdrawals(db, ctx.business.id)
 
 
-@router.post("/businesses/{business_id}/withdrawals")
+@router.post("/businesses/{business_id}/withdrawals", dependencies=[Depends(require_payout_step_up)])
 async def create_withdrawal(payload: WithdrawIn,
                             ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
                             user: User = Depends(get_current_user),
@@ -283,7 +288,7 @@ async def opay_cancel(reference: str) -> str:
                                body="Nothing was charged. You can pay again from the order page.")
 
 
-@router.get("/admin/payments/summary")
+@router.get("/admin/payments/summary", dependencies=[Depends(require_trusted_session)])
 async def summary(since: datetime | None = Query(default=None), _: User = Depends(require_admin),
                   db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     return await service.fee_summary(db, since)

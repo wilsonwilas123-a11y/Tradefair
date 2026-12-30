@@ -1,6 +1,22 @@
 from collections.abc import AsyncGenerator, Generator
 import os
 
+import os
+
+os.environ.setdefault("MAZE_PUZZLE_REQUIRED", "false")  # see maze_puzzle; suite default
+# Depth delays would push a sign-in lockout window past its length in tests. The
+# depth suite sets its own timing; production keeps the real defaults.
+os.environ.setdefault("MAZE_DEPTH_DELAY_PER_LEVEL", "0")
+os.environ.setdefault("MAZE_DEPTH_TARPIT_SECONDS", "0")
+# Trips are recorded inline in the suite so an assertion right after a request sees the
+# row. The background path has its own test that turns it on.
+os.environ.setdefault("MAZE_RECORD_IN_BACKGROUND", "false")
+# Audit records are encrypted to a public key. A throwaway pair per run keeps the audit
+# tests real without a checked-in key; the private half is discarded.
+from app.core.audit_crypto import generate_asymmetric_keypair as _gen_audit_keys  # noqa: E402
+os.environ.setdefault("AUDIT_LOG_PUBLIC_KEY", _gen_audit_keys()[1])
+
+from collections.abc import AsyncGenerator, Generator
 from httpx import ASGITransport, AsyncClient
 import pytest
 from sqlalchemy.ext.asyncio import (
@@ -12,6 +28,7 @@ from sqlalchemy.ext.asyncio import (
 
 from app.core.config import get_settings
 from app.core.keys import reset_keyset_cache
+from app.core.kv import reset_kv
 from app.core.rate_limit import login_attempt_limiter, otp_request_limiter
 from app.core.security_middleware import rate_limiter
 from app.db.base import Base
@@ -27,6 +44,8 @@ async def reset_rate_limiters() -> None:
     rate_limiter.reset()
     await login_attempt_limiter.reset_all()
     await otp_request_limiter.reset_all()
+    # Per-fingerprint PoW climb counters are per-test state too.
+    reset_kv()
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -50,6 +69,9 @@ def shared_test_keyset(tmp_path_factory) -> Generator[str, None, None]:
     os.environ["ATTESTATION_REQUIRED"] = "false"
     os.environ["ATTESTATION_FAIL_DELAY_MIN_SECONDS"] = "0"
     os.environ["ATTESTATION_FAIL_DELAY_MAX_SECONDS"] = "0"
+    # Register enforces PoW by default (POW_REQUIRED_REGISTER=True). The bulk suite registers
+    # plain accounts, so it pins the flag off; the PoW suites turn it on themselves.
+    os.environ["POW_REQUIRED_REGISTER"] = "false"
     get_settings.cache_clear()
     reset_keyset_cache()
     yield str(directory)
@@ -58,6 +80,7 @@ def shared_test_keyset(tmp_path_factory) -> Generator[str, None, None]:
     os.environ.pop("ATTESTATION_REQUIRED", None)
     os.environ.pop("ATTESTATION_FAIL_DELAY_MIN_SECONDS", None)
     os.environ.pop("ATTESTATION_FAIL_DELAY_MAX_SECONDS", None)
+    os.environ.pop("POW_REQUIRED_REGISTER", None)
     reset_keyset_cache()
     get_settings.cache_clear()
 

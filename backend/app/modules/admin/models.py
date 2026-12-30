@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, String, Text, false, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, JSON, LargeBinary, String, Text, false, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.time import utc_now
@@ -59,7 +59,11 @@ class SecurityEvent(Base):
     24-hour admin-log retention loop (``app/core/log_retention.py``)."""
 
     __tablename__ = "security_events"
-    __table_args__ = (Index("ix_security_events_created_at", "created_at"),)
+    __table_args__ = (
+        Index("ix_security_events_created_at", "created_at"),
+        Index("ix_security_events_ip_address", "ip_address"),
+        Index("ix_security_events_user_id", "user_id"),
+    )
 
     id: Mapped[str] = mapped_column(
         String(36), primary_key=True, default=lambda: str(uuid4())
@@ -110,3 +114,25 @@ class MazeBlock(Base):
     unblocked_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
+
+
+class AuditLog(Base):
+    """Encrypted audit record (maze bot hits, honeypot triggers, rate-limit
+    bans). The payload is encrypted before it reaches the database
+    (``app/core/audit_crypto.py``); only the event type, mode and time are
+    plaintext so the feed can be filtered without decrypting."""
+
+    __tablename__ = "audit_log"
+    __table_args__ = (
+        Index("ix_audit_log_created_at", "created_at"),
+        Index("ix_audit_log_event_type", "event_type"),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    ciphertext: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utc_now, server_default=func.now(), nullable=False
+    )
+

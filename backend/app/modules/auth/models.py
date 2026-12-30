@@ -113,6 +113,18 @@ class UserSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
     )
     refresh_jti: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    # Trust tier of the sign-in that opened this session: "visual" (solved the maze, or
+    # no tier recorded), "accessible" (answered the text questions: limited until a
+    # step-up), or "stepped_up" (an accessible session that completed the SMS step-up).
+    # Sensitive routes check this server-side (app/core/deps.py require_trusted_session).
+    trust_level: Mapped[str] = mapped_column(
+        String(16), default="visual", server_default="visual", nullable=False)
+    # Pending step-up code for this session: SHA-256 hash only, with its own expiry and
+    # attempt counter. Cleared on success; a new request replaces it.
+    stepup_code_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    stepup_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    stepup_attempts: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False)
     device_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

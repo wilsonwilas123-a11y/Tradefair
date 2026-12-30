@@ -7,6 +7,8 @@ import { NavigationContainer } from '@react-navigation/native';
 import type { NavigationContainerRef, NavigationProp, ParamListBase } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { MazeChallengeHost } from './src/security/MazeChallengeHost';
+import { StepUpHost } from './src/security/StepUpHost';
 import { ActivityIndicator, Alert, AppState, BackHandler, Platform, StatusBar, StyleSheet, ToastAndroid, View } from 'react-native';
 import { darkColors, useTradeFairColors, ThemePreferenceProvider } from './src/theme';
 import { useFonts } from 'expo-font';
@@ -80,6 +82,8 @@ function flushOutbox(businessId?: string): Promise<unknown> {
   return flush(businessId).catch(() => undefined);
 }
 import { apiService, buyerScopeFor } from './src/services/api';
+import { POW_TIMEOUT_CODE } from './src/utils/proofOfWork';
+import { responseError } from './src/services/apiErrors';
 import { getAppleCredential, getGoogleCredential, signOutGoogle } from './src/services/socialAuth';
 import type { BusinessSetupFormData } from './src/types/design-system.types';
 import type {
@@ -101,6 +105,8 @@ function TradeFairStatusBar() {
   // not just a no-op. `barStyle` is what still applies.
   return <StatusBar barStyle={colors === darkColors ? 'light-content' : 'dark-content'} />;
 }
+
+
 
 function AppContent(): React.JSX.Element {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
@@ -441,6 +447,9 @@ function AppContent(): React.JSX.Element {
       setIsAuthenticated(true);
       setPhoneVerified(response.data.user.is_phone_verified === true);
     } else {
+      // This device could not finish its security check in time. The password was never judged, so the
+      // stored verifier stays and the screen offers a retry.
+      if (response.code === POW_TIMEOUT_CODE) throw responseError(response, 'Login failed');
       // The server said no. Whatever this device remembered about that password is now wrong, so it goes:
       // keeping it would let someone open the app offline with a password the account no longer uses.
       await forgetVerifier();
@@ -491,7 +500,7 @@ function AppContent(): React.JSX.Element {
       setIsAuthenticated(true);
       setPhoneVerified(response.data.user.is_phone_verified === true);
     } else {
-      throw new Error(response.error || 'Signup failed');
+      throw responseError(response, 'Signup failed');
     }
   };
 
@@ -971,6 +980,7 @@ function AppContent(): React.JSX.Element {
               {(props) => (
                 <BusinessSetupScreen
                   {...props}
+                  country={buyerUser?.country_code ?? 'NG'}
                   onContinue={handleBusinessSetupContinue}
                   onComplete={handleBusinessSetupComplete}
                   onSkip={buyerMode ? () => setShowBuyerBusinessSetup(false) : handleBusinessSetupSkip}
@@ -1086,6 +1096,8 @@ export default function App(): React.JSX.Element {
   return (
     <ThemePreferenceProvider>
       <LocaleProvider><VoiceDockProvider><LocaleDirectionRoot /></VoiceDockProvider></LocaleProvider>
+      <MazeChallengeHost />
+      <StepUpHost />
     </ThemePreferenceProvider>
   );
 }

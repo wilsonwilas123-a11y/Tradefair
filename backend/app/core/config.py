@@ -1,4 +1,7 @@
+import re
+from pathlib import Path
 from functools import lru_cache
+from typing import Literal
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # The checked-in development secret. Named once so every guard that asks "is this
@@ -302,6 +305,16 @@ class Settings(BaseSettings):
     # signal, present-but-invalid still refused); flip once the app
     # version carrying the solver is fully rolled out.
     POW_REQUIRED: bool = False
+    # Register is enforced on its own flag, default ON. Login and password reset keep the
+    # optional rollout above until every shipped build carries the solver.
+    POW_REQUIRED_REGISTER: bool = True
+    # Register floor: a first attempt is solved at this baseline.
+    POW_BITS_REGISTER: int = 18
+    # Climb: +1 bit per POW_CLIMB_STEP requests in a 60 s window (per device and per IP), capped.
+    POW_CLIMB_STEP: int = 5
+    POW_CLIMB_CAP_BITS: int = 20
+    # Distinct devices from one IP in the window before the IP adds +1 bit.
+    POW_CLIMB_IP_DEVICES: int = 25
     POW_TTL_SECONDS: int = 120
     POW_BITS_LOW: int = 12
     POW_BITS_MID: int = 15
@@ -326,6 +339,120 @@ class Settings(BaseSettings):
     MAZE_CLONE_TTL_SECONDS: float = 60.0
     MAZE_CLONE_TIMEOUT_SECONDS: float = 3.0
     MAZE_FIRST_BLOCK_HOURS: int = 24
+    # A network address is blocked only after this many honeytoken / canary /
+    # challenge-replay trips within 24h. These reasons have no legitimate-user
+    # false positives. Fingerprint flags do NOT count here at all: they feed the
+    # per-fingerprint suspicion score (FP_SUSPICION_*) and never block a shared
+    # address. Accounts are blocked on the first trip.
+    MAZE_IP_BLOCK_THRESHOLD: int = 3
+    # Callers who have tripped the maze are watched for this many hours: their
+    # later API requests are recorded in the security feed (never refused).
+    MAZE_WATCH_HOURS: int = 24
+
+    # --- Layer 5: adaptive maze depth (failed sign-ins, rolling window) ------
+    # IP depth (failures from one address) sets short delays only. Account depth
+    # (failures against one identifier) sets the puzzle (3+), tarpit (6+) and
+    # account ban (10+). A success clears the account's depth only. Escalation
+    # to an IP ban needs MAZE_IP_BAN_DISTINCT_ACCOUNTS distinct accounts.
+    MAZE_DEPTH_WINDOW_SECONDS: int = 900
+    MAZE_DEPTH_DELAY_PER_LEVEL: float = 0.5
+    MAZE_DEPTH_PUZZLE_AT: int = 3
+    MAZE_DEPTH_TARPIT_AT: int = 6
+    MAZE_DEPTH_TARPIT_SECONDS: float = 5.0
+    MAZE_DEPTH_BAN_AT: int = 10
+    MAZE_DEPTH_BAN_SECONDS: int = 3600
+    # IP-level ban only when one address fails against this many DISTINCT
+    # accounts in the window (credential stuffing). Shared IPs stay usable.
+    MAZE_IP_BAN_DISTINCT_ACCOUNTS: int = 50
+
+    # --- Layer 2: maze puzzle before every sign-in ----------------------------
+    # The server issues a grid maze; the client returns the path from the start
+    # to the exit. A puzzle is single-use and expires after this many seconds.
+    MAZE_PUZZLE_TTL_SECONDS: int = 60
+    MAZE_PUZZLE_WIDTH: int = 12
+    MAZE_PUZZLE_HEIGHT: int = 12
+    # Off only outside production (the suite turns it off so unrelated tests can
+    # sign in). In production the puzzle is always enforced, whatever this says.
+    MAZE_PUZZLE_REQUIRED: bool = True
+
+    # --- Layer 4: signed route tokens -----------------------------------------
+    # True: authenticated routes answer ONLY at /api/r/{token}/... Direct
+    # /api/v1 calls to those routes get the same generic 404 as an unknown path.
+    # Keep False until every client sends tokens (see GET /auth/me/route-manifest).
+    ROUTE_TOKENS_REQUIRED: bool = False
+
+    # --- Layer 2 hardening: image challenge, PoW gate, rate limits -------------
+    CHALLENGE_TTL_SECONDS: int = 120
+    CHALLENGE_TOKEN_TTL_SECONDS: int = 120
+    CHALLENGE_WIDTH: int = 10
+    CHALLENGE_HEIGHT: int = 10
+    # Decoy walls change every this many ms (server-side only; the client sees frames).
+    CHALLENGE_SHIFT_MS: int = 1000
+    CHALLENGE_FRAME_LIMIT_PER_SECOND: int = 2
+    CHALLENGE_FP_LIMIT_PER_MINUTE: int = 30
+    CHALLENGE_IP_LIMIT_PER_MINUTE: int = 60
+    # PoW difficulty. The climb is keyed on the DEVICE FINGERPRINT's request rate
+    # (per minute), never on the shared IP, so users behind one carrier NAT do not
+    # escalate each other.
+    # Ceiling 19 bits. Solve time is geometric: expected = 2^bits / hashes-per-second,
+    # and the 95th percentile is about 3x expected. Measured in Chromium (challenge page
+    # code, CDP CPU throttling): ~275k/s at 1x, ~51k/s at 4x, ~26k/s at 6x. P95 at 4x
+    # is ~31 s for 19 bits but ~62 s for 20 bits, and 26 bits (old cap) is ~22 min
+    # median-phone. 19 keeps the 95th percentile under ~45 s on a 4x-throttled device.
+    CHALLENGE_POW_BASE_BITS: int = 18
+    CHALLENGE_POW_CAP_BITS: int = 19
+    CHALLENGE_POW_STEP: int = 5  # +1 bit per this many requests per fingerprint per minute
+    # Per-fingerprint suspicion (fingerprint flags, strong or weak). Adds PoW bits for
+    # that fingerprint only; counted over MAZE_WATCH_HOURS. Never blocks an IP.
+    FP_SUSPICION_MAX_EXTRA_BITS: int = 2
+    # Secondary IP signal: escalates the whole address by IP_ESCALATION_BONUS_BITS only
+    # when this many DISTINCT fingerprints from it are each escalating (fingerprint rate
+    # >= CHALLENGE_POW_STEP) inside the window. A coordinated source fails this; a shared
+    # NAT with a few busy users does not.
+    CHALLENGE_IP_ESCALATION_FINGERPRINTS: int = 25
+    CHALLENGE_IP_ESCALATION_WINDOW_SECONDS: int = 300
+    CHALLENGE_IP_ESCALATION_BONUS_BITS: int = 1
+
+    # --- Accessible challenge (keyboard / screen-reader path, WCAG) -----------
+    # A short text-question check used instead of the maze. Same PoW gate, single-use
+    # token, expiry and rate limits; see docs/ACCESSIBILITY_CHALLENGE.md for the
+    # residual bot-resistance gap (text can be answered by software).
+    ACCESSIBLE_QUESTIONS: int = 3
+    ACCESSIBLE_MAX_ATTEMPTS: int = 3
+    ACCESSIBLE_FP_LIMIT_PER_MINUTE: int = 6
+    ACCESSIBLE_IP_LIMIT_PER_MINUTE: int = 20
+
+    # --- Movement scoring (pointer telemetry) ---------------------------------
+    # The human-likeness scorer's thresholds were tuned on SYNTHETIC input only.
+    # False (default): every solve is scored and the result is logged for analysis,
+    # but nothing is refused on it. True: enforcing. Requires a documented calibration
+    # dataset and date (checked at startup; production refuses to start without them).
+    MOVEMENT_SCORING_CALIBRATED: bool = False
+    #: Path to the calibration record (template: docs/MOVEMENT_CALIBRATION.md). Relative
+    #: paths are tried against the working directory, then the repository root.
+    MOVEMENT_CALIBRATION_DOC: str = "docs/MOVEMENT_CALIBRATION.md"
+    #: Minimum real human sessions in the calibration dataset before enforcement may be
+    #: enabled. 300 sits in the 200-500 range agreed for the first pass; raise it, never lower it.
+    MOVEMENT_CALIBRATION_MIN_SESSIONS: int = 300
+    MOVEMENT_CALIBRATION_DATASET: str | None = None  # e.g. "real-device-sessions-2027-02", a pointer to the dataset record
+    MOVEMENT_CALIBRATION_DATE: str | None = None  # ISO date of the calibration pass, e.g. "2027-02-15"
+    # Trip and watch recording runs after the response is decided, in the
+    # background, so a recorded request is never slower than an unrecorded one
+    # (a latency difference would reveal the tripwire to the caller).
+    MAZE_RECORD_IN_BACKGROUND: bool = True
+
+    # --- Encrypted audit log (maze / honeypot / rate-limit events) -----------
+    # "asymmetric" (default): the public API holds only AUDIT_LOG_PUBLIC_KEY
+    # (hex, 32 bytes) and can write but never read. The admin's offline
+    # AUDIT_LOG_PRIVATE_KEY (hex) decrypts with scripts/decrypt_audit_log.py.
+    # "symmetric": one AUDIT_LOG_FERNET_KEY (urlsafe base64) encrypts and
+    # decrypts; the server can read its own logs.
+    AUDIT_LOG_MODE: Literal["asymmetric", "symmetric"] = "asymmetric"
+    AUDIT_LOG_PUBLIC_KEY: str | None = None
+    AUDIT_LOG_FERNET_KEY: str | None = None
+    # The private key must NEVER be set on the public API host. It is read only
+    # by the admin decrypt tool.
+    AUDIT_LOG_PRIVATE_KEY: str | None = None
 
     # --- Security alerts (Telegram) -----------------------------------------
     # app/core/alerts.py: honeytoken trips, maze auto-blocks and behavioral
@@ -408,3 +535,93 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     return Settings()
+
+
+_CALIBRATION_START = "<!-- calibration-record:start -->"
+_CALIBRATION_END = "<!-- calibration-record:end -->"
+_CALIBRATION_LINE = re.compile(r"^-\s*([^:]+?)\s*:\s*(.*?)\s*$")
+
+
+def _calibration_doc_path(settings: "Settings") -> Path | None:
+    raw = Path(settings.MOVEMENT_CALIBRATION_DOC)
+    if raw.is_absolute():
+        return raw if raw.is_file() else None
+    here = Path(__file__).resolve()
+    for base in (Path.cwd(), *here.parents):
+        candidate = base / raw
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def read_calibration_record(path: Path) -> dict[str, str]:
+    """The fields between the record markers, keyed by their label (lower case)."""
+    text = path.read_text(encoding="utf-8")
+    if _CALIBRATION_START not in text or _CALIBRATION_END not in text:
+        return {}
+    block = text.split(_CALIBRATION_START, 1)[1].split(_CALIBRATION_END, 1)[0]
+    fields: dict[str, str] = {}
+    for line in block.splitlines():
+        match = _CALIBRATION_LINE.match(line.strip())
+        if match:
+            fields[match.group(1).strip().lower()] = match.group(2).strip()
+    return fields
+
+
+def movement_calibration_problem(settings: "Settings") -> str | None:
+    """Why MOVEMENT_SCORING_CALIBRATED=True is not allowed as configured, or None.
+
+    Enforcing the movement scorer needs more than a flag. The config must name a dataset
+    and a date, and a calibration record in the repository must back them up with a
+    real-session count at or above MOVEMENT_CALIBRATION_MIN_SESSIONS, a reviewed
+    score distribution, and thresholds set from that data. Anything less keeps the
+    scorer in log-only mode, and production refuses to start.
+    """
+    import datetime as _dt
+
+    if not settings.MOVEMENT_SCORING_CALIBRATED:
+        return None
+    missing = [name for name, value in (
+        ("MOVEMENT_CALIBRATION_DATASET", settings.MOVEMENT_CALIBRATION_DATASET),
+        ("MOVEMENT_CALIBRATION_DATE", settings.MOVEMENT_CALIBRATION_DATE),
+    ) if not (value or "").strip()]
+    if missing:
+        return ("MOVEMENT_SCORING_CALIBRATED=true requires a documented calibration pass; "
+                "missing " + ", ".join(missing))
+    try:
+        config_date = _dt.date.fromisoformat(settings.MOVEMENT_CALIBRATION_DATE.strip())
+    except ValueError:
+        return "MOVEMENT_CALIBRATION_DATE must be an ISO date (YYYY-MM-DD)"
+
+    doc = _calibration_doc_path(settings)
+    if doc is None:
+        return (f"MOVEMENT_SCORING_CALIBRATED=true requires the calibration record "
+                f"{settings.MOVEMENT_CALIBRATION_DOC!r}, which was not found. The backend image "
+                f"is built from backend/ only, so ship the record with it or set "
+                f"MOVEMENT_CALIBRATION_DOC to its path in the image")
+    record = read_calibration_record(doc)
+    if not record:
+        return f"{doc} has no calibration-record block between its markers"
+
+    if record.get("dataset reference", "") != settings.MOVEMENT_CALIBRATION_DATASET.strip():
+        return "the calibration record's dataset reference does not match MOVEMENT_CALIBRATION_DATASET"
+    try:
+        record_date = _dt.date.fromisoformat(record.get("calibration date (iso)", ""))
+    except ValueError:
+        return "the calibration record has no valid ISO calibration date"
+    if record_date != config_date:
+        return "the calibration record's date does not match MOVEMENT_CALIBRATION_DATE"
+    try:
+        humans = int(record.get("real human sessions in dataset", "").replace(",", ""))
+    except ValueError:
+        return "the calibration record has no real-session count"
+    if humans < settings.MOVEMENT_CALIBRATION_MIN_SESSIONS:
+        return (f"the calibration dataset has {humans} real human sessions; "
+                f"MOVEMENT_CALIBRATION_MIN_SESSIONS is {settings.MOVEMENT_CALIBRATION_MIN_SESSIONS}")
+    if record.get("score distributions reviewed (yes/no)", "").lower() != "yes":
+        return "the calibration record does not confirm that score distributions were reviewed"
+    if record.get("thresholds set from this dataset (yes/no)", "").lower() != "yes":
+        return "the calibration record does not confirm that thresholds were set from this dataset"
+    if not record.get("reviewer", "").strip():
+        return "the calibration record names no reviewer"
+    return None

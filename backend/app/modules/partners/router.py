@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.deps import require_trusted_session
 from app.core.age_policy import require_service_access
 from app.core.deps import BusinessContext, get_current_user, require_admin, require_business_access
 from app.db.session import get_db
@@ -57,17 +58,17 @@ class Settle(_S):
 # --------------------------------------------------------------- platform admin ----
 
 
-@router.post("/admin/partners", status_code=status.HTTP_201_CREATED)
+@router.post("/admin/partners", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_trusted_session)])
 async def add_partner(payload: PartnerIn, _: User = Depends(require_admin), db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     return await service.create_partner(db, payload.model_dump())
 
 
-@router.get("/admin/partners")
+@router.get("/admin/partners", dependencies=[Depends(require_trusted_session)])
 async def all_partners(_: User = Depends(require_admin), db: AsyncSession = Depends(get_db)) -> list[dict[str, Any]]:
     return [service.partner_out(p) for p in await db.scalars(select(Partner).order_by(Partner.name))]
 
 
-@router.patch("/admin/partners/{partner_id}")
+@router.patch("/admin/partners/{partner_id}", dependencies=[Depends(require_trusted_session)])
 async def edit_partner(partner_id: str, payload: PartnerPatch, _: User = Depends(require_admin),
                        db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     p = await db.get(Partner, partner_id)
@@ -79,13 +80,13 @@ async def edit_partner(partner_id: str, payload: PartnerPatch, _: User = Depends
     return service.partner_out(p)
 
 
-@router.get("/admin/partners/{partner_id}/billing")
+@router.get("/admin/partners/{partner_id}/billing", dependencies=[Depends(require_trusted_session)])
 async def partner_billing(partner_id: str, period: str = PERIOD, _: User = Depends(require_admin),
                           db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     return await service.billing(db, partner_id=partner_id, business_id=None, period=period)
 
 
-@router.post("/admin/partners/{partner_id}/billing/{period}/settle")
+@router.post("/admin/partners/{partner_id}/billing/{period}/settle", dependencies=[Depends(require_trusted_session)])
 async def settle_billing(partner_id: str, period: str, payload: Settle, _: User = Depends(require_admin),
                          db: AsyncSession = Depends(get_db)) -> dict[str, int]:
     if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period):

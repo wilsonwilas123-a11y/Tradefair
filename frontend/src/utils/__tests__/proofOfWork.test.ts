@@ -70,9 +70,16 @@ describe('solvePowChallenge', () => {
     expect(await solvePowChallenge(challenge({ difficulty: 41 }))).toBeNull();
   });
 
-  it('gives up at the budget instead of hanging sign-in', async () => {
+  it('gives up at the budget with a tagged timeout the caller can act on', async () => {
     const c = challenge({ difficulty: 30 });
-    expect(await solvePowChallenge(c, 0)).toBeNull();
+    let caught: { code?: string; budgetMs?: number } | undefined;
+    try {
+      await solvePowChallenge(c, 0);
+    } catch (error) {
+      caught = error as { code?: string; budgetMs?: number };
+    }
+    expect(caught?.code).toBe('pow_timeout');
+    expect(caught?.budgetMs).toBe(0);
   });
 });
 

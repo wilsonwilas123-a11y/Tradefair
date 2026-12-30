@@ -133,12 +133,18 @@ async def test_honeytoken_trip_alerts_then_block_alerts(client, monkeypatch) -> 
     resp = await client.post(HONEY_POST, json={"username": "admin", "password": "x"})
     assert resp.status_code == 200  # decoy answers; alerting never interferes
 
-    assert len(fake.calls) == 2
+    # One anonymous trip alerts, but blocks nothing yet (shared-NAT threshold).
+    assert len(fake.calls) == 1
     trip_text = fake.calls[0]["json"]["text"]
     assert "honeytoken tripped" in trip_text
     assert "path: POST /api/v1/auth/admin/login" in trip_text
     assert "subject: ip:" in trip_text
-    block_text = fake.calls[1]["json"]["text"]
+
+    # The third trip from the same network reaches the threshold: trip alert, then block alert.
+    await client.post(HONEY_POST, json={"username": "admin", "password": "x"})
+    await client.post(HONEY_POST, json={"username": "admin", "password": "x"})
+    assert len(fake.calls) == 4
+    block_text = fake.calls[3]["json"]["text"]
     assert "auto-block created" in block_text
     assert "escalated: false" in block_text
     assert "expires: " in block_text and "until admin unblocks" not in block_text

@@ -1,7 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.deps import ADMIN_MFA_MANDATORY_ROLES, require_admin, require_admin_enrollment_access, require_admin_identity
+from app.core.deps import (
+    ADMIN_MFA_MANDATORY_ROLES, require_admin, require_admin_enrollment_access, require_admin_identity,
+    require_trusted_session,
+)
 from app.db.session import get_db
 from app.modules.admin import service
 from app.modules.admin.schemas import (
@@ -20,7 +23,9 @@ from app.modules.auth.models import User
 from app.modules.auth.service import admin_verify_parental_consent
 from app.modules.payments import service as payments_service
 
-router = APIRouter(prefix="/admin", tags=["Administration"])
+router = APIRouter(prefix="/admin", tags=["Administration"],
+                   # Every admin route needs a full-trust session (see deps.require_trusted_session).
+                   dependencies=[Depends(require_trusted_session)])
 
 
 @router.get("/dashboard", response_model=AdminDashboardOut)

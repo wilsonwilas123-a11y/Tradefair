@@ -42,6 +42,16 @@ caller, representations still varying per hit (Step 2);
 security events alert to Telegram when configured (Step 5,
 app/core/alerts.py); no non-honey decoy traffic ever blocks anyone.
 
+Attribution (this revision): an account is blocked on its first honeytoken
+trip. A bare network address is blocked only after MAZE_IP_BLOCK_THRESHOLD
+trips, because one carrier-grade NAT address can hold many people. Decoys
+that return account data require a bearer token; anonymous callers get the
+same 401 the real protected routes give. The login decoy mints canary tokens:
+their signature is recomputable by the server, so a canary presented to the
+real API is recorded as a trip. Callers who have tripped are watched: their
+later API requests are recorded in the security feed (never refused), so an
+attacker who leaves the maze stays traceable.
+
 Honest limit: the real app binary contains the real routes, so the
 maze cannot hide them from a targeted attacker holding the app. It
 misleads scanners/fuzzers/credential stuffers, slows them ~25x, and
@@ -53,6 +63,7 @@ import asyncio
 import base64
 import gzip
 import hashlib
+import hmac
 import json
 import logging
 import random
@@ -63,11 +74,15 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
+from starlette.requests import Request
 
 from app.core import alerts
 from app.core.config import get_settings
 from app.core.security import ACCESS, decode_token
+from app.core.security_middleware import get_client_ip
+from app.core.audit_crypto import AuditEventType
+from app.core.audit_log import write_audit
 from app.core.time import utc_now
 
 log = logging.getLogger("tradefair.maze")
@@ -188,9 +203,8 @@ def _export_processing_body(universe: FakeUniverse) -> dict[str, Any]:
 
 
 def _admin_login_body(universe: FakeUniverse) -> dict[str, Any]:
-    """A fresh fake admin token per hit: real header/payload shape,
-    per-hit jti/iat and a right-sized random signature segment, so a
-    scanner replaying the 'token' never reuses yesterday's."""
+    """A fresh fake admin token per hit: real header/payload shape and a
+    per-hit jti/iat, with a right-sized signature segment that is a canary."""
     now = int(time.time())
 
     def seg(obj: dict[str, Any]) -> str:
@@ -200,8 +214,11 @@ def _admin_login_body(universe: FakeUniverse) -> dict[str, Any]:
     header = {"alg": "RS256", "typ": "JWT"}
     payload = {"sub": "admin-001", "role": "admin", "iat": now,
                "exp": now + 3600, "jti": uuid.uuid4().hex}
-    signature = base64.urlsafe_b64encode(secrets.token_bytes(256)).rstrip(b"=").decode()
-    return {"access_token": f"{seg(header)}.{seg(payload)}.{signature}",
+    # Canary: the signature is recomputable by the server (see _canary_signature),
+    # so any later use of this token against the real API is recognised as a trip.
+    signing_input = f"{seg(header)}.{seg(payload)}"
+    signature = _canary_signature(signing_input.encode())
+    return {"access_token": f"{signing_input}.{signature}",
             "token_type": "bearer", "expires_in": 3600, "role": "admin"}
 
 
@@ -218,18 +235,20 @@ class Decoy:
     kind: str  # "data" (fake payload, twin status/headers) | "twin" (clone everything)
     make_body: Callable[[FakeUniverse], dict[str, Any]] | None = None  # receives the caller universe (Step 4)
     honey: bool = False  # tripwire: touching it is recorded in the security feed
+    # Account data: anonymous callers get the twin's 401 (what the real protected route gives).
+    needs_auth: bool = False
 
 
 DECOYS: dict[tuple[str, str], Decoy] = {
     (d.method, d.path): d
     for d in [
-        Decoy("GET", "/api/v1/admin/users", _TWIN_LISTINGS, "data", _users_page),
-        Decoy("GET", "/api/v1/admin/transactions", _TWIN_LISTINGS, "data", _txns_page),
-        Decoy("GET", "/api/v1/billing/admin/payouts", _TWIN_LISTINGS, "data", _txns_page),
-        Decoy("GET", "/api/v1/admin/businesses", _TWIN_LISTINGS, "data", _businesses_page),
-        Decoy("GET", "/api/v1/internal/metrics", _TWIN_LISTINGS, "data", _metrics_body),
+        Decoy("GET", "/api/v1/admin/users", _TWIN_LISTINGS, "data", _users_page, needs_auth=True),
+        Decoy("GET", "/api/v1/admin/transactions", _TWIN_LISTINGS, "data", _txns_page, needs_auth=True),
+        Decoy("GET", "/api/v1/billing/admin/payouts", _TWIN_LISTINGS, "data", _txns_page, needs_auth=True),
+        Decoy("GET", "/api/v1/admin/businesses", _TWIN_LISTINGS, "data", _businesses_page, needs_auth=True),
+        Decoy("GET", "/api/v1/internal/metrics", _TWIN_LISTINGS, "data", _metrics_body, needs_auth=True),
         Decoy("GET", "/api/v1/auth/me/export", _TWIN_LISTINGS, "data",
-              _export_processing_body),
+              _export_processing_body, needs_auth=True),
         Decoy("POST", "/api/v1/auth/admin/login", _TWIN_LISTINGS, "data",
               _admin_login_body, honey=True),
         Decoy("GET", "/api/v1/users/export", _TWIN_LISTINGS, "data",
@@ -311,27 +330,65 @@ def _aware(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
 
 
+def _bearer_token(scope: dict) -> str | None:
+    """The bearer credential on the request, or None."""
+    for key, value in scope.get("headers") or []:
+        if key == b"authorization":
+            auth = value.decode("latin-1")
+            if auth.lower().startswith("bearer "):
+                return auth[7:].strip() or None
+            return None
+    return None
+
+
+def _client_ip(scope: dict) -> str:
+    """The caller's network address as the rest of the app sees it: the same
+    proxy-aware rule as the rate limiter (see get_client_ip)."""
+    try:
+        return get_client_ip(Request(scope))
+    except Exception:  # noqa: BLE001 - fall back to the raw peer address
+        client = scope.get("client") or ("unknown", 0)
+        return str(client[0])
+
+
 def _bearer_subject(scope: dict) -> str | None:
     """Verified account id from the bearer access token, or None.
 
     Mirrors app/core/behavioral.py: an unverified or non-access token
     attributes the request to nobody - route auth refuses it anyway,
     and a forged `sub` must never frame an account."""
-    auth = ""
-    for key, value in scope.get("headers") or []:
-        if key == b"authorization":
-            auth = value.decode("latin-1")
-            break
-    if not auth.lower().startswith("bearer "):
+    token = _bearer_token(scope)
+    if not token:
         return None
     try:
-        claims = decode_token(auth[7:].strip())
+        claims = decode_token(token)
     except Exception:  # noqa: BLE001 - any decode failure means unattributed
         return None
     if claims.get("type") != ACCESS:
         return None
     subject = claims.get("sub")
     return str(subject) if subject else None
+
+
+_CANARY_LABEL = b"tradefair-maze-canary-v1"
+
+
+def _canary_signature(signing_input: bytes) -> str:
+    """256 bytes of keyed, random-looking signature (the size of an RS256 one),
+    derived from the server secret so the server can recompute it."""
+    key = hmac.new(get_settings().SECRET_KEY.encode(), _CANARY_LABEL, hashlib.sha256).digest()
+    raw = b"".join(
+        hmac.new(key, signing_input + bytes([block]), hashlib.sha512).digest() for block in range(4))
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+
+
+def _is_canary_token(token: str) -> bool:
+    """True when the token is one the login decoy minted."""
+    parts = token.split(".")
+    if len(parts) != 3:
+        return False
+    expected = _canary_signature(f"{parts[0]}.{parts[1]}".encode())
+    return hmac.compare_digest(expected, parts[2])
 
 
 def _request_subjects(scope: dict, ip: str) -> list[tuple[str, str, str | None]]:
@@ -391,26 +448,98 @@ async def _apply_block(
     return block
 
 
-async def _record_trip(scope: dict, decoy: Decoy, ip: str) -> None:
-    """Honeytoken hit -> admin security feed + auto-block (Step 3).
-    Best-effort throughout, mirroring the signing checker's `_flag`:
-    a failed insert never changes the decoy response."""
-    log.warning("maze honeytoken trip: method=%s path=%s ip=%s", decoy.method, decoy.path, ip)
+_PENDING_RECORDINGS: set["asyncio.Future[Any]"] = set()
+
+
+async def _dispatch(recording: Any) -> None:
+    """Run a recording (trip, watch, follow-up) off the response path.
+
+    Production: scheduled in the background, so the response to the caller is
+    decided and sent without waiting on the database. Tests (and the fallback
+    setting) run it inline so assertions can read the security feed directly."""
+    if get_settings().MAZE_RECORD_IN_BACKGROUND:
+        task = asyncio.ensure_future(recording)
+        _PENDING_RECORDINGS.add(task)
+        task.add_done_callback(_PENDING_RECORDINGS.discard)
+    else:
+        await recording
+
+
+async def drain_recordings() -> None:
+    """Wait for background recordings to finish (tests and orderly shutdown)."""
+    if _PENDING_RECORDINGS:
+        await asyncio.gather(*list(_PENDING_RECORDINGS), return_exceptions=True)
+
+
+#: Security-feed reasons that count as a trip (tripwire, not ordinary traffic).
+# Only reasons with no legitimate-user false positives count toward an IP block:
+# a decoy credential, a planted canary, or a replayed challenge. Fingerprint flags
+# (maze_fingerprint_flagged / _weak) and rejected telemetry are recorded for review
+# and feed the per-DEVICE suspicion score (raising that device's PoW difficulty).
+# They never block or watch a network address, so a shared NAT is never punished for
+# one bot-looking device behind it.
+# DECISION (confirmed): these three reasons keep the IP-block threshold of 3
+# (MAZE_IP_BLOCK_THRESHOLD, counted over 24 h). They are NOT folded into the
+# 50-distinct-account rule that governs heuristic signals.
+#
+# Why a low threshold is safe for them:
+#   * maze_honeytoken / maze_canary_token: a decoy path or planted credential is one no
+#     normal client reaches. Touching it means probing, not browsing.
+#   * maze_challenge_replay: an attempt to reuse a spent solve or a spent PoW seed.
+#
+# Known narrow exception for replay (documented, not hidden): a non-page client that
+# resends a solve after losing the response will be counted. The shipped challenge page
+# never resends a solve or a seed on its own, so the path needs a custom client. If such
+# a client shows up in the feed, move replay to the per-device score rather than
+# raising the threshold.
+#
+# Heuristic and score-based signals (fingerprint flags, weak hints, rejected telemetry)
+# are NOT listed here. They raise a device's PoW difficulty and never block an address
+# on their own. Their only IP-level effect is the Layer 5 rule (50+ distinct accounts
+# failing from one address in the window), which is about account spraying, not devices.
+TRIP_REASONS = ("maze_honeytoken", "maze_canary_token", "maze_challenge_replay")
+#: Watch decisions are cached this long per caller (keeps DB lookups off the hot path).
+_WATCH_CACHE_SECONDS = 5.0
+_WATCH_CACHE: dict[str, tuple[float, bool]] = {}
+
+
+def _session_factory(scope: dict) -> Any:
+    from app.db.session import AsyncSessionLocal
+
+    app = scope.get("app")
+    return getattr(getattr(app, "state", None), "session_factory", None) or AsyncSessionLocal
+
+
+async def _record_trip(scope: dict, *, method: str, path: str, ip: str, reason: str) -> None:
+    """Tripwire hit -> admin security feed + block policy (Step 3).
+    Best-effort throughout: a failed insert never changes the response.
+    An account is blocked on its first trip; a bare network address only
+    once it has tripped MAZE_IP_BLOCK_THRESHOLD times in 24h."""
+    log.warning("maze trip: reason=%s method=%s path=%s ip=%s", reason, method, path, ip)
     try:
-        from app.db.session import AsyncSessionLocal
         from app.modules.admin.models import SecurityEvent
 
-        app = scope.get("app")
-        factory = getattr(getattr(app, "state", None), "session_factory", None) or AsyncSessionLocal
         kind, key, user_id = _request_subjects(scope, ip)[0]
         block_fields: dict[str, Any] | None = None
-        async with factory() as db:
+        async with _session_factory(scope)() as db:
             db.add(SecurityEvent(
-                reason="maze_honeytoken", method=decoy.method, path=decoy.path,
+                reason=reason, method=method, path=path,
                 user_id=user_id, ip_address=ip,
             ))
+            # Encrypted copy of the same trip (the plaintext feed above stays
+            # for the admin list until it is retired).
+            await write_audit(db, AuditEventType.honeypot_trigger, {
+                "reason": reason, "method": method, "path": path,
+                "ip": ip, "user_id": user_id,
+                "at": utc_now().isoformat(),
+            })
             await db.commit()
-            block = await _apply_block(db, kind=kind, key=key, user_id=user_id, path=decoy.path)
+            # A new trip changes who is watched: drop cached decisions so the
+            # caller's very next request sees it.
+            _WATCH_CACHE.clear()
+            block = None
+            if kind == "user" or await _ip_trip_count(db, ip) >= get_settings().MAZE_IP_BLOCK_THRESHOLD:
+                block = await _apply_block(db, kind=kind, key=key, user_id=user_id, path=path)
             if block is not None:
                 # Copy scalars while the session is open (detached objects
                 # must not be touched on the way out).
@@ -424,12 +553,78 @@ async def _record_trip(scope: dict, decoy: Decoy, ip: str) -> None:
         # Step 5 operator alerts: best-effort inside alerts.py and a no-op
         # unless Telegram is configured.
         await alerts.alert_event(
-            "maze_honeytoken", path=f"{decoy.method} {decoy.path}",
-            subject=key, user_id=user_id, ip=ip)
+            "maze_honeytoken", path=f"{method} {path}", subject=key, user_id=user_id, ip=ip)
         if block_fields is not None:
             await alerts.alert_event("maze_block", **block_fields)
     except Exception as exc:  # noqa: BLE001 - recording must never break the response
         log.warning("maze trip recording failed: %s", exc)
+
+
+async def _ip_trip_count(db: Any, ip: str) -> int:
+    from app.modules.admin.models import SecurityEvent
+
+    since = utc_now() - timedelta(hours=24)
+    count = await db.scalar(select(func.count()).select_from(SecurityEvent).where(
+        SecurityEvent.ip_address == ip,
+        SecurityEvent.reason.in_(TRIP_REASONS),
+        SecurityEvent.created_at >= since,
+    ))
+    return int(count or 0)
+
+
+async def _is_watched(scope: dict, ip: str) -> bool:
+    """True when this caller (account or network address) has tripped the
+    maze within MAZE_WATCH_HOURS. Fail-open: a lookup failure means unwatched."""
+    from app.modules.admin.models import SecurityEvent
+
+    subjects = _request_subjects(scope, ip)
+    user_id = subjects[0][2]
+    cache_key = f"{user_id or ''}|{ip}"
+    now = time.monotonic()
+    cached = _WATCH_CACHE.get(cache_key)
+    if cached is not None and cached[0] > now:
+        return cached[1]
+    try:
+        since = utc_now() - timedelta(hours=get_settings().MAZE_WATCH_HOURS)
+        same_caller = [SecurityEvent.ip_address == ip]
+        if user_id:
+            same_caller.append(SecurityEvent.user_id == user_id)
+        async with _session_factory(scope)() as db:
+            hit = await db.scalar(select(SecurityEvent.id).where(
+                SecurityEvent.reason.in_(TRIP_REASONS),
+                SecurityEvent.created_at >= since,
+                or_(*same_caller),
+            ).limit(1))
+        watched = hit is not None
+    except Exception as exc:  # noqa: BLE001 - fail open: watching is never load-bearing
+        log.warning("maze watch lookup failed (failing open): %s", exc)
+        return False
+    if len(_WATCH_CACHE) > 10_000:
+        _WATCH_CACHE.clear()
+    _WATCH_CACHE[cache_key] = (now + _WATCH_CACHE_SECONDS, watched)
+    return watched
+
+
+async def _observe_watched(scope: dict, *, method: str, path: str, ip: str) -> None:
+    """Record this request if its caller is on the watch list (never refused)."""
+    if await _is_watched(scope, ip):
+        await _record_followup(scope, method=method, path=path, ip=ip)
+
+
+async def _record_followup(scope: dict, *, method: str, path: str, ip: str) -> None:
+    """A watched caller's API request: recorded for the operator, never refused."""
+    try:
+        from app.modules.admin.models import SecurityEvent
+
+        _, _, user_id = _request_subjects(scope, ip)[0]
+        async with _session_factory(scope)() as db:
+            db.add(SecurityEvent(
+                reason="maze_followup", method=method, path=path,
+                user_id=user_id, ip_address=ip,
+            ))
+            await db.commit()
+    except Exception as exc:  # noqa: BLE001 - recording must never break the response
+        log.warning("maze follow-up recording failed: %s", exc)
 
 
 async def _blocked_now(scope: dict, ip: str) -> bool:
@@ -437,14 +632,11 @@ async def _blocked_now(scope: dict, ip: str) -> bool:
     enforcement trouble degrades to plain passthrough - the maze must
     never take the real app down with it."""
     try:
-        from app.db.session import AsyncSessionLocal
         from app.modules.admin.models import MazeBlock
 
         subjects = _request_subjects(scope, ip)
-        app = scope.get("app")
-        factory = getattr(getattr(app, "state", None), "session_factory", None) or AsyncSessionLocal
         now = utc_now()
-        async with factory() as db:
+        async with _session_factory(scope)() as db:
             rows = (await db.scalars(select(MazeBlock).where(
                 MazeBlock.subject_key.in_([key for _, key, _ in subjects])))).all()
         return any(_is_active(b, now) for b in rows)
@@ -472,11 +664,13 @@ def reset_maze_state() -> None:
     """Clear tarpit counters and fake universes. For tests."""
     _HITS.clear()
     _UNIVERSES.clear()
+    _WATCH_CACHE.clear()
 
 
 class MazeMiddleware:
     """Outermost layer: terminates decoy paths with cloned-from-real
-    responses after jitter + tarpit delay; passes everything else on."""
+    responses after jitter + tarpit delay; records tripwire and watched-caller
+    traffic; passes everything else on."""
 
     def __init__(self, app: Any) -> None:
         self.app = app
@@ -485,26 +679,48 @@ class MazeMiddleware:
         if scope.get("type") != "http" or not get_settings().MAZE_ENABLED:
             await self.app(scope, receive, send)
             return
-        decoy = DECOYS.get((scope.get("method", "GET"), scope.get("path", "")))
+        method = scope.get("method", "GET")
+        path = scope.get("path", "")
+        ip = _client_ip(scope)
+        token = _bearer_token(scope)
+
+        # Attacker traffic from a caller already on the tripwire is recorded
+        # (not refused), so their later requests stay traceable outside the maze.
+        if path.startswith(("/api/v1/", "/api/r/")):
+            await _dispatch(_observe_watched(scope, method=method, path=path, ip=ip))
+
+        # A canary minted by the maze, presented to the real API: a trip.
+        if token is not None and _is_canary_token(token):
+            await _dispatch(_record_trip(scope, method=method, path=path, ip=ip,
+                                         reason="maze_canary_token"))
+
+        decoy = DECOYS.get((method, path))
         if decoy is None:
             # Real route: a live auto-block refuses it here, before any
             # inner layer spends anything. Decoy paths never reach this
             # branch, so a blocked caller keeps receiving maze - never
             # real data, and never a signal that the maze noticed.
-            if scope.get("path", "").startswith("/api/v1/"):
-                client = scope.get("client") or ("unknown", 0)
-                if await _blocked_now(scope, str(client[0])):
-                    body = b'{"detail":"Forbidden"}'
-                    await send({"type": "http.response.start", "status": 403,
+            if path.startswith(("/api/v1/", "/api/r/")) and await _blocked_now(scope, ip):
+                # A blocked caller gets exactly what an anonymous caller gets from
+                # a protected route (the twin's 401, same bytes and headers), with
+                # the same tarpit timing as a decoy. A 403 would announce the block.
+                hits = _HITS[ip] = _HITS.get(ip, 0) + 1
+                await asyncio.sleep(_decoy_delay(hits))
+                cloned = await _clone_twin(self.app, _TWIN_ME)
+                if cloned is None:
+                    body = b'{"detail":"Not authenticated"}'
+                    await send({"type": "http.response.start", "status": 401,
                                 "headers": [(b"content-type", b"application/json"),
                                             (b"content-length", str(len(body)).encode())]})
                     await send({"type": "http.response.body", "body": body})
                     return
+                status, headers, body = cloned
+                await send({"type": "http.response.start", "status": status, "headers": headers})
+                await send({"type": "http.response.body", "body": body})
+                return
             await self.app(scope, receive, send)
             return
 
-        client = scope.get("client") or ("unknown", 0)
-        ip = str(client[0])
         hits = _HITS[ip] = _HITS.get(ip, 0) + 1
 
         # The caller's fake universe (Step 4): seeded by strongest
@@ -513,19 +729,26 @@ class MazeMiddleware:
         universe = _universe_for(_request_subjects(scope, ip)[0][1])
 
         if decoy.honey:
-            await _record_trip(scope, decoy, ip)
+            await _dispatch(_record_trip(scope, method=method, path=decoy.path, ip=ip,
+                                         reason="maze_honeytoken"))
+
+        # Account data needs a token, exactly as the real routes do: an
+        # anonymous caller gets the same 401 the twin route gives.
+        twin, kind, make_body = decoy.twin, decoy.kind, decoy.make_body
+        if decoy.needs_auth and token is None:
+            twin, kind, make_body = _TWIN_ME, "twin", None
 
         # Jitter masks timing fingerprints; the tarpit makes repeat
         # probing progressively expensive for this caller only.
         await asyncio.sleep(_decoy_delay(hits))
 
-        cloned = await _clone_twin(self.app, decoy.twin)
+        cloned = await _clone_twin(self.app, twin)
         if cloned is None:  # twin unreachable: minimal but valid fallback
-            body = b'{"detail":"Not Found"}' if decoy.kind == "twin" else json.dumps(
-                decoy.make_body(universe) if decoy.make_body else {}).encode()
+            body = b'{"detail":"Not Found"}' if kind == "twin" else json.dumps(
+                make_body(universe) if make_body else {}).encode()
             headers = [(b"content-type", b"application/json"),
                        (b"content-length", str(len(body)).encode())]
-            await send({"type": "http.response.start", "status": 404 if decoy.kind == "twin" else 200,
+            await send({"type": "http.response.start", "status": 404 if kind == "twin" else 200,
                         "headers": headers})
             await send({"type": "http.response.body", "body": body})
             return
@@ -533,10 +756,10 @@ class MazeMiddleware:
         status, headers, twin_body = cloned
         gzipped = any(name.lower() == b"content-encoding" and b"gzip" in value.lower()
                       for name, value in headers)
-        if decoy.kind == "twin":
+        if kind == "twin":
             body = twin_body  # already framed exactly as the twin framed it
         else:
-            body = json.dumps(decoy.make_body(universe) if decoy.make_body else {}).encode()
+            body = json.dumps(make_body(universe) if make_body else {}).encode()
             if gzipped:
                 body = gzip.compress(body)
         if gzipped:

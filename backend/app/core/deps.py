@@ -395,3 +395,55 @@ def require_business_access(
         )
 
     return _dependency
+
+
+#: Session tiers that pass the ADMIN gate (require_trusted_session) without a step-up.
+#: "accessible" (text-question sign-in) must step up first. "oauth_delegated" passes:
+#: the provider has done identity, and payouts are still gated separately below.
+#: See docs/ACCESSIBILITY_CHALLENGE.md.
+TRUSTED_SESSION_TIERS = ("visual", "oauth_delegated", "stepped_up")
+#: The fully stepped-up tier. A session reaches it only through the SMS step-up,
+#: whatever tier it signed in with.
+STEPPED_UP_SESSION_TIERS = ("stepped_up",)
+STEP_UP_REQUIRED_HEADER = {"X-Step-Up-Required": "sms"}
+_STEP_UP_MESSAGE = "Confirm your identity with the code sent to your phone to continue."
+
+
+def _step_up_refusal() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=_STEP_UP_MESSAGE,
+        headers=STEP_UP_REQUIRED_HEADER,
+    )
+
+
+async def require_trusted_session(
+    user: User = Depends(get_current_user),
+    session_id: str = Depends(get_current_session_id),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """Admin and payout routes: the session's trust tier is read from the database,
+    never from the token. A session that signed in through the accessible path must
+    complete the SMS step-up (POST /auth/session/step-up/*) first. Fails closed: a
+    missing or unknown tier is refused."""
+    tier = await db.scalar(select(UserSession.trust_level).where(UserSession.id == session_id))
+    if tier in TRUSTED_SESSION_TIERS:
+        return user
+    raise _step_up_refusal()
+
+
+async def require_payout_step_up(
+    user: User = Depends(get_current_user),
+    session_id: str = Depends(get_current_session_id),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    """Payout and fund-moving routes: EVERY session tier must complete the SMS step-up.
+
+    Unlike the admin gate this is not a tier list of "trusted" tiers: visual and OAuth
+    sessions are refused too, until POST /auth/session/step-up/verify moves the session
+    to "stepped_up". Read from the database, never from the token. Fails closed.
+    """
+    tier = await db.scalar(select(UserSession.trust_level).where(UserSession.id == session_id))
+    if tier in STEPPED_UP_SESSION_TIERS:
+        return user
+    raise _step_up_refusal()

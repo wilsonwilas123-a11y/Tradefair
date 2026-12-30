@@ -26,7 +26,9 @@ import app.modules.trade.models  # noqa: F401
 
 config = context.config
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    # Keep the app loggers enabled: the default disables every logger created before
+    # this call, which silenced the tradefair.trust and tradefair.movement records.
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 

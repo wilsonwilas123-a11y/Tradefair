@@ -12,6 +12,7 @@ from app.modules.businesses.models import (
     BusinessMembership,
     Role,
 )
+from app.core.country_defaults import defaults_for_country, normalise_country
 from app.core.time import utc_now
 from app.modules.trade.common import write_audit
 from app.modules.businesses.schemas import (
@@ -41,6 +42,8 @@ async def create_business(
     payload: BusinessCreate,
 ) -> Business:
     seller_code = await _generate_unique_seller_code(db)
+    country = normalise_country(payload.country_code or owner.country_code)
+    default_currency, default_timezone = defaults_for_country(country)
     business = Business(
         owner_id=owner.id,
         seller_code=seller_code,
@@ -48,9 +51,9 @@ async def create_business(
         category=payload.category.strip(),
         operating_type=payload.operating_type.value,
         description=payload.description,
-        country_code=payload.country_code.upper(),
-        currency=payload.currency.upper(),
-        timezone=payload.timezone,
+        country_code=country,
+        currency=(payload.currency or default_currency).upper(),
+        timezone=payload.timezone or default_timezone,
         state=payload.state,
         city=payload.city,
         address=payload.address,

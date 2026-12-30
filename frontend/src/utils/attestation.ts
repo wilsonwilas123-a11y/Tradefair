@@ -86,18 +86,8 @@ function base64UrlEncode(bytes: Uint8Array): string {
   return base64EncodeBytes(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/[=]+$/, '');
 }
 
-/** Stable per-install device id for Android (Play proofs carry no hardware
- *  key, so the id is just an accounting label the server stores alongside
- *  the verdict). */
-export async function stableDeviceId(): Promise<string> {
-  const SecureStore = (await import('expo-secure-store')).default;
-  const existing = await SecureStore.getItemAsync('tradefair_device_id');
-  if (existing) return existing;
-  const randomPart = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-  const deviceId = `tf-${randomPart}`;
-  await SecureStore.setItemAsync('tradefair_device_id', deviceId).catch(() => undefined);
-  return deviceId;
-}
+export { stableDeviceId } from './deviceId';
+import { stableDeviceId } from './deviceId';
 
 export async function attestForAction(action: string): Promise<boolean> {
   const signals = collectDeviceSignals();

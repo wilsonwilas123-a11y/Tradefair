@@ -70,7 +70,7 @@ async def test_authenticated_trip_blocks_account_for_24h(client, session_factory
     # Real routes refuse; decoys keep responding. (The decoy-alive check
     # rides the token: an UNAUTHENTICATED honeytoken touch would create
     # its own ip-fallback block - pinned separately below.)
-    assert (await client.get(ME, headers=tok)).status_code == 403
+    assert (await client.get(ME, headers=tok)).status_code == 401
     assert (await client.get(HONEY_GET, headers=tok)).status_code == 200
 
     # The block is account-scoped: another account on the same network
@@ -79,18 +79,24 @@ async def test_authenticated_trip_blocks_account_for_24h(client, session_factory
     assert (await client.get(ME, headers=headers(other["access_token"]))).status_code == 200
 
 
-async def test_unauthenticated_trip_blocks_ip_fallback(client, session_factory) -> None:
+async def test_unauthenticated_trip_blocks_ip_only_at_threshold(client, session_factory) -> None:
     user = await register_verified(client, phone="08039090003", email="mb-ip@e.ng")
 
+    # One or two anonymous touches: the shared network is NOT blocked yet.
     assert (await client.get(HONEY_GET)).status_code == 200  # no token at all
+    assert (await client.get(HONEY_GET)).status_code == 200
+    assert [b for b in await _all_blocks(session_factory) if b.subject_kind == "ip"] == []
+    assert (await client.get(ME, headers=headers(user["access_token"]))).status_code == 200
 
+    # The third trip from this network reaches MAZE_IP_BLOCK_THRESHOLD.
+    assert (await client.get(HONEY_GET)).status_code == 200
     rows = [b for b in await _all_blocks(session_factory) if b.subject_kind == "ip"]
     assert len(rows) == 1
     assert rows[0].user_id is None and rows[0].escalated is False
 
     # The same network's later authenticated request is refused too
     # (Stage 4's tripwire walks this exact path end to end).
-    assert (await client.get(ME, headers=headers(user["access_token"]))).status_code == 403
+    assert (await client.get(ME, headers=headers(user["access_token"]))).status_code == 401
 
 
 async def test_repeat_trip_while_active_counts_without_extending(client, session_factory) -> None:
@@ -127,7 +133,7 @@ async def test_repeat_after_expiry_escalates_to_manual_hold(client, session_fact
     assert len(rows) == 2
     latest = rows[0]
     assert latest.escalated is True and latest.expires_at is None  # until admin unblocks
-    assert (await client.get(ME, headers=tok)).status_code == 403
+    assert (await client.get(ME, headers=tok)).status_code == 401
 
 
 async def test_admin_unblock_releases_then_retrip_escalates(client, session_factory) -> None:
@@ -138,7 +144,7 @@ async def test_admin_unblock_releases_then_retrip_escalates(client, session_fact
     adm = headers(admin["access_token"])
 
     await client.post(HONEY_POST, headers=atok, json={"username": "a", "password": "x"})
-    assert (await client.get(ME, headers=atok)).status_code == 403
+    assert (await client.get(ME, headers=atok)).status_code == 401
 
     # Manual review queue shows the block; unblock releases the account.
     listing = await client.get(BLOCKS, headers=adm)
@@ -154,7 +160,7 @@ async def test_admin_unblock_releases_then_retrip_escalates(client, session_fact
     await client.post(HONEY_POST, headers=atok, json={"username": "a", "password": "x"})
     rows = await _all_blocks(session_factory, f"user:{attacker['user']['id']}")
     assert rows[0].escalated is True and rows[0].expires_at is None
-    assert (await client.get(ME, headers=atok)).status_code == 403
+    assert (await client.get(ME, headers=atok)).status_code == 401
 
 
 async def test_block_endpoints_require_admin(client, session_factory) -> None:
@@ -182,7 +188,7 @@ async def test_kill_switch_disables_enforcement(client, session_factory, monkeyp
     tok = headers(user["access_token"])
 
     await client.post(HONEY_POST, headers=tok, json={"username": "a", "password": "x"})
-    assert (await client.get(ME, headers=tok)).status_code == 403
+    assert (await client.get(ME, headers=tok)).status_code == 401
 
     monkeypatch.setattr(get_settings(), "MAZE_ENABLED", False)
     # Enforcement off with the maze: real routes flow, and the decoy path
