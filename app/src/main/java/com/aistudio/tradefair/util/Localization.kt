@@ -1,0 +1,175 @@
+package com.aistudio.tradefair.util
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
+
+data class LocaleOption(val code: String, val name: String, val intlTag: String)
+
+// Ported from frontend/src/i18n/types.ts
+val SupportedLocales = listOf(
+    LocaleOption("en", "English", "en-NG"),
+    LocaleOption("pcm", "Naijá", "en-NG"),
+    LocaleOption("ha", "Hausa", "ha-NG"),
+    LocaleOption("yo", "Yorùbá", "yo-NG"),
+    LocaleOption("ig", "Asụsụ Igbo", "ig-NG"),
+    LocaleOption("fr", "Français", "fr-FR"),
+    LocaleOption("zh-Hans", "简体中文", "zh-Hans"),
+    LocaleOption("zh-Hant", "繁體中文", "zh-Hant"),
+    LocaleOption("ar", "العربية", "ar-EG"),
+    LocaleOption("sw", "Kiswahili", "sw-KE"),
+    LocaleOption("es", "Español", "es-ES"),
+    LocaleOption("pt", "Português", "pt-PT"),
+    LocaleOption("hi", "हिन्दी", "hi-IN"),
+)
+
+data class AppStrings(
+    val feed: String,
+    val discover: String,
+    val business: String,
+    val chat: String,
+    val profile: String,
+    val recordSale: String,
+    val inventory: String,
+    val orders: String,
+    val debtLedger: String,
+    val insights: String,
+    val calculator: String,
+    val assistantTitle: String,
+    val languageSettings: String,
+    val chooseLanguage: String,
+    val languageSaved: String,
+    val searchPlaceholder: String,
+    val shortcuts: String,
+    val businessTools: String,
+    val lowStockAlert: String,
+)
+
+private val EnglishStrings = AppStrings(
+    feed = "Feed",
+    discover = "Discover",
+    business = "Business",
+    chat = "Chat",
+    profile = "Profile",
+    recordSale = "Record Sale",
+    inventory = "Inventory",
+    orders = "Orders",
+    debtLedger = "Debt Ledger",
+    insights = "Insights",
+    calculator = "Calculator",
+    assistantTitle = "AI Assistant",
+    languageSettings = "App language",
+    chooseLanguage = "Choose your preferred language for TradeFair labels and voice playback.",
+    languageSaved = "Your language choice is saved on this device.",
+    searchPlaceholder = "Search products, hubs, or sellers...",
+    shortcuts = "Shortcuts",
+    businessTools = "Business tools",
+    lowStockAlert = "items low on stock",
+)
+
+private val LocalizedStrings: Map<String, AppStrings> = mapOf(
+    "en" to EnglishStrings,
+    "pcm" to EnglishStrings.copy(
+        feed = "Market",
+        discover = "Find",
+        business = "My Shop",
+        chat = "Yarn",
+        profile = "Me",
+        recordSale = "Put Sale",
+        inventory = "Goods",
+        debtLedger = "Debt Book",
+        assistantTitle = "Shop Helper",
+        searchPlaceholder = "Find goods, market, or seller...",
+        languageSaved = "We don save your language for this phone.",
+        lowStockAlert = "goods dey finish",
+    ),
+    "ha" to EnglishStrings.copy(
+        feed = "Kasuwa",
+        discover = "Bincike",
+        business = "Shago",
+        chat = "Saƙo",
+        profile = "Bayanai",
+        recordSale = "Rubuta Ciniki",
+        inventory = "Kaya",
+        orders = "Oda",
+        debtLedger = "Littafin Bashi",
+        insights = "Rahoto",
+        calculator = "Kalkuleta",
+        assistantTitle = "Mataimakin Kasuwa",
+        languageSettings = "Harshen manhaja",
+        languageSaved = "An adana zaɓin harshenka.",
+    ),
+    "yo" to EnglishStrings.copy(
+        feed = "Ọjà",
+        discover = "Ṣàwárí",
+        business = "Iṣòwò",
+        chat = "Ìfọ̀rọ̀wérọ̀",
+        profile = "Profaili",
+        recordSale = "Ṣe Títà",
+        inventory = "Ọjà Inú Ṣọ́ọ̀bù",
+        orders = "Àṣẹ",
+        debtLedger = "Ìwé Gbèsè",
+        insights = "Ìtúpalẹ̀",
+        calculator = "Ẹ̀rọ Ìṣirò",
+        assistantTitle = "Olùrànlọ́wọ́",
+        languageSettings = "Èdè àpù",
+        languageSaved = "A ti fi èdè rẹ pamọ́ sórí ẹ̀rọ yìí.",
+    ),
+    "ig" to EnglishStrings.copy(
+        feed = "Ahịa",
+        discover = "Chọpụta",
+        business = "Azụmahịa",
+        chat = "Ozi",
+        profile = "Profaịlụ",
+        recordSale = "Deba Ahịa",
+        inventory = "Ngwaahịa",
+        orders = "Oda",
+        debtLedger = "Akwụkwọ Ụgwọ",
+        insights = "Nchọpụta",
+        calculator = "Kọmputa mgbako",
+        assistantTitle = "Onye Enyemaka",
+        languageSettings = "Asụsụ ngwa",
+        languageSaved = "Echekwala asụsụ gị na ekwentị a.",
+    ),
+    "fr" to EnglishStrings.copy(
+        feed = "Fil",
+        discover = "Découvrir",
+        business = "Boutique",
+        chat = "Messages",
+        profile = "Profil",
+        recordSale = "Enregistrer",
+        inventory = "Stock",
+        orders = "Commandes",
+        debtLedger = "Crédits",
+        insights = "Analyses",
+        calculator = "Calculatrice",
+        assistantTitle = "Assistant",
+        languageSettings = "Langue de l'app",
+        chooseLanguage = "Choisissez la langue préférée pour TradeFair.",
+        languageSaved = "Votre choix de langue est enregistré.",
+        searchPlaceholder = "Rechercher produits, marchés ou vendeurs...",
+    ),
+    "sw" to EnglishStrings.copy(
+        feed = "Soko",
+        discover = "Gundua",
+        business = "Biashara",
+        chat = "Gumzo",
+        profile = "Wasifu",
+        recordSale = "Rekodi Mauzo",
+        inventory = "Hifadhi",
+        orders = "Maagizo",
+        debtLedger = "Daftari la Madeni",
+        insights = "Takwimu",
+        calculator = "Kikokotoo",
+        assistantTitle = "Msaidizi",
+        languageSettings = "Lugha ya programu",
+    ),
+)
+
+fun stringsForLocale(code: String): AppStrings = LocalizedStrings[code] ?: EnglishStrings
+
+val LocalAppStrings = staticCompositionLocalOf { EnglishStrings }
+
+@Composable
+@ReadOnlyComposable
+fun appStrings(): AppStrings = LocalAppStrings.current

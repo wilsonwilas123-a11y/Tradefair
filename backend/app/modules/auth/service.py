@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 import hashlib
 import logging
 import secrets
+import time
 import uuid
 from typing import Any
 
@@ -1172,37 +1173,66 @@ async def _verify_google_token(id_token: str) -> dict[str, Any]:
         ) from exc
 
 
-async def _verify_apple_token(id_token: str) -> dict[str, Any]:
-    """Verify Apple ID token and return user info.
+_APPLE_JWKS_CACHE: tuple[float, list[dict[str, Any]]] | None = None
+_APPLE_JWKS_TTL_SECONDS = 900.0
 
-    Apple uses a different approach - we need to fetch their public keys
-    and verify the JWT signature. For simplicity, we use the PyJWT library
-    with the Apple public keys endpoint.
-    """
+
+async def _fetch_apple_keys() -> list[dict[str, Any]]:
+    global _APPLE_JWKS_CACHE
+    now = time.monotonic()
+    if _APPLE_JWKS_CACHE is not None and _APPLE_JWKS_CACHE[0] > now:
+        return _APPLE_JWKS_CACHE[1]
+    import httpx
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=2.0)) as client:
+        keys_response = await client.get("https://appleid.apple.com/auth/keys")
+        keys_response.raise_for_status()
+        payload = keys_response.json()
+    keys = payload.get("keys") if isinstance(payload, dict) else None
+    if not isinstance(keys, list) or not keys:
+        raise ValueError("Apple JWKS payload missing keys")
+    _APPLE_JWKS_CACHE = (now + _APPLE_JWKS_TTL_SECONDS, keys)
+    return keys
+
+
+async def _verify_apple_token(id_token: str) -> dict[str, Any]:
+    """Verify Apple ID token against Apple's RS256 JWKS with timeout and short caching."""
     settings = get_settings()
     try:
-        # Fetch Apple's public keys
-        import httpx
-        async with httpx.AsyncClient() as client:
-            keys_response = await client.get("https://appleid.apple.com/auth/keys")
-            keys_response.raise_for_status()
-            keys = keys_response.json()["keys"]
-
-        # Find the matching key
         unverified_header = jwt.get_unverified_header(id_token)
-        key = None
-        for k in keys:
-            if k["kid"] == unverified_header.get("kid"):
+    except jwt.PyJWTError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Apple ID token.",
+        ) from exc
+
+    try:
+        keys = await _fetch_apple_keys()
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Apple sign-in verification is temporarily unavailable.",
+        ) from exc
+
+    key = None
+    kid = unverified_header.get("kid")
+    for k in keys:
+        if k.get("kid") == kid:
+            try:
                 key = jwt.algorithms.RSAAlgorithm.from_jwk(k)
-                break
+            except Exception:
+                key = None
+            break
 
-        if key is None:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Unable to find matching key for Apple token.",
-            )
+    if key is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Unable to find matching key for Apple token.",
+        )
 
-        # Verify and decode the token
+    try:
         payload = jwt.decode(
             id_token,
             key,
@@ -1210,11 +1240,10 @@ async def _verify_apple_token(id_token: str) -> dict[str, Any]:
             audience=settings.APPLE_CLIENT_ID,
             issuer="https://appleid.apple.com",
         )
-
         return {
             "provider_id": payload["sub"],
             "email": payload.get("email"),
-            "full_name": None,  # Apple doesn't provide name in token
+            "full_name": None,
             "avatar_url": None,
             "email_verified": payload.get("email_verified", False),
         }
@@ -1222,11 +1251,6 @@ async def _verify_apple_token(id_token: str) -> dict[str, Any]:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid Apple ID token.",
-        ) from exc
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Apple token verification failed.",
         ) from exc
 
 

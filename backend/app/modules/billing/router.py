@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, require_admin
 from app.core.entitlements import evaluate as evaluate_entitlements
+from app.core.motion_validator import require_motion_telemetry
 from app.core.payments import (
     PaymentProviderError,
     PaymentProviderNotConfigured,
@@ -76,6 +77,7 @@ async def my_entitlements(
 async def checkout(
     payload: CheckoutRequest,
     current_user: User = Depends(get_current_user),
+    _: None = Depends(require_motion_telemetry),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Start a payment. Changes nothing about access by itself."""

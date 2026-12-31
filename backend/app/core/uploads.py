@@ -7,6 +7,7 @@ Product photos additionally must prove they were freshly taken with a camera
 file, so freshness of the camera timestamp is the enforceable part.
 """
 
+import re
 import secrets
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
@@ -65,6 +66,19 @@ def validate(content_type: str, data: bytes, allowed: tuple[str, ...]) -> None:
         raise HTTPException(415, "That file's contents do not match its type.")
 
 
+_SAFE_KEY_RE = re.compile(r"^[a-f0-9]{16,128}$")
+
+
+def _safe_upload_path(key: str) -> Path | None:
+    if not isinstance(key, str) or not _SAFE_KEY_RE.fullmatch(key):
+        return None
+    root = Path(get_settings().UPLOAD_DIR).resolve()
+    target = (root / key).resolve()
+    if not target.is_relative_to(root) or target == root:
+        return None
+    return target
+
+
 def store(data: bytes) -> str:
     key = secrets.token_hex(24)
     root = Path(get_settings().UPLOAD_DIR)
@@ -74,13 +88,16 @@ def store(data: bytes) -> str:
 
 
 def load(key: str) -> bytes | None:
-    path = Path(get_settings().UPLOAD_DIR) / key
-    return path.read_bytes() if path.is_file() else None
+    path = _safe_upload_path(key)
+    return path.read_bytes() if path is not None and path.is_file() else None
 
 
 def delete(key: str) -> None:
+    path = _safe_upload_path(key)
+    if path is None:
+        return
     try:
-        (Path(get_settings().UPLOAD_DIR) / key).unlink(missing_ok=True)
+        path.unlink(missing_ok=True)
     except OSError:
         pass  # a leftover file is harmless once its row is gone
 

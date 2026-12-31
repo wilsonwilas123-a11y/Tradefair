@@ -102,6 +102,7 @@ import logging
 import re
 import secrets
 import time
+from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
@@ -113,7 +114,12 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from app.core.config import get_settings
-from app.core.security_middleware import apply_security_headers, is_public_infra_path
+from app.core.security_middleware import (
+    apply_security_headers,
+    get_client_ip,
+    is_public_infra_path,
+    normalize_path,
+)
 
 log = logging.getLogger("tradefair.security")
 
@@ -495,20 +501,33 @@ class NonceStore(Protocol):
 
 
 class _MemoryNonceStore:
-    """Process-local replay cache (single-worker deployments)."""
+    """Process-local replay cache (single-worker deployments), bounded to prevent memory exhaustion."""
+
+    _MAX_ENTRIES = 32768
+    _PRUNE_INTERVAL = 512
 
     def __init__(self) -> None:
-        self._seen: dict[str, float] = {}
+        self._seen: OrderedDict[str, float] = OrderedDict()
+        self._ops = 0
 
-    async def claim(self, key: str, ttl_seconds: int) -> bool:
-        now = time.time()
-        # Opportunistic prune: the dict is bounded by the validity window's
-        # traffic, and a full sweep per claim keeps it from growing forever.
+    def _prune(self, now: float) -> None:
         expired = [k for k, expiry in self._seen.items() if expiry <= now]
         for k in expired:
             del self._seen[k]
-        if key in self._seen:
-            return False
+        while len(self._seen) >= self._MAX_ENTRIES:
+            self._seen.popitem(last=False)
+
+    async def claim(self, key: str, ttl_seconds: int) -> bool:
+        now = time.time()
+        self._ops += 1
+        existing = self._seen.get(key)
+        if existing is not None:
+            if existing > now:
+                return False
+            del self._seen[key]
+        if len(self._seen) >= self._MAX_ENTRIES or self._ops >= self._PRUNE_INTERVAL:
+            self._prune(now)
+            self._ops = 0
         self._seen[key] = now + ttl_seconds
         return True
 
@@ -627,10 +646,20 @@ def _is_sensitive_write(method: str, path: str) -> bool:
     return any(pattern.search(path) for pattern in _SENSITIVE_WRITE_PATTERNS)
 
 
-def _is_webhook_path(path: str) -> bool:
-    """Provider callbacks carry their own signatures (Paystack/Stripe/
+_WEBHOOK_SUFFIX_RE = re.compile(
+    r"^/(?:webhooks/(?:paystack|opay)|billing/webhook(?:s/[^/]+)?|partners/[^/]+/webhook)$"
+)
+
+
+def _is_webhook_path(path: str, prefix: str = "/api/v1") -> bool:
+    """Provider callbacks carry their own signatures (Paystack/OPay/Stripe/
     Interswitch/Shipbubble) and no app key exists on that hop."""
-    return "/webhook" in path
+    norm = normalize_path(path)
+    base = normalize_path(prefix)
+    if norm == base or not norm.startswith(base + "/"):
+        return False
+    suffix = norm[len(base):]
+    return bool(_WEBHOOK_SUFFIX_RE.match(suffix))
 
 
 def _bootstrap_paths(prefix: str) -> frozenset[str]:
@@ -645,6 +674,8 @@ def _bootstrap_paths(prefix: str) -> frozenset[str]:
             f"{base}/auth/password/reset",
             f"{base}/auth/password/reset/confirm",
             f"{base}/auth/pow-challenge",
+            f"{base}/auth/challenge",
+            f"{base}/auth/init",
         }
     )
 
@@ -666,7 +697,7 @@ def _rejected(request, reason: str, user_id: str | None = None) -> JSONResponse:
 async def _record_event(request, reason: str, user_id: str | None = None) -> None:
     """Best-effort SecurityEvent insert shared by refusals (_flag) and
     signals that must NOT refuse (motion absence). Never raises."""
-    ip = request.client.host if request.client else "unknown"
+    ip = get_client_ip(request)
     try:
         from uuid import UUID
 
@@ -700,7 +731,7 @@ async def _flag(request, reason: str, user_id: str | None = None) -> JSONRespons
     surface's rolling 24 h of flags) and refuse it. Best-effort: a failed
     insert never changes the refusal, and nothing about the flag is sent to
     the device beyond the generic 401."""
-    ip = request.client.host if request.client else "unknown"
+    ip = get_client_ip(request)
     log.warning(
         "request signature rejected: reason=%s method=%s path=%s user=%s ip=%s",
         reason,
@@ -719,6 +750,8 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
         settings = get_settings()
         path = request.url.path
+        norm_path = normalize_path(path)
+        prefix = settings.API_V1_PREFIX
 
         async def _pass():
             response = await call_next(request)
@@ -729,10 +762,11 @@ class RequestSigningMiddleware(BaseHTTPMiddleware):
 
         if (
             request.method == "OPTIONS"
-            or not path.startswith(settings.API_V1_PREFIX)
-            or is_public_infra_path(path)
-            or _is_webhook_path(path)
-            or path.rstrip("/") in _bootstrap_paths(settings.API_V1_PREFIX)
+            or not norm_path.startswith(normalize_path(prefix))
+            or is_public_infra_path(norm_path)
+            or _is_webhook_path(norm_path, prefix)
+            or norm_path in _bootstrap_paths(prefix)
+            or HEADER_SERVER_TIME.lower() in request.headers
         ):
             return await _pass()
 

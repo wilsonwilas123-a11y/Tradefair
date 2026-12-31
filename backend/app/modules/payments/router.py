@@ -14,6 +14,7 @@ from app.core.attestation import (
     require_attestation,
 )
 from app.core.deps import BusinessContext, get_current_session_id, get_current_user, require_admin, require_business_access
+from app.core.motion_validator import require_motion_telemetry
 from app.db.session import get_db
 from app.modules.auth.models import User
 from app.modules.payments import channels, opay, paystack, service
@@ -68,6 +69,7 @@ async def get_payout(ctx: BusinessContext = Depends(require_business_access("fin
 @router.put("/businesses/{business_id}/payout-account")
 async def put_payout(payload: PayoutIn, ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
                      user: User = Depends(get_current_user),
+                     _: None = Depends(require_motion_telemetry),
                      db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     # Directing money to a bank account is an adult service in
     # strict-age countries — 18+, or a verified parent/guardian consent.
@@ -133,6 +135,7 @@ async def list_withdrawals(ctx: BusinessContext = Depends(require_business_acces
 async def create_withdrawal(payload: WithdrawIn,
                             ctx: BusinessContext = Depends(require_business_access(owner_only=True)),
                             user: User = Depends(get_current_user),
+                            _: None = Depends(require_motion_telemetry),
                             db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Withdraw a remit_by_tradefair balance to the effective payout account.
     Step-up OTP (purpose=withdrawal) and device attestation both gate it,
@@ -167,6 +170,7 @@ async def payment_channels(order_id: str, user: User = Depends(get_current_user)
 
 @router.post("/marketplace/orders/{order_id}/pay", status_code=status.HTTP_201_CREATED)
 async def pay(order_id: str, payload: PayIn | None = None, user: User = Depends(get_current_user),
+              _: None = Depends(require_motion_telemetry),
               db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     """Start an online payment. Open `authorization_url` to pay, then call `verify`."""
     # Initiating a payment is checkout-equivalent money movement, so it

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.age_policy import require_service_access
 from app.core.deps import BusinessContext, get_current_user, require_business_access
+from app.core.motion_validator import require_motion_telemetry
 from app.db.session import get_db
 from app.modules.auth.models import User
 from app.modules.marketplace import service
@@ -89,6 +90,7 @@ async def get_photo(photo_id: str, db: AsyncSession = Depends(get_db)) -> Respon
 
 @public_router.post("/orders", status_code=status.HTTP_201_CREATED)
 async def place_order(payload: OrderCreate, user: User = Depends(get_current_user),
+                      _: None = Depends(require_motion_telemetry),
                       db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
     return await service.create_order(db, user, payload.model_dump())
 

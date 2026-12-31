@@ -1,0 +1,6 @@
+{
+  "name": "TradeFair",
+  "description": "Social-commerce marketplace and offline-first business management app for Nigerian and African traders: inventory, POS sales, wholesale tiers, orders, debt ledger, chat, analytics, calculator, and voice assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

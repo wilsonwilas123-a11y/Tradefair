@@ -30,12 +30,13 @@ from __future__ import annotations
 
 import logging
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from typing import Any, Deque
 
 from app.core.alerts import alert_event
 from app.core.risk import record_risk_signal
 from app.core.security import ACCESS, decode_token
+from app.core.security_middleware import get_client_ip_from_scope, normalize_path
 
 log = logging.getLogger("tradefair.behavioral")
 
@@ -49,10 +50,12 @@ COOLDOWN_SECONDS = 600.0
 
 REASON = "behavioral_scraping"
 
+MAX_TRACKED_USERS = 8192
+
 # user_id -> ring of (monotonic_ts, path) probes still inside the window.
-_PROBES: dict[str, Deque[tuple[float, str]]] = {}
+_PROBES: OrderedDict[str, Deque[tuple[float, str]]] = OrderedDict()
 # user_id -> monotonic_ts of the last flag (cooldown bookkeeping).
-_FLAGGED_AT: dict[str, float] = {}
+_FLAGGED_AT: OrderedDict[str, float] = OrderedDict()
 
 
 def reset_behavioral_state() -> None:
@@ -70,7 +73,14 @@ def observe_probe(user_id: str, path: str, *, now: float | None = None) -> bool:
     rolling window as time passes.
     """
     ts = time.monotonic() if now is None else now
-    probes = _PROBES.setdefault(user_id, deque())
+    probes = _PROBES.get(user_id)
+    if probes is None:
+        if len(_PROBES) >= MAX_TRACKED_USERS:
+            _PROBES.popitem(last=False)
+        probes = deque()
+        _PROBES[user_id] = probes
+    else:
+        _PROBES.move_to_end(user_id)
     probes.append((ts, path))
     cutoff = ts - WINDOW_SECONDS
     while probes and probes[0][0] < cutoff:
@@ -80,7 +90,10 @@ def observe_probe(user_id: str, path: str, *, now: float | None = None) -> bool:
     last = _FLAGGED_AT.get(user_id)
     if last is not None and ts - last < COOLDOWN_SECONDS:
         return False
+    if len(_FLAGGED_AT) >= MAX_TRACKED_USERS:
+        _FLAGGED_AT.popitem(last=False)
     _FLAGGED_AT[user_id] = ts
+    _FLAGGED_AT.move_to_end(user_id)
     # The episode is flagged; start the ring fresh for the next one.
     _PROBES.pop(user_id, None)
     return True
@@ -137,8 +150,8 @@ class BehavioralMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
-        method = scope.get("method", "GET")
-        path = scope.get("path", "")
+        method = str(scope.get("method", "GET")).upper()
+        path = normalize_path(str(scope.get("path", "")))
         if method != "GET" or not path.startswith("/api/v1/"):
             await self.app(scope, receive, send)
             return
@@ -157,7 +170,7 @@ class BehavioralMiddleware:
                 return
             if not observe_probe(user_id, path):
                 return
-            ip = str((scope.get("client") or ("", 0))[0])
+            ip = get_client_ip_from_scope(scope)
             log.warning(
                 "behavioral scraping flagged: user=%s path=%s ip=%s",
                 user_id, path, ip)

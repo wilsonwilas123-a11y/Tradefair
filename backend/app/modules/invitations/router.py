@@ -23,6 +23,7 @@ from app.core.deps import (
     require_business_access,
     require_full_access,
 )
+from app.core.security_middleware import get_client_ip
 from app.core.time import as_utc, utc_now
 from app.db.session import get_db
 from app.modules.auth.models import User
@@ -220,7 +221,8 @@ async def my_invitations(
 
 
 def _ip(request: Request) -> str | None:
-    return request.client.host if request.client else None
+    ip = get_client_ip(request)
+    return None if ip == "unknown" else ip
 
 
 @invitee_router.post("/code/preview", response_model=InvitationCodePreview)

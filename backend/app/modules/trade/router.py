@@ -30,6 +30,7 @@ from app.core.deps import (
     require_business_access,
     require_workspace_access,
 )
+from app.core.motion_validator import require_motion_telemetry
 from app.core.time import LAGOS_TZ
 from app.db.session import get_db
 from app.modules.auth.models import User
@@ -303,6 +304,7 @@ async def create_sale(
     payload: SaleCreate,
     ctx: BusinessContext = Depends(require_business_access("sales:create")),
     current_user: User = Depends(get_current_user),
+    _: None = Depends(require_motion_telemetry),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     body = payload.model_dump()

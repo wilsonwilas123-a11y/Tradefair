@@ -18,6 +18,7 @@ from app.core.config import get_settings
 from app.core.deps import get_current_session_id, get_current_user, require_full_access
 from app.core.rate_limit import login_attempt_limiter
 from app.core.security_middleware import (
+    get_client_ip,
     ip_blocker,
     validate_password_strength,
     validate_pin_strength,
@@ -146,7 +147,7 @@ async def register(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
-    ip = request.client.host if request.client else None
+    ip = get_client_ip(request)
 
     refusal = await enforce_pow(request, db)
     if refusal is not None:
@@ -177,7 +178,7 @@ async def login(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
-    ip = request.client.host if request.client else None
+    ip = get_client_ip(request)
     identifier = payload.phone_or_email.strip()
     identifier_type = resolve_identifier_type(identifier, payload.identifier_type)
     rate_key = login_rate_key(identifier, identifier_type, payload.country_code)
@@ -256,7 +257,7 @@ async def pow_challenge(
     or a rate-limited IP is refused issuance with the same generic 429
     shape as login lockout.
     """
-    ip = request.client.host if request.client else ""
+    ip = get_client_ip(request)
     try:
         issued = await issue_pow_challenge(
             db, payload.identifier, payload.identifier_type, ip, payload.country_code
@@ -311,7 +312,7 @@ async def confirm_phone_change_otp(
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
     """Complete the change: re-verify, recalculate entitlements, audit, re-issue."""
-    ip = request.client.host if request.client else None
+    ip = get_client_ip(request)
     return await verify_phone_link_otp(
         db,
         current_user,
@@ -330,7 +331,7 @@ async def verify_phone_otp(
     session_id: str = Depends(get_current_session_id),
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
-    ip = request.client.host if request.client else None
+    ip = get_client_ip(request)
     return await verify_phone_link_otp(
         db,
         current_user,
@@ -387,7 +388,7 @@ async def oauth_login(
     Mobile app sends the ID token from Google/Apple SDK.
     Backend verifies the token and creates/logs in the user.
     """
-    ip = request.client.host if request.client else None
+    ip = get_client_ip(request)
     return await authenticate_oauth_user(db, payload, ip_address=ip)
 
 

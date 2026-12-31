@@ -1,9 +1,13 @@
 """
 Security middleware and utilities for multi-layer protection.
 """
+from collections import OrderedDict
 from functools import lru_cache
 from typing import Callable, Optional
 from urllib.parse import unquote
+import hashlib
+import hmac
+import posixpath
 import re
 import time
 
@@ -27,20 +31,25 @@ class RateLimiter:
     across workers instead of multiplied by them.
     """
 
-    def __init__(self):
-        self._requests: dict[str, list[float]] = {}
+    def __init__(self, max_keys: int = 8192):
+        self._requests: OrderedDict[str, list[float]] = OrderedDict()
+        self._max_keys = max_keys
         self._cleanup_interval = 300  # 5 minutes
         self._last_cleanup = time.time()
 
     def _cleanup(self) -> None:
-        """Remove expired entries."""
+        """Remove expired and empty entries and enforce an upper bound on tracked keys."""
         now = time.time()
-        if now - self._last_cleanup > self._cleanup_interval:
+        if now - self._last_cleanup > self._cleanup_interval or len(self._requests) > self._max_keys:
             cutoff = now - 3600  # Keep 1 hour of history
-            self._requests = {
-                k: [t for t in v if t > cutoff]
-                for k, v in self._requests.items()
-            }
+            cleaned: OrderedDict[str, list[float]] = OrderedDict()
+            for k, v in self._requests.items():
+                filtered = [t for t in v if t > cutoff]
+                if filtered:
+                    cleaned[k] = filtered
+            while len(cleaned) > self._max_keys:
+                cleaned.popitem(last=False)
+            self._requests = cleaned
             self._last_cleanup = now
 
     async def is_allowed(
@@ -59,19 +68,19 @@ class RateLimiter:
         now = time.time()
         window_start = now - window_seconds
 
-        if key not in self._requests:
-            self._requests[key] = []
+        recent = [t for t in self._requests.get(key, ()) if t > window_start]
+        if key not in self._requests and len(self._requests) >= self._max_keys:
+            self._requests.popitem(last=False)
+        self._requests[key] = recent
+        self._requests.move_to_end(key)
 
-        # Filter to window
-        self._requests[key] = [t for t in self._requests[key] if t > window_start]
-
-        allowed = len(self._requests[key]) < max_requests
+        allowed = len(recent) < max_requests
         if allowed:
-            self._requests[key].append(now)
+            recent.append(now)
 
         return allowed, {
             "limit": max_requests,
-            "remaining": max(0, max_requests - len(self._requests[key])),
+            "remaining": max(0, max_requests - len(recent)),
             "reset": int(now + window_seconds),
         }
 
@@ -112,6 +121,25 @@ HEALTH_PREFIX = "/health"
 WELL_KNOWN_PREFIX = "/.well-known"
 
 
+_MULTI_SLASH_RE = re.compile(r"/+")
+
+
+def normalize_path(raw_path: str) -> str:
+    """Canonicalize an HTTP request path to defeat slash/dot/encoding bypasses."""
+    if not raw_path:
+        return "/"
+    decoded = unquote(raw_path).replace("\\", "/")
+    collapsed = _MULTI_SLASH_RE.sub("/", decoded)
+    if not collapsed.startswith("/"):
+        collapsed = "/" + collapsed
+    norm = posixpath.normpath(collapsed)
+    # posixpath.normpath('//x') stays '//x' per POSIX; strip any duplicate root slash.
+    norm = _MULTI_SLASH_RE.sub("/", norm)
+    if not norm.startswith("/"):
+        return "/"
+    return norm if norm == "/" else norm.rstrip("/") or "/"
+
+
 def is_health_path(path: str) -> bool:
     """Return True for the health probe subtree only.
 
@@ -120,7 +148,8 @@ def is_health_path(path: str) -> bool:
     again. The boundary test after the prefix is what keeps unrelated look-alike
     paths (/healthz, /healthcare, /healthcheck) from riding along.
     """
-    return path == HEALTH_PREFIX or path.startswith(HEALTH_PREFIX + "/")
+    norm = normalize_path(path)
+    return norm == HEALTH_PREFIX or norm.startswith(HEALTH_PREFIX + "/")
 
 
 # Injection patterns matched against the DECODED path + query string.
@@ -181,7 +210,8 @@ def is_public_infra_path(path: str) -> bool:
     polled by infrastructure, so throttling or pattern-scanning them creates
     outages that look like app bugs.
     """
-    return is_health_path(path) or path == WELL_KNOWN_PREFIX or path.startswith(WELL_KNOWN_PREFIX + "/")
+    norm = normalize_path(path)
+    return is_health_path(norm) or norm == WELL_KNOWN_PREFIX or norm.startswith(WELL_KNOWN_PREFIX + "/")
 
 
 def _scan_text(request: Request) -> str:
@@ -220,6 +250,26 @@ def apply_security_headers(response: Response, settings: "Settings | None" = Non
             "frame-ancestors 'none';"
         )
     return response
+
+
+def get_client_ip_from_scope(scope: dict, settings: "Settings | None" = None) -> str:
+    """Proxy-aware client IP extraction directly from an ASGI scope."""
+    client = scope.get("client")
+    peer = str(client[0]) if client and client[0] else "unknown"
+    app_settings = settings if settings is not None else get_settings()
+    if app_settings.TRUST_PROXY_HEADERS:
+        headers_map: dict[bytes, bytes] = {}
+        for k, v in scope.get("headers") or ():
+            lk = k.lower()
+            if lk in (b"x-real-ip", b"x-forwarded-for") and lk not in headers_map:
+                headers_map[lk] = v
+        for name in (b"x-real-ip", b"x-forwarded-for"):
+            raw = headers_map.get(name)
+            if raw:
+                value = raw.decode("latin-1").split(",")[0].strip()
+                if value:
+                    return value
+    return peer
 
 
 def get_client_ip(request: Request, settings: "Settings | None" = None) -> str:
@@ -339,6 +389,49 @@ async def rate_limit_middleware(
     return response
 
 
+_DEVICE_HMAC_EXEMPT_SUFFIXES = (
+    "/auth/challenge",
+    "/auth/init",
+)
+_LEGACY_DEVICE_COMPROMISE_RE = re.compile(r"^v1\.\d$")
+
+
+def build_device_canonical_v2(
+    method: str,
+    path: str,
+    query: str,
+    nonce: str,
+    timestamp: str,
+    body: bytes,
+) -> str:
+    body_hash = hashlib.sha256(body).hexdigest()
+    return "\n".join([
+        method.upper(),
+        path,
+        query or "",
+        nonce,
+        timestamp,
+        body_hash,
+    ])
+
+
+def compute_device_hmac_v2(
+    signing_key: str,
+    method: str,
+    path: str,
+    query: str,
+    nonce: str,
+    timestamp: str,
+    body: bytes,
+) -> str:
+    canonical = build_device_canonical_v2(method, path, query, nonce, timestamp, body)
+    try:
+        key_bytes = bytes.fromhex(signing_key)
+    except ValueError:
+        key_bytes = signing_key.encode("utf-8")
+    return hmac.new(key_bytes, canonical.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
 class SecurityMiddleware(BaseHTTPMiddleware):
     """Comprehensive security middleware."""
 
@@ -354,7 +447,92 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         probes are exempt from both middlewares and look-alikes are exempt from
         neither.
         """
-        return path in self.excluded_paths or is_public_infra_path(path)
+        norm = normalize_path(path)
+        return norm in self.excluded_paths or is_public_infra_path(norm)
+
+    def _is_device_hmac_exempt(self, norm_path: str, method: str) -> bool:
+        if method.upper() == "OPTIONS":
+            return True
+        if any(norm_path == s or norm_path.endswith(s) for s in _DEVICE_HMAC_EXEMPT_SUFFIXES):
+            return True
+        return "/webhooks/" in norm_path or norm_path.endswith("/billing/webhook")
+
+    def _unauthorized(self, detail: str = "Request signature verification failed") -> JSONResponse:
+        resp = JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={"detail": detail},
+            headers={"X-TF-Server-Time": str(int(time.time()))},
+        )
+        return apply_security_headers(resp, get_settings())
+
+    async def _record_device_failure(self, device_id: str, settings: Settings) -> None:
+        if not device_id:
+            return
+        from app.core.integrity import get_security_store
+
+        store = get_security_store()
+        fail_count = await store.incr_with_ttl(
+            f"device_fail:{device_id}",
+            max(1, settings.DEVICE_HMAC_FAIL_WINDOW_SECONDS),
+        )
+        if fail_count >= max(1, settings.DEVICE_HMAC_FAIL_LIMIT):
+            await store.delete(f"device_key:{device_id}", f"device_fail:{device_id}")
+
+    async def _verify_device_hmac(self, request: Request, settings: Settings) -> Optional[JSONResponse]:
+        from app.core.integrity import get_security_store
+
+        device_id = (request.headers.get("X-TF-Device") or "").strip()
+        signature = (request.headers.get("X-TF-Signature") or "").strip().lower()
+        nonce = (request.headers.get("X-TF-Nonce") or "").strip()
+        server_time_raw = (request.headers.get("X-TF-Server-Time") or "").strip()
+
+        if not device_id or not signature or not nonce or not server_time_raw:
+            await self._record_device_failure(device_id, settings)
+            return self._unauthorized("Missing required security headers")
+
+        try:
+            client_ts = int(server_time_raw)
+        except ValueError:
+            await self._record_device_failure(device_id, settings)
+            return self._unauthorized("Invalid server timestamp header")
+
+        now_ts = int(time.time())
+        if abs(now_ts - client_ts) > settings.DEVICE_HMAC_MAX_SKEW_SECONDS:
+            await self._record_device_failure(device_id, settings)
+            return self._unauthorized("Timestamp skew exceeds maximum allowed window")
+
+        store = get_security_store()
+        nonce_fresh = await store.set(
+            f"nonce:{nonce}",
+            "1",
+            ex=max(1, settings.DEVICE_HMAC_NONCE_TTL_SECONDS),
+            nx=True,
+        )
+        if not nonce_fresh:
+            await self._record_device_failure(device_id, settings)
+            return self._unauthorized("Nonce already used")
+
+        signing_key = await store.get(f"device_key:{device_id}")
+        if not signing_key:
+            return self._unauthorized("Unknown or revoked device key")
+
+        body = await request.body()
+        expected = compute_device_hmac_v2(
+            signing_key=signing_key,
+            method=request.method,
+            path=request.url.path,
+            query=request.url.query or "",
+            nonce=nonce,
+            timestamp=server_time_raw,
+            body=body,
+        )
+        if not hmac.compare_digest(expected, signature):
+            await self._record_device_failure(device_id, settings)
+            return self._unauthorized("Invalid HMAC signature")
+
+        request.state.tf_device_hmac_verified = True
+        request.state.tf_device_id = device_id
+        return None
 
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         # Skip security checks for excluded paths
@@ -368,8 +546,22 @@ class SecurityMiddleware(BaseHTTPMiddleware):
                 content={"detail": "Suspicious request detected"},
             )
 
+        app_settings = get_settings()
+        norm_path = normalize_path(request.url.path)
+        if not self._is_device_hmac_exempt(norm_path, request.method):
+            has_server_time = "x-tf-server-time" in request.headers
+            raw_device = (request.headers.get("X-TF-Device") or "").strip()
+            has_non_legacy_device = bool(raw_device) and not _LEGACY_DEVICE_COMPROMISE_RE.match(raw_device)
+            if app_settings.DEVICE_HMAC_REQUIRED or has_server_time or (
+                has_non_legacy_device and "x-tf-timestamp" not in request.headers
+            ):
+                failure = await self._verify_device_hmac(request, app_settings)
+                if failure is not None:
+                    return failure
+
         # Add security headers
         response = await call_next(request)
+        response.headers.setdefault("X-TF-Server-Time", str(int(time.time())))
         self._add_security_headers(response)
 
         return response

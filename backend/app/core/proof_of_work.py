@@ -51,6 +51,7 @@ from app.core import throttle
 from app.core.config import get_settings
 from app.core.request_signing import get_nonce_store
 from app.core.risk import evaluate_risk, record_risk_signal
+from app.core.security_middleware import get_client_ip
 
 log = logging.getLogger("tradefair.pow")
 
@@ -201,7 +202,7 @@ async def enforce_pow(request, db: AsyncSession, user_id: str | None = None) -> 
     modes. Recording is best-effort and never changes a proceed decision.
     """
     settings = get_settings()
-    ip = request.client.host if request.client else ""
+    ip = get_client_ip(request)
     outcome = await verify_pow((request.headers.get(HEADER_POW) or "").strip())
     if outcome == "ok":
         return None

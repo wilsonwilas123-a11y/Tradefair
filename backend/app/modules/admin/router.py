@@ -71,7 +71,7 @@ async def get_audit(
 @router.get("/security-events", response_model=list[SecurityEventOut])
 async def get_security_events(
     limit: int = Query(default=50, ge=1, le=200),
-    _: User = Depends(require_admin_identity),
+    _: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> list[SecurityEventOut]:
     """Requests the signing checker flagged (bad/absent/replayed signature).
@@ -87,7 +87,7 @@ async def get_security_events(
 @router.post("/parental-consents/{consent_id}/verify")
 async def verify_parental_consent_manual(
     consent_id: str,
-    actor: User = Depends(require_admin_identity),
+    actor: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Manual-review path: an admin who has seen the parent's ID marks the

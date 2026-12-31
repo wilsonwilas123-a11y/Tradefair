@@ -9,6 +9,7 @@ customers, the catalogue) are business-wide — see docs/BUSINESS_SCOPE.md.
 
 import csv
 import io
+import re
 from collections import defaultdict
 from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
@@ -38,20 +39,31 @@ from app.modules.trade.sales import _sale_out, get_sale  # noqa: F401  (get_sale
 _AGING_BUCKETS = (("current", 0, 30), ("31_60", 31, 60), ("61_90", 61, 90), ("over_90", 91, None))
 
 
+_SAFE_CSV_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe_cell(value: Any) -> Any:
+    if not isinstance(value, str) or not value:
+        return value
+    if value[0] in _FORMULA_PREFIXES or value.lstrip()[:1] in ("=", "+", "-", "@"):
+        return "'" + value
+    return value
+
+
 def as_csv(filename: str, rows: list[dict[str, Any]]) -> Response:
+    safe_name = _SAFE_CSV_FILENAME_RE.sub("_", filename.strip()) or "report.csv"
     out = io.StringIO()
     if rows:
         writer = csv.DictWriter(out, fieldnames=list(rows[0].keys()))
         writer.writeheader()
         for row in rows:
-            # A cell starting with = + - @ is run as a formula by spreadsheets.
-            writer.writerow(
-                {k: ("'" + v if isinstance(v, str) and v[:1] in "=+-@" else v) for k, v in row.items()}
-            )
+            # Neutralize spreadsheet formula triggers (= + - @ tab CR or whitespace-padded).
+            writer.writerow({k: _csv_safe_cell(v) for k, v in row.items()})
     return Response(
         out.getvalue(),
-        media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
     )
 
 

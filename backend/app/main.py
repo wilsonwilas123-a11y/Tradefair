@@ -11,6 +11,7 @@ import time
 from app.core.config import LOCAL_ENVIRONMENTS, get_settings, secret_is_dev_default
 from app.core.keys import KeySetError, get_keyset, refresh_remote_jwks
 from app.core.behavioral import BehavioralMiddleware
+from app.core.integrity import router as integrity_router
 from app.core.maze import MazeMiddleware
 from app.core.request_signing import RequestSigningMiddleware
 from app.core.security_middleware import SecurityMiddleware, rate_limit_middleware
@@ -287,6 +288,8 @@ def create_app() -> FastAPI:
             "lagos_time": lagos_now().isoformat(),
         }
 
+    app.include_router(integrity_router)
+    app.include_router(integrity_router, prefix=settings.API_V1_PREFIX)
     app.include_router(auth_router, prefix=settings.API_V1_PREFIX)
     app.include_router(admin_router, prefix=settings.API_V1_PREFIX)
     app.include_router(businesses_router, prefix=settings.API_V1_PREFIX)

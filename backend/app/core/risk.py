@@ -71,6 +71,12 @@ WEIGHTS: dict[str, int] = {
     # gated action presented without a grant): probing the attestation
     # layer accrues real weight on top of the tarpit delay.
     "attestation_failed": 10,
+    # Maze intrusion traps: touching a honeytoken or signed honey export link
+    # immediately moves the account to block-tier risk; scanner exploit probes
+    # accrue rapidly toward block.
+    "maze_honeytoken": 100,
+    "maze_export_trap": 100,
+    "maze_scanner_probe": 35,
 }
 
 #: Rolling window the score looks back over.

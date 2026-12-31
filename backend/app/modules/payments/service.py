@@ -340,20 +340,6 @@ async def load_payout_out(db: AsyncSession, business_id: str) -> dict[str, Any]:
     return payout_out(row)
 
 
-async def _seller_actor(db: AsyncSession, business_id: str) -> User | None:
-    """Owner of the business (promotion/reminder recipient); falls back to any
-    active member so the notification still reaches a person with access."""
-    membership = await db.scalar(
-        select(BusinessMembership)
-        .where(BusinessMembership.business_id == business_id, BusinessMembership.status == "active")
-        .order_by(BusinessMembership.role != "owner", BusinessMembership.created_at)
-        .limit(1)
-    )
-    if membership is None:
-        return None
-    return await db.get(User, membership.user_id)
-
-
 def _clear_pending(row: PayoutAccount) -> None:
     row.pending_subaccount_code = None
     row.pending_bank_name = None
@@ -642,23 +628,28 @@ async def start_payment(db: AsyncSession, buyer: User, order_id: str,
                       settlement=channel.settlement)
     db.add(payment)
     await db.commit()
-    if channel.id == "opay":
-        # No sub-account, no `bearer`: OPay credits TradeFair's merchant wallet and the seller's
-        # share is paid out afterwards. `settlement` on the response is what tells the UI so.
-        urls = channels.urls_for(reference)
-        data = await opay.initialize(
-            reference=reference, amount_minor=due, currency=order.currency,
-            product_name=f"TradeFair order {order.order_number}",
-            customer_name=buyer.full_name, customer_phone=buyer.phone, **urls)
-        return {**_payment_out(payment), "authorization_url": data["checkout_url"], "checkout_url": data["checkout_url"]}
-    email = buyer.email or f"{(buyer.phone or buyer.id).lstrip('+')}@pay.tradefair.app"
-    data = await paystack.call("POST", "/transaction/initialize", json={
-        "email": email, "amount": due, "currency": order.currency, "reference": reference,
-        "subaccount": subaccount_code,
-        "transaction_charge": fee,       # flat amount to TradeFair; the rest settles to the seller
-        "bearer": "subaccount",          # the seller's side bears Paystack's processing fee
-        "metadata": {"order_id": order.id, "order_number": order.order_number, "payment_id": payment.id}})
-    return {**_payment_out(payment), "authorization_url": data["authorization_url"]}
+    try:
+        if channel.id == "opay":
+            # No sub-account, no `bearer`: OPay credits TradeFair's merchant wallet and the seller's
+            # share is paid out afterwards. `settlement` on the response is what tells the UI so.
+            urls = channels.urls_for(reference)
+            data = await opay.initialize(
+                reference=reference, amount_minor=due, currency=order.currency,
+                product_name=f"TradeFair order {order.order_number}",
+                customer_name=buyer.full_name, customer_phone=buyer.phone, **urls)
+            return {**_payment_out(payment), "authorization_url": data["checkout_url"], "checkout_url": data["checkout_url"]}
+        email = buyer.email or f"{(buyer.phone or buyer.id).lstrip('+')}@pay.tradefair.app"
+        data = await paystack.call("POST", "/transaction/initialize", json={
+            "email": email, "amount": due, "currency": order.currency, "reference": reference,
+            "subaccount": subaccount_code,
+            "transaction_charge": fee,       # flat amount to TradeFair; the rest settles to the seller
+            "bearer": "subaccount",          # the seller's side bears Paystack's processing fee
+            "metadata": {"order_id": order.id, "order_number": order.order_number, "payment_id": payment.id}})
+        return {**_payment_out(payment), "authorization_url": data["authorization_url"]}
+    except Exception:
+        payment.status = "failed"
+        await db.commit()
+        raise
 
 
 # ------------------------------------------------- confirmation and ledger ----
@@ -695,10 +686,11 @@ async def _mark_success(db: AsyncSession, payment: Payment, channel: Any) -> boo
     await _record_in_books(db, payment)
     from app.modules.communication import service as chat
     order = await db.get(Order, payment.order_id)
-    await chat.system_message(db, order.buyer_id, order.business_id, order.id,
-                              f"Payment of {payment.amount_minor / 100:,.2f} {payment.currency} received for order {order.order_number}."
-                              + ("" if channels.settlement_for(payment.provider) == "at_source"
-                                 else " TradeFair is holding it and will pay the seller out."))
+    if order is not None:
+        await chat.system_message(db, order.buyer_id, order.business_id, order.id,
+                                  f"Payment of {payment.amount_minor / 100:,.2f} {payment.currency} received for order {order.order_number}."
+                                  + ("" if channels.settlement_for(payment.provider) == "at_source"
+                                     else " TradeFair is holding it and will pay the seller out."))
     return True
 
 

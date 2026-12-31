@@ -364,6 +364,18 @@ class Settings(BaseSettings):
     ATTESTATION_FAIL_DELAY_MIN_SECONDS: float = 1.0
     ATTESTATION_FAIL_DELAY_MAX_SECONDS: float = 3.0
 
+    # --- Device HMAC v2 + Play Integrity Gatekeeper + Motion Telemetry ------
+    DEVICE_HMAC_REQUIRED: bool = False
+    DEVICE_KEY_TTL_SECONDS: int = 86400 * 30
+    DEVICE_HMAC_MAX_SKEW_SECONDS: int = 30
+    DEVICE_HMAC_NONCE_TTL_SECONDS: int = 60
+    DEVICE_HMAC_FAIL_LIMIT: int = 3
+    DEVICE_HMAC_FAIL_WINDOW_SECONDS: int = 600
+    MOTION_VALIDATION_REQUIRED: bool = False
+    MOTION_MIN_SAMPLES: int = 5
+    MOTION_MIN_VARIANCE: float = 1e-6
+    MOTION_HASH_TTL_SECONDS: int = 86400
+
     # Admin-facing logs (platform admin audit + request-signing security
     # flags) are operational noise with a short useful life: rows older than
     # this many hours are purged by the retention loop in app/main.py.

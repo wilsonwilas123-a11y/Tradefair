@@ -373,7 +373,13 @@ async def chat_with_assistant(
         log.warning("AI chat upstream rejected the request: %s", upstream.status_code)
         raise _service_unavailable("AI assistant is temporarily unavailable.")
 
-    body = upstream.json()
+    try:
+        body = upstream.json()
+    except (ValueError, TypeError) as exc:
+        log.warning("AI chat upstream returned non-JSON payload")
+        raise _service_unavailable("AI assistant is temporarily unavailable.") from exc
+    if not isinstance(body, dict):
+        raise _service_unavailable("AI assistant is temporarily unavailable.")
     answer = str(body.get("answer") or "").strip()
     if not answer:
         raise _service_unavailable("The assistant returned nothing useful. Please try again.")
