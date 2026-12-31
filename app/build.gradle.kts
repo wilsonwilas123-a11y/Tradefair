@@ -1,3 +1,26 @@
+// ---------------------------------------------------------------------------
+// Release readiness. Nothing secret lives in this file. Values come from the
+// environment. See docs/ANDROID_RELEASE.md for setup.
+//
+// Release tasks are checked before execution. If any required value is
+// missing or invalid, the build stops with a list of every problem. There is
+// no fallback to debug signing and no fallback to placeholder pins.
+// Debug builds are not affected.
+// ---------------------------------------------------------------------------
+fun envValue(name: String): String = (System.getenv(name) ?: "").trim()
+
+val releaseSigningEnv = listOf(
+    "RELEASE_KEYSTORE_PATH",
+    "RELEASE_KEYSTORE_PASSWORD",
+    "RELEASE_KEY_ALIAS",
+    "RELEASE_KEY_PASSWORD",
+)
+
+// A pin is "sha256/" + base64 of a 32-byte SHA-256 digest: 43 characters, then one "=".
+val sslPinFormat = Regex("^sha256/[A-Za-z0-9+/]{43}=$")
+// Placeholder check: the 43-character body is one repeated character (for example AAAA... or BBBB...).
+val sslPinPlaceholder = Regex("^sha256/(.)\\1{42}=$")
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -23,9 +46,9 @@ android {
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
         val appleClientId = (System.getenv("APPLE_CLIENT_ID") ?: "").trim()
         buildConfigField("String", "APPLE_CLIENT_ID", "\"$appleClientId\"")
-        val sslPinPrimary = (System.getenv("TRADEFAIR_SSL_PIN_PRIMARY") ?: "sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").trim()
+        val sslPinPrimary = envValue("TRADEFAIR_SSL_PIN_PRIMARY")
         buildConfigField("String", "SSL_CERT_PIN_PRIMARY", "\"$sslPinPrimary\"")
-        val sslPinBackup = (System.getenv("TRADEFAIR_SSL_PIN_BACKUP") ?: "sha256/BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=").trim()
+        val sslPinBackup = envValue("TRADEFAIR_SSL_PIN_BACKUP")
         buildConfigField("String", "SSL_CERT_PIN_BACKUP", "\"$sslPinBackup\"")
         val gcpProjectNumber = (System.getenv("GOOGLE_CLOUD_PROJECT_NUMBER") ?: "").trim().toLongOrNull() ?: 0L
         buildConfigField("long", "GOOGLE_CLOUD_PROJECT_NUMBER", "${gcpProjectNumber}L")
@@ -38,6 +61,15 @@ android {
             keyAlias = "androiddebugkey"
             keyPassword = "android"
         }
+        // Release signing comes only from the environment (see docs/ANDROID_RELEASE.md).
+        // Unset values are empty here. The taskGraph guard below stops the build before
+        // any release task runs, so no unsigned or debug-signed release can be produced.
+        create("release") {
+            storeFile = envValue("RELEASE_KEYSTORE_PATH").takeIf { it.isNotEmpty() }?.let { file(it) }
+            storePassword = envValue("RELEASE_KEYSTORE_PASSWORD")
+            keyAlias = envValue("RELEASE_KEY_ALIAS")
+            keyPassword = envValue("RELEASE_KEY_PASSWORD")
+        }
     }
 
     buildTypes {
@@ -47,7 +79,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
         debug {
             signingConfig = signingConfigs.getByName("debug")
@@ -79,6 +111,47 @@ kotlin {
 
 ksp {
     arg("room.generateKotlin", "true")
+}
+
+// Fail loudly before any release task runs. Any release packaging task blocks the
+// build until every required setting is present and valid.
+gradle.taskGraph.whenReady {
+    val releaseRequested = allTasks.any { task ->
+        task.project == project &&
+            listOf("assemble", "bundle", "package", "sign", "publish").any { task.name.startsWith(it) } &&
+            task.name.contains("Release")
+    }
+    if (!releaseRequested) return@whenReady
+
+    val problems = mutableListOf<String>()
+
+    for (name in releaseSigningEnv) {
+        if (envValue(name).isEmpty()) problems += "$name is not set"
+    }
+    val keystorePath = envValue("RELEASE_KEYSTORE_PATH")
+    if (keystorePath.isNotEmpty() && !project.file(keystorePath).isFile) {
+        problems += "RELEASE_KEYSTORE_PATH does not point to an existing file"
+    }
+
+    val primaryPin = envValue("TRADEFAIR_SSL_PIN_PRIMARY")
+    val backupPin = envValue("TRADEFAIR_SSL_PIN_BACKUP")
+    for ((label, pin) in listOf("TRADEFAIR_SSL_PIN_PRIMARY" to primaryPin, "TRADEFAIR_SSL_PIN_BACKUP" to backupPin)) {
+        when {
+            pin.isEmpty() -> problems += "$label is not set (both pins are required)"
+            !sslPinFormat.matches(pin) -> problems += "$label is not in the form sha256/<44-character base64>"
+            sslPinPlaceholder.matches(pin) -> problems += "$label is a placeholder value, not a real pin"
+        }
+    }
+    if (primaryPin.isNotEmpty() && primaryPin == backupPin) {
+        problems += "TRADEFAIR_SSL_PIN_BACKUP must differ from TRADEFAIR_SSL_PIN_PRIMARY"
+    }
+
+    if (problems.isNotEmpty()) {
+        throw GradleException(
+            "Release build blocked. Fix these settings (see docs/ANDROID_RELEASE.md):\n  - " +
+                problems.joinToString("\n  - ")
+        )
+    }
 }
 
 dependencies {

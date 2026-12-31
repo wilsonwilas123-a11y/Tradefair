@@ -52,3 +52,10 @@ Follow [`docs/LAUNCH_AND_KEYS.md`](docs/LAUNCH_AND_KEYS.md): payments
 (Paystack/Stripe/Interswitch), Google Maps, shipping providers (Shipbubble,
 Bob Go, Sendcloud, Easyship), AdMob production IDs, then production env +
 `eas build --profile production`.
+
+## Android release build
+
+Release builds need a signing key and two real SSL pins, supplied through environment variables.
+The build stops with a clear error if any of them is missing or still a placeholder. See
+[docs/ANDROID_RELEASE.md](docs/ANDROID_RELEASE.md) for keystore generation, pin extraction, and the
+release command. Debug builds need none of these values.

@@ -87,7 +87,7 @@ data class OAuthLoginRequestDto(
 
 /**
  * OkHttp client wired to TradeFair's FastAPI backend with:
- * - SSL/TLS SHA-256 public-key pinning (primary + backup pin placeholders)
+ * - SSL/TLS SHA-256 public-key pinning (primary + backup pins from the build environment; see docs/ANDROID_RELEASE.md)
  * - Automatic Play Integrity challenge/init session provisioning
  * - Canonical v2 HMAC-SHA256 signing (`METHOD\nPATH\nQUERY\nNONCE\nTIMESTAMP\nSHA256_BODY_HASH`)
  * - Fresh UUIDv4 nonce, server-synced epoch timestamp, persistent device ID, and live 10-reading motion telemetry

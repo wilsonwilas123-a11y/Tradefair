@@ -66,3 +66,11 @@ backend/keys/
 # 1.9 MB full-source dump. None are source, all are regenerable, and a blob that size on every clone
 # is paid for by everyone who pulls the repo.
 my-app.txt
+
+# Android signing material. Never commit keystores or key files.
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
+local.properties
