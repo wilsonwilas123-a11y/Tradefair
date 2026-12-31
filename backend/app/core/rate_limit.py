@@ -6,7 +6,7 @@ uses plain sorted-set commands (no Lua), so under a rare concurrent race the
 limit may be overshot by one request, which is acceptable for throttling.
 """
 
-from collections import deque
+from collections import OrderedDict, deque
 import threading
 import time
 from typing import Protocol
@@ -39,18 +39,33 @@ class LoginAttemptLimiter(Protocol):
     async def reset_all(self) -> None: ...
 
 
+MAX_IN_MEMORY_KEYS = 8192
+
+
 class InMemorySlidingWindow:
     """Counts events in a rolling window."""
 
-    def __init__(self) -> None:
-        self._events: dict[str, deque[float]] = {}
+    def __init__(self, max_keys: int = MAX_IN_MEMORY_KEYS) -> None:
+        self._events: OrderedDict[str, deque[float]] = OrderedDict()
+        self._max_keys = max_keys
         self._lock = threading.Lock()
 
     async def allow(self, key: str, limit: int, window_seconds: int) -> bool:
         now = time.monotonic()
+        cutoff = now - window_seconds
         with self._lock:
-            events = self._events.setdefault(key, deque())
-            cutoff = now - window_seconds
+            events = self._events.get(key)
+            if events is None:
+                if len(self._events) >= self._max_keys:
+                    stale = [k for k, q in self._events.items() if not q or q[-1] <= cutoff]
+                    for k in stale:
+                        del self._events[k]
+                    while len(self._events) >= self._max_keys:
+                        self._events.popitem(last=False)
+                events = deque()
+                self._events[key] = events
+            else:
+                self._events.move_to_end(key)
             while events and events[0] <= cutoff:
                 events.popleft()
             if len(events) >= limit:
@@ -74,9 +89,10 @@ class InMemorySlidingWindow:
 class InMemoryLoginAttempts:
     """Locks a normalized login identifier after repeated failures."""
 
-    def __init__(self) -> None:
-        self._failures: dict[str, deque[float]] = {}
+    def __init__(self, max_keys: int = MAX_IN_MEMORY_KEYS) -> None:
+        self._failures: OrderedDict[str, deque[float]] = OrderedDict()
         self._locked_until: dict[str, float] = {}
+        self._max_keys = max_keys
         self._lock = threading.Lock()
 
     async def is_locked(self, key: str) -> bool:
@@ -102,9 +118,25 @@ class InMemoryLoginAttempts:
     async def record_failure(self, key: str) -> None:
         settings = get_settings()
         now = time.monotonic()
+        cutoff = now - settings.LOGIN_LOCKOUT_SECONDS
         with self._lock:
-            failures = self._failures.setdefault(key, deque())
-            cutoff = now - settings.LOGIN_LOCKOUT_SECONDS
+            failures = self._failures.get(key)
+            if failures is None:
+                if len(self._failures) >= self._max_keys:
+                    stale = [
+                        k for k, q in self._failures.items()
+                        if (not q or q[-1] <= cutoff) and self._locked_until.get(k, 0.0) <= now
+                    ]
+                    for k in stale:
+                        self._failures.pop(k, None)
+                        self._locked_until.pop(k, None)
+                    while len(self._failures) >= self._max_keys:
+                        evicted, _ = self._failures.popitem(last=False)
+                        self._locked_until.pop(evicted, None)
+                failures = deque()
+                self._failures[key] = failures
+            else:
+                self._failures.move_to_end(key)
             while failures and failures[0] <= cutoff:
                 failures.popleft()
             failures.append(now)

@@ -1,0 +1,25 @@
+<resources>
+    <string name="app_name">TradeFair</string>
+    <string name="cd_tradefair_mark">TradeFair logo</string>
+    <string name="cd_go_back">Go back</string>
+    <string name="cd_notifications">Notifications</string>
+    <string name="cd_location">Change location</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_save_item">Save item</string>
+    <string name="cd_remove_item">Remove item</string>
+    <string name="cd_voice_assistant">TradeFair Voice Assistant</string>
+    <string name="cd_send_message">Send message</string>
+    <string name="cd_add_product">Add product</string>
+    <string name="cd_market_hero">TradeFair wholesale marketplace showcase</string>
+    <string name="launch_badge">Live Commerce</string>
+    <string name="launch_tagline">Buy wholesale, track every sale, manage stock and grow your business — built for African traders.</string>
+    <string name="launch_enter">Enter Marketplace</string>
+    <string name="launch_business_cta">Open Business Setup</string>
+    <string name="social_google">Google</string>
+    <string name="social_apple">Apple</string>
+    <string name="cd_continue_with_google">Continue with Google</string>
+    <string name="cd_continue_with_apple">Continue with Apple</string>
+    <string name="social_auth_backend_needed_title">Connect TradeFair backend</string>
+    <string name="social_auth_google_config_title">Google Sign-In setup</string>
+    <string name="social_auth_apple_config_title">Apple Sign-In setup</string>
+</resources>

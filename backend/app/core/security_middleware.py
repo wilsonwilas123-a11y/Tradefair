@@ -1,7 +1,9 @@
 """
 Security middleware and utilities for multi-layer protection.
 """
+from collections import OrderedDict
 from functools import lru_cache
+import posixpath
 from typing import Callable, Optional
 from urllib.parse import unquote
 import re
@@ -27,20 +29,25 @@ class RateLimiter:
     across workers instead of multiplied by them.
     """
 
-    def __init__(self):
-        self._requests: dict[str, list[float]] = {}
+    def __init__(self, max_keys: int = 8192):
+        self._requests: OrderedDict[str, list[float]] = OrderedDict()
+        self._max_keys = max_keys
         self._cleanup_interval = 300  # 5 minutes
         self._last_cleanup = time.time()
 
     def _cleanup(self) -> None:
-        """Remove expired entries."""
+        """Remove expired and empty entries and enforce an upper bound on tracked keys."""
         now = time.time()
-        if now - self._last_cleanup > self._cleanup_interval:
+        if now - self._last_cleanup > self._cleanup_interval or len(self._requests) > self._max_keys:
             cutoff = now - 3600  # Keep 1 hour of history
-            self._requests = {
-                k: [t for t in v if t > cutoff]
-                for k, v in self._requests.items()
-            }
+            cleaned: OrderedDict[str, list[float]] = OrderedDict()
+            for k, v in self._requests.items():
+                filtered = [t for t in v if t > cutoff]
+                if filtered:
+                    cleaned[k] = filtered
+            while len(cleaned) > self._max_keys:
+                cleaned.popitem(last=False)
+            self._requests = cleaned
             self._last_cleanup = now
 
     async def is_allowed(
@@ -59,19 +66,19 @@ class RateLimiter:
         now = time.time()
         window_start = now - window_seconds
 
-        if key not in self._requests:
-            self._requests[key] = []
+        recent = [t for t in self._requests.get(key, ()) if t > window_start]
+        if key not in self._requests and len(self._requests) >= self._max_keys:
+            self._requests.popitem(last=False)
+        self._requests[key] = recent
+        self._requests.move_to_end(key)
 
-        # Filter to window
-        self._requests[key] = [t for t in self._requests[key] if t > window_start]
-
-        allowed = len(self._requests[key]) < max_requests
+        allowed = len(recent) < max_requests
         if allowed:
-            self._requests[key].append(now)
+            recent.append(now)
 
         return allowed, {
             "limit": max_requests,
-            "remaining": max(0, max_requests - len(self._requests[key])),
+            "remaining": max(0, max_requests - len(recent)),
             "reset": int(now + window_seconds),
         }
 
@@ -110,6 +117,25 @@ def get_window_limiter() -> RateLimiter | RedisGlobalWindow:
 # path checks. "/health" itself plus any nested "/health/<sub>".
 HEALTH_PREFIX = "/health"
 WELL_KNOWN_PREFIX = "/.well-known"
+
+
+_MULTI_SLASH_RE = re.compile(r"/+")
+
+
+def normalize_path(raw_path: str) -> str:
+    """Canonicalize an HTTP request path to defeat slash/dot/encoding bypasses."""
+    if not raw_path:
+        return "/"
+    decoded = unquote(raw_path).replace("\\", "/")
+    collapsed = _MULTI_SLASH_RE.sub("/", decoded)
+    if not collapsed.startswith("/"):
+        collapsed = "/" + collapsed
+    norm = posixpath.normpath(collapsed)
+    # posixpath.normpath('//x') stays '//x' per POSIX; strip any duplicate root slash.
+    norm = _MULTI_SLASH_RE.sub("/", norm)
+    if not norm.startswith("/"):
+        return "/"
+    return norm if norm == "/" else norm.rstrip("/") or "/"
 
 
 def is_health_path(path: str) -> bool:
@@ -181,6 +207,7 @@ def is_public_infra_path(path: str) -> bool:
     polled by infrastructure, so throttling or pattern-scanning them creates
     outages that look like app bugs.
     """
+    path = normalize_path(path)
     return is_health_path(path) or path == WELL_KNOWN_PREFIX or path.startswith(WELL_KNOWN_PREFIX + "/")
 
 
