@@ -330,7 +330,7 @@ internal fun AuthLayoutScaffold(
                     if (showBack) {
                         Surface(
                             onClick = onBack,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = CircleShape,
                             color = TradeFairTheme.extended.field,
                             border = BorderStroke(1.dp, TradeFairTheme.extended.divider),
                             modifier = Modifier

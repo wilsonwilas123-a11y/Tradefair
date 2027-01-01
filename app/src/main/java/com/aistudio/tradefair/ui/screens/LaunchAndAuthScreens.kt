@@ -462,9 +462,9 @@ fun RoleSelectionScreen(
                 onClick = { onContinue(selected) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(56.dp)
                     .testTag("role_continue_button"),
-                shape = RoundedCornerShape(12.dp),
+                shape = CircleShape,
             ) {
                 Text(
                     activeOption.ctaLabel,
@@ -480,7 +480,7 @@ fun RoleSelectionScreen(
                 val active = selected == option.id
                 Surface(
                     onClick = { selected = option.id },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surface,
                     border = BorderStroke(
                         width = if (active) 2.dp else 1.dp,
@@ -496,10 +496,10 @@ fun RoleSelectionScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = if (active) MaterialTheme.colorScheme.primaryContainer
                             else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.size(44.dp),
+                            modifier = Modifier.size(48.dp),
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
