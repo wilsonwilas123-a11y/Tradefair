@@ -785,8 +785,6 @@ private fun LoginView(
                     "Sign In to TradeFair",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 )
-                Spacer(Modifier.width(8.dp))
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
             }
 
             SocialAuthSection(
@@ -1111,8 +1109,6 @@ private fun SignupView(
                     if (isEmployee) "Join workspace" else "Create Account",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 )
-                Spacer(Modifier.width(8.dp))
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
             }
 
             if (!isEmployee) {
@@ -1406,8 +1402,6 @@ private fun ForgotPasswordView(
                         if (isLoading) "Sending reset code..." else "Send Reset Code",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
             }
         }
