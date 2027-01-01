@@ -657,7 +657,25 @@ def _decoy_delay(hits: int) -> float:
 
 #: Per-caller decoy-hit counters driving the tarpit. Module-level (one
 #: middleware instance exists) so tests can reset between scenarios.
+#: Bounded like _UNIVERSES and _WATCH_CACHE: an attacker varying apparent
+#: source IPs (or just organic scanning traffic accumulating over the
+#: process lifetime) must not grow this dict without limit. Evicting the
+#: oldest-inserted IP just resets that caller's tarpit ramp to zero on
+#: their next hit - a minor fidelity cost, not a correctness issue, and
+#: far cheaper than unbounded memory growth.
+MAX_HIT_COUNTERS = 4096
 _HITS: dict[str, int] = {}
+
+
+def _bump_hits(ip: str) -> int:
+    """Increment and return this IP's decoy-hit counter, evicting the
+    oldest tracked IP first if the table is already full."""
+    is_new = ip not in _HITS
+    count = _HITS.get(ip, 0) + 1
+    if is_new and len(_HITS) >= MAX_HIT_COUNTERS:
+        _HITS.pop(next(iter(_HITS)))
+    _HITS[ip] = count
+    return count
 
 
 def reset_maze_state() -> None:
@@ -704,7 +722,7 @@ class MazeMiddleware:
                 # A blocked caller gets exactly what an anonymous caller gets from
                 # a protected route (the twin's 401, same bytes and headers), with
                 # the same tarpit timing as a decoy. A 403 would announce the block.
-                hits = _HITS[ip] = _HITS.get(ip, 0) + 1
+                hits = _bump_hits(ip)
                 await asyncio.sleep(_decoy_delay(hits))
                 cloned = await _clone_twin(self.app, _TWIN_ME)
                 if cloned is None:
@@ -721,7 +739,7 @@ class MazeMiddleware:
             await self.app(scope, receive, send)
             return
 
-        hits = _HITS[ip] = _HITS.get(ip, 0) + 1
+        hits = _bump_hits(ip)
 
         # The caller's fake universe (Step 4): seeded by strongest
         # subject (account, else network) so decoy identities are stable
