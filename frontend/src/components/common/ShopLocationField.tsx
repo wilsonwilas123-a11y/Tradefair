@@ -20,7 +20,6 @@ import { typography, useTradeFairColors } from '@theme';
 import { apiService } from '../../services/api';
 import type { LocationSuggestion } from '../../services/api';
 import { filterSuggestions, shouldQuery, suggestionKey } from '../../utils/locations';
-import { TradeFairMark } from '../../screens/auth/AuthShared';
 
 export interface ShopLocationFieldProps {
   label: string;
@@ -45,9 +44,8 @@ export interface ShopLocationFieldProps {
 /** Long enough not to fire per keystroke, short enough that the list feels immediate. */
 const DEBOUNCE_MS = 220;
 
-// Markets carry the TradeFair mark rather than a generic shop glyph (see `renderKindIcon`).
-const KIND_ICON: Record<Exclude<LocationSuggestion['kind'], 'market'>, React.ComponentProps<typeof MaterialIcons>['name']> = {
-  street: 'route', area: 'location-city',
+const KIND_ICON: Record<LocationSuggestion['kind'], React.ComponentProps<typeof MaterialIcons>['name']> = {
+  market: 'store', street: 'route', area: 'location-city',
 };
 
 export const ShopLocationField: React.FC<ShopLocationFieldProps> = ({
@@ -132,9 +130,7 @@ export const ShopLocationField: React.FC<ShopLocationFieldProps> = ({
             {visible.map((row) => (
               <TouchableOpacity key={suggestionKey(row)} onPress={() => choose(row)} accessibilityRole="button"
                 accessibilityLabel={`Use ${row.label}`} style={s.item}>
-                {row.kind === 'market'
-                  ? <TradeFairMark size={18} />
-                  : <MaterialIcons name={KIND_ICON[row.kind]} size={17} color={c.primary} />}
+                <MaterialIcons name={KIND_ICON[row.kind]} size={17} color={c.primary} />
                 <Text style={s.itemLabel} numberOfLines={1}>{row.label}</Text>
                 {!!row.state && <Text style={s.itemMeta}>{row.state}</Text>}
                 {row.uses > 0 && <Text style={s.itemMeta}>{row.uses}</Text>}

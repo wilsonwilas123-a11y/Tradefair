@@ -30,7 +30,6 @@ import {
 import { typography, useTradeFairColors } from '@theme';
 import { SelectField } from '../components/common/SelectField';
 import { ShopLocationField } from '../components/common/ShopLocationField';
-import { TradeFairMark } from './auth/AuthShared';
 import type { BusinessSetupFormData } from '../types/design-system.types';
 import { LocationPicker } from '../maps/LocationPicker';
 import type { SavedLocation } from '../maps/html';
@@ -136,8 +135,7 @@ export const BusinessSetupScreen: React.FC<Props> = ({ country, onContinue, onCo
         borderColor: selected ? c.primary : c.divider,
         backgroundColor: selected ? c.primaryContainer : c.field,
       }]}>
-      {icon === 'tradefair' ? <TradeFairMark size={18} />
-        : !!icon && <MaterialIcons name={icon as never} size={16} color={selected ? c.onPrimaryContainer : c.onSurfaceVariant} />}
+      {!!icon && <MaterialIcons name={icon as never} size={16} color={selected ? c.onPrimaryContainer : c.onSurfaceVariant} />}
       <Text style={[typography.labelMd, { color: selected ? c.onPrimaryContainer : c.onSurface }]}>{label}</Text>
     </TouchableOpacity>;
 
