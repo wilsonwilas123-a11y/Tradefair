@@ -232,7 +232,7 @@ const makeStyles = (authTokens: AuthTokens, c: typeof lightColors) => StyleSheet
   backButton: {
     width: BACK_SIZE,
     height: BACK_SIZE,
-    borderRadius: 12,
+    borderRadius: BACK_SIZE / 2,
     borderWidth: 1,
     borderColor: authTokens.colors.dividerLine,
     backgroundColor: authTokens.colors.surface,
