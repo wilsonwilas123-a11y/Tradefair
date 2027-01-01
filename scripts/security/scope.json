@@ -1,0 +1,5 @@
+{
+  "_comment": "Only these hosts and ports are allowed. Use a disposable test backend, never a real database.",
+  "hosts": ["127.0.0.1", "localhost"],
+  "ports": [8000]
+}

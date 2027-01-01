@@ -1,0 +1,10 @@
+{
+  "_comment": "Copy to config.json and edit. Every key is optional; defaults are in security_check.py.",
+  "maze_enabled": false,
+  "webhook_tests": false,
+  "ai_port": null,
+  "signed_get_path": null,
+  "signature_header": null,
+  "staff_owner_routes": [],
+  "fixtures": []
+}
