@@ -56,7 +56,8 @@ android {
 
     signingConfigs {
         named("debug") {
-            storeFile = file("${rootDir}/debug.keystore")
+            // Android Studio creates this on first build. Debug only; never used for release.
+            storeFile = file(System.getProperty("user.home") + "/.android/debug.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
