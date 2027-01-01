@@ -264,6 +264,15 @@ def create_app() -> FastAPI:
     # without becoming a place secrets can leak into.
     access_log = logging.getLogger("tradefair.access")
 
+    # Auth responses carry session-bound data: never let a browser or proxy cache them.
+    # setdefault keeps any stricter or explicit header an auth route already sets.
+    @app.middleware("http")
+    async def no_store_auth_responses(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path.startswith("/api/v1/auth/"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
     @app.middleware("http")
     async def add_timing_header(request: Request, call_next):
         start_time = time.time()
