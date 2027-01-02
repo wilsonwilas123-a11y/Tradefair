@@ -1,8 +1,9 @@
 /** A seller's public storefront: profile, categories and products. */
 import React, { useEffect, useState } from 'react';
-import { Alert, FlatList, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, FlatList, Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
+import { useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { apiService } from '../../services/api';
 import type { MarketListing, SellerDetail } from '../../services/api';
@@ -14,7 +15,15 @@ type Props = {
   route: RouteProp<{ SellerPage: { sellerCode: string } }, 'SellerPage'>;
 };
 
+const ls = StyleSheet.create({
+  band: { borderBottomLeftRadius: 28, borderBottomRightRadius: 28, padding: 20, gap: 6, marginHorizontal: -16, marginTop: -16 },
+  item: { borderRadius: 16, borderWidth: 1, overflow: 'hidden', marginHorizontal: 0 },
+  itemPhoto: { width: '100%', aspectRatio: 1.18 },
+  itemBody: { padding: 12, gap: 4 },
+});
+
 export const SellerPageScreen: React.FC<Props> = ({ navigation, route }) => {
+  const c = useTradeFairColors();
   const code = route.params.sellerCode;
   const [seller, setSeller] = useState<SellerDetail | null>(null);
   const [items, setItems] = useState<MarketListing[]>([]);
@@ -44,12 +53,15 @@ export const SellerPageScreen: React.FC<Props> = ({ navigation, route }) => {
         ListHeaderComponent={
           seller ? (
             <View style={{ gap: 8 }}>
-              <Text style={styles.h1}>
-                {seller.name}
-                {seller.verified ? '  ✓' : ''}
-              </Text>
-              <Text style={styles.muted}>{[seller.city, seller.state].filter(Boolean).join(', ')}</Text>
-              {seller.location_address ? <Text style={styles.muted}>{seller.location_address}</Text> : null}
+              {/* Android storefront: emerald band with 28dp rounded bottom corners */}
+              <View style={[ls.band, { backgroundColor: c.primary }]}>
+                <Text style={[styles.h1, { color: '#FFFFFF' }]}>
+                  {seller.name}
+                  {seller.verified ? '  ✓' : ''}
+                </Text>
+                <Text style={[styles.muted, { color: 'rgba(255,255,255,0.86)' }]}>{[seller.city, seller.state].filter(Boolean).join(', ')}</Text>
+                {seller.location_address ? <Text style={[styles.muted, { color: 'rgba(255,255,255,0.86)' }]}>{seller.location_address}</Text> : null}
+              </View>
               {seller.location_lat != null && seller.location_lng != null ? (
                 <ShopMap
                   pins={[{
@@ -80,12 +92,20 @@ export const SellerPageScreen: React.FC<Props> = ({ navigation, route }) => {
           )
         }
         renderItem={({ item }) => (
-          <TouchableOpacity style={styles.card} onPress={() => navigation.navigate('ListingDetail', { listingId: item.id })}>
-            <Text style={styles.text}>{item.name}</Text>
-            <Text style={styles.price}>
-              {item.retail_price_minor != null ? formatNaira(item.retail_price_minor / 100) : 'Ask for price'}
-              {item.wholesale_tiers.length ? '  · wholesale' : ''}
-            </Text>
+          <TouchableOpacity
+            style={[ls.item, { backgroundColor: c.surface, borderColor: c.divider }]}
+            onPress={() => navigation.navigate('ListingDetail', { listingId: item.id })}
+          >
+            {item.photos[0] ? (
+              <Image source={{ uri: apiService.mediaUrl(item.photos[0].url) }} style={ls.itemPhoto} resizeMode="cover" />
+            ) : null}
+            <View style={ls.itemBody}>
+              <Text style={styles.text}>{item.name}</Text>
+              <Text style={styles.price}>
+                {item.retail_price_minor != null ? formatNaira(item.retail_price_minor / 100) : 'Ask for price'}
+                {item.wholesale_tiers.length ? '  · wholesale' : ''}
+              </Text>
+            </View>
           </TouchableOpacity>
         )}
       />
