@@ -3,11 +3,12 @@ import React, { useEffect, useState } from 'react';
 import { Alert, FlatList, Image, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
+import { MaterialIcons } from '@expo/vector-icons';
 import { useTradeFairColors } from '@theme';
 import { formatNaira } from '@utils/format';
 import { apiService } from '../../services/api';
 import type { MarketListing, SellerDetail } from '../../services/api';
-import { Button, Chip, Header, styles } from './common';
+import { Chip, styles } from './common';
 import { ShopMap } from '../../maps/ShopMap';
 
 type Props = {
@@ -16,7 +17,21 @@ type Props = {
 };
 
 const ls = StyleSheet.create({
-  band: { borderBottomLeftRadius: 28, borderBottomRightRadius: 28, padding: 20, gap: 6, marginHorizontal: -16, marginTop: -16 },
+  band: { borderBottomLeftRadius: 28, borderBottomRightRadius: 28, padding: 16, paddingBottom: 20, gap: 14, marginHorizontal: -16, marginTop: -16 },
+  topBar: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  backBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' },
+  topTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '700' },
+  heroRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  avatar: { width: 62, height: 62, borderRadius: 31, backgroundColor: '#FFFFFF', borderWidth: 2.5, borderColor: '#FDE400', alignItems: 'center', justifyContent: 'center' },
+  avatarText: { color: '#00452D', fontSize: 24, fontWeight: '800' },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  name: { color: '#FFFFFF', fontSize: 20, fontWeight: '700', flexShrink: 1 },
+  locRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  locText: { color: 'rgba(255,255,255,0.88)', fontSize: 13, flexShrink: 1 },
+  pill: { borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.16)', paddingHorizontal: 10, paddingVertical: 5 },
+  pillText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
+  outlineBtn: { height: 48, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(255,255,255,0.55)', alignItems: 'center', justifyContent: 'center' },
+  outlineBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '600' },
   item: { borderRadius: 16, borderWidth: 1, overflow: 'hidden', marginHorizontal: 0 },
   itemPhoto: { width: '100%', aspectRatio: 1.18 },
   itemBody: { padding: 12, gap: 4 },
@@ -45,7 +60,6 @@ export const SellerPageScreen: React.FC<Props> = ({ navigation, route }) => {
 
   return (
     <SafeAreaView style={styles.safe}>
-      <Header title={seller?.name ?? 'Seller'} onBack={() => navigation.goBack()} />
       <FlatList
         data={items}
         keyExtractor={(i) => i.id}
@@ -53,14 +67,41 @@ export const SellerPageScreen: React.FC<Props> = ({ navigation, route }) => {
         ListHeaderComponent={
           seller ? (
             <View style={{ gap: 8 }}>
-              {/* Android storefront: emerald band with 28dp rounded bottom corners */}
+              {/* Android storefront hero: emerald band, 28dp bottom corners, back row, gold-ringed avatar. */}
               <View style={[ls.band, { backgroundColor: c.primary }]}>
-                <Text style={[styles.h1, { color: '#FFFFFF' }]}>
-                  {seller.name}
-                  {seller.verified ? '  ✓' : ''}
-                </Text>
-                <Text style={[styles.muted, { color: 'rgba(255,255,255,0.86)' }]}>{[seller.city, seller.state].filter(Boolean).join(', ')}</Text>
-                {seller.location_address ? <Text style={[styles.muted, { color: 'rgba(255,255,255,0.86)' }]}>{seller.location_address}</Text> : null}
+                <View style={ls.topBar}>
+                  <TouchableOpacity onPress={() => navigation.goBack()} accessibilityRole="button" accessibilityLabel="Go back" style={ls.backBtn}>
+                    <MaterialIcons name="arrow-back" size={20} color="#FFFFFF" />
+                  </TouchableOpacity>
+                  <Text style={ls.topTitle}>Verified Storefront</Text>
+                </View>
+                <View style={ls.heroRow}>
+                  <View style={ls.avatar}>
+                    <Text style={ls.avatarText}>{(seller.name || 'S').charAt(0).toUpperCase()}</Text>
+                  </View>
+                  <View style={[styles.flex, { gap: 3 }]}>
+                    <View style={ls.nameRow}>
+                      <Text style={ls.name} numberOfLines={1}>{seller.name}</Text>
+                      {seller.verified ? <MaterialIcons name="verified" size={18} color="#FDE400" accessibilityLabel="Verified" /> : null}
+                    </View>
+                    {[seller.city, seller.state].some(Boolean) ? (
+                      <View style={ls.locRow}>
+                        <MaterialIcons name="location-on" size={14} color="#FDE400" />
+                        <Text style={ls.locText}>{[seller.city, seller.state].filter(Boolean).join(', ')}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                </View>
+                {seller.tagline ? <Text style={{ color: 'rgba(255,255,255,0.9)', fontSize: 14 }}>{seller.tagline}</Text> : null}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                  {seller.verified ? <View style={ls.pill}><Text style={ls.pillText}>Verified seller</Text></View> : null}
+                  <View style={ls.pill}>
+                    <Text style={ls.pillText}>{`${seller.categories.reduce((n, cat) => n + cat.listings, 0)} listings`}</Text>
+                  </View>
+                </View>
+                <TouchableOpacity onPress={message} accessibilityRole="button" style={ls.outlineBtn}>
+                  <Text style={ls.outlineBtnText}>Chat seller</Text>
+                </TouchableOpacity>
               </View>
               {seller.location_lat != null && seller.location_lng != null ? (
                 <ShopMap
@@ -75,7 +116,6 @@ export const SellerPageScreen: React.FC<Props> = ({ navigation, route }) => {
               {seller.tagline ? <Text style={styles.text}>{seller.tagline}</Text> : null}
               {seller.announcement ? <Text style={styles.card}>{seller.announcement}</Text> : null}
               {seller.description ? <Text style={styles.text}>{seller.description}</Text> : null}
-              <Button label="Message seller" tone="plain" onPress={message} />
               <View style={styles.wrap}>
                 {seller.categories.map((c) => (
                   <Chip
