@@ -312,19 +312,23 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
         <View style={[s.badge, { backgroundColor: c.primaryContainer }]}><Text style={[typography.labelMd, text(c.onPrimaryContainer)]}>Buyer</Text></View>
         <TouchableOpacity style={[s.profileHeaderIcon, { backgroundColor: c.field, borderColor: c.divider }]} onPress={() => setSheet('notifications')} accessibilityLabel="Notifications"><MaterialIcons name="notifications" size={21} color={c.onSurface} /></TouchableOpacity>
         <TouchableOpacity style={[s.profileHeaderIcon, { backgroundColor: c.field, borderColor: c.divider }]} onPress={() => navigation.navigate('BuyerProfile')} accessibilityLabel="Edit profile"><MaterialIcons name="edit" size={21} color={c.onSurface} /></TouchableOpacity>
-      </View> : <View style={[s.header, (tab === 'Feed' || tab === 'Discover') && s.feedHeader, { borderColor: c.divider, backgroundColor: c.surface }]}>
+      </View> : <View style={[s.header, (tab === 'Feed' || tab === 'Discover') && s.feedHeader, tab === 'Feed' ? { borderColor: 'transparent', backgroundColor: c.primary } : { borderColor: c.divider, backgroundColor: c.surface }]}>
         <View style={s.brand}>
           <TradeFairMark size={40} />
-          <View style={s.brandCopy}><Text style={[(tab === 'Feed' || tab === 'Discover') ? typography.titleMd : typography.titleLg, text()]}>TradeFair</Text>
+          <View style={s.brandCopy}><Text style={[(tab === 'Feed' || tab === 'Discover') ? typography.titleMd : typography.titleLg, text(tab === 'Feed' ? '#FFFFFF' : c.onSurface)]}>TradeFair</Text>
             <TouchableOpacity onPress={() => { setLocationDraft(location); setSheet('location'); }} hitSlop={8} style={[s.locationRow, (tab === 'Feed' || tab === 'Discover') && s.feedLocation]}>
-              <MaterialIcons name="location-on" size={14} color={c.primary} />
-              <Text numberOfLines={1} style={[typography.bodySm, (tab === 'Feed' || tab === 'Discover') ? s.locationText : s.flex, text(c.onSurfaceVariant)]}>{location} · 15 km</Text>
-              <MaterialIcons name="expand-more" size={16} color={c.onSurfaceVariant} />
+              <MaterialIcons name="location-on" size={14} color={tab === 'Feed' ? '#FDE400' : c.primary} />
+              <Text numberOfLines={1} style={[typography.bodySm, (tab === 'Feed' || tab === 'Discover') ? s.locationText : s.flex, text(tab === 'Feed' ? 'rgba(255,255,255,0.86)' : c.onSurfaceVariant)]}>{location} · 15 km</Text>
+              <MaterialIcons name="expand-more" size={16} color={tab === 'Feed' ? 'rgba(255,255,255,0.86)' : c.onSurfaceVariant} />
             </TouchableOpacity>
           </View>
         </View>
-        <TouchableOpacity style={tab === 'Chat' || tab === 'Feed' || tab === 'Discover' ? [s.profileHeaderIcon, { backgroundColor: c.field, borderColor: c.divider }] : s.headerIcon} onPress={() => setSheet('notifications')} accessibilityLabel="Notifications">
-          <MaterialIcons name="notifications-none" size={23} color={c.onSurface} />
+        {tab === 'Feed' && <TouchableOpacity onPress={() => chooseTab('Business')} accessibilityRole="button" accessibilityLabel="Business" style={s.businessPill}>
+          <MaterialIcons name="storefront" size={16} color="#201C00" />
+          <Text style={[typography.labelMd, { color: '#201C00' }]}>Business</Text>
+        </TouchableOpacity>}
+        <TouchableOpacity style={tab === 'Feed' ? [s.profileHeaderIcon, { backgroundColor: 'rgba(255,255,255,0.15)', borderColor: 'transparent' }] : tab === 'Chat' || tab === 'Discover' ? [s.profileHeaderIcon, { backgroundColor: c.field, borderColor: c.divider }] : s.headerIcon} onPress={() => setSheet('notifications')} accessibilityLabel="Notifications">
+          <MaterialIcons name="notifications-none" size={23} color={tab === 'Feed' ? '#FFFFFF' : c.onSurface} />
           {tab === 'Feed' && unreadNotice && <View style={[s.noticeDot, { backgroundColor: c.primaryContainer }]} />}
         </TouchableOpacity>
         {tab === 'Feed' || tab === 'Discover' ? (
@@ -358,8 +362,8 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
           }}
           onHub={(market: MarketRow) => { setQuery(market.city); setDiscoverCity('All Nigeria'); setDiscoverScope('All'); }} />
         : <>
-        <View style={s.searchWrap}>
-          <View style={[s.search, { backgroundColor: c.field, borderColor: c.divider }]}>
+        <View style={[s.searchWrap, tab === 'Feed' && { backgroundColor: c.primary, borderBottomLeftRadius: 26, borderBottomRightRadius: 26, paddingBottom: 16 }]}>
+          <View style={[s.search, { backgroundColor: c.field, borderColor: tab === 'Feed' ? 'transparent' : c.divider }]}>
             <MaterialIcons name="search" size={21} color={c.onSurfaceVariant} />
             <TextInput value={query} onChangeText={setQuery} placeholder={tab === 'Feed' ? 'Search products…' : 'Search products, suppliers or markets…'}
               placeholderTextColor={c.onSurfaceVariant} style={[s.searchInput, text()]} maxFontSizeMultiplier={1.2} />
@@ -550,6 +554,7 @@ const s = StyleSheet.create({
   profileTile: { flex: 1, minHeight: 68, borderWidth: 1, borderRadius: 10, alignItems: 'center', justifyContent: 'center', gap: 4 },
   badge: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 16 }, header: { paddingHorizontal: 16, paddingVertical: 10, minHeight: 58, borderBottomWidth: StyleSheet.hairlineWidth, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 5 },
   brand: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 9 }, mark: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
+  businessPill: { flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#FDE400', borderRadius: 999, paddingHorizontal: 11, paddingVertical: 7, minHeight: 36 },
   signIn: { borderWidth: 1, borderRadius: 18, paddingHorizontal: 13, paddingVertical: 8, minHeight: 44, justifyContent: 'center' },
   searchWrap: { paddingHorizontal: 16, paddingVertical: 10 }, search: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 24, paddingHorizontal: 10, minHeight: 44 },
   // Transparent background is load-bearing on Android: without it the
