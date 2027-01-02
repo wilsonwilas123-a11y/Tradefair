@@ -12,6 +12,7 @@ import { formatNaira } from '../utils/format';
 import { AdBox } from '../ads/AdBox';
 import { useFeedAd } from '../ads/useFeedAd';
 import { loadEntitlements } from '../utils/entitlements';
+import { loadWatchlist, isSaved as isWatched, toggleSaved as toggleWatchlist, type SavedListing } from '../services/watchlist';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
 import { typography, useTradeFairColors } from '@theme';
 import { useAppLocale } from '../i18n';
@@ -75,6 +76,12 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
   const [buyerFeedLoading, setBuyerFeedLoading] = useState(false);
   const [buyerFeedError, setBuyerFeedError] = useState<string | null>(null);
   const [guestListings, setGuestListings] = useState<MarketListing[] | null>(null);
+  const [watchlist, setWatchlist] = useState<SavedListing[]>([]);
+  useEffect(() => { loadWatchlist().then(setWatchlist).catch(() => {}); }, []);
+  const toggleWatch = async (item: MarketListing) => {
+    const entry: SavedListing = { listing_id: item.id, name: item.name, seller_name: item.seller.name, saved_price_minor: item.retail_price_minor, saved_at: new Date().toISOString() };
+    setWatchlist(await toggleWatchlist(entry));
+  };
   const [guestLoading, setGuestLoading] = useState(false);
   const [guestError, setGuestError] = useState<string | null>(null);
   const [featured, setFeatured] = useState<MarketListing | null>(null);
@@ -238,9 +245,10 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
     style={[s.chip, { backgroundColor: categorySelected(name) ? c.primaryContainer : c.surface, borderColor: categorySelected(name) ? c.primaryContainer : c.divider }]}>
     <Text style={[typography.labelMd, text(categorySelected(name) ? c.onPrimaryContainer : c.onSurface)]}>{name}</Text>
   </TouchableOpacity>;
-  const liveCard = (item: MarketListing) => <TouchableOpacity key={item.id}
-    accessibilityRole="button" onPress={() => navigation.navigate('ListingDetail', { listingId: item.id })}
+  // Android MarketplaceProductCard: rounded 16dp card, gold badge on the photo, round save button.
+  const liveCard = (item: MarketListing) => { const watched = isWatched(watchlist, item.id); return <View key={item.id}
     style={[s.product, s.liveProduct, { width: width >= 700 ? '32%' : '48.5%', backgroundColor: c.surface, borderColor: c.divider }]}>
+    <TouchableOpacity accessibilityRole="button" onPress={() => navigation.navigate('ListingDetail', { listingId: item.id })} style={s.flex}>
     {item.photos[0] ? (
       <Image source={{ uri: apiService.mediaUrl(item.photos[0].url) }} style={s.livePhoto} resizeMode="cover" />
     ) : (
@@ -248,6 +256,9 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
         <MaterialIcons name="storefront" size={34} color={c.onSurfaceVariant} />
       </View>
     )}
+    <View style={[s.liveBadge, { backgroundColor: '#FDE400' }]}>
+      <Text style={[typography.labelSm, { color: '#201C00', fontWeight: '700' }]}>{item.wholesale_tiers.length ? 'Wholesale' : 'In Stock'}</Text>
+    </View>
     <View style={s.cardBody}>
       <Text style={[typography.labelMd, text()]} numberOfLines={2}>{item.name}</Text>
       <View style={s.sellerLine}>
@@ -263,7 +274,12 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
         <Text style={[typography.labelSm, s.feedMicroLabel, text(c.onSurfaceVariant)]}>MOQ {item.min_order_quantity}</Text>
       </View>
     </View>
-  </TouchableOpacity>;
+    </TouchableOpacity>
+    <TouchableOpacity accessibilityRole="button" accessibilityLabel={watched ? 'Remove from saved' : 'Save listing'}
+      onPress={() => void toggleWatch(item)} style={[s.saveBtn, { backgroundColor: 'rgba(255,255,255,0.92)', borderColor: c.divider }]}>
+      <MaterialIcons name={watched ? 'bookmark' : 'bookmark-border'} size={18} color={c.primary} />
+    </TouchableOpacity>
+  </View>; };
   const card = (p: typeof examples[number] & { i: number }) => <TouchableOpacity key={p.i}
     accessibilityRole="button" onPress={() => { setDetail(p.i); }}
     style={[s.product, { width: width >= 700 ? '32%' : '48.5%', backgroundColor: c.surface, borderColor: c.divider }]}>
@@ -578,7 +594,7 @@ const s = StyleSheet.create({
   cardFooter: { borderTopWidth: StyleSheet.hairlineWidth, paddingTop: 6, marginTop: 'auto', flexDirection: 'row', alignItems: 'center', gap: 4 },
   hero: { padding: 18, flexDirection: 'row', alignItems: 'center', gap: 12 },
   heroCopy: { flex: 1, minWidth: 0, gap: 4 }, heroButton: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 8 },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, padding: 16, borderBottomWidth: StyleSheet.hairlineWidth }, chip: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 22, borderWidth: 1 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, padding: 16, borderBottomWidth: StyleSheet.hairlineWidth }, chip: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, borderWidth: 1 },
   section: { padding: 16, gap: 12 }, sectionTitle: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   feedSource: { padding: 12, borderWidth: 1, borderRadius: 10, gap: 4, minWidth: 0 },
   liveList: { gap: 8 }, liveItem: { padding: 12, borderWidth: 1, borderRadius: 12, gap: 5, minWidth: 0 },
@@ -587,6 +603,8 @@ const s = StyleSheet.create({
   product: { borderWidth: 1, borderRadius: 12, overflow: 'hidden' },
   liveProduct: { borderRadius: 16, elevation: 2 },
   livePhoto: { width: '100%', aspectRatio: 1.18 },
+  liveBadge: { position: 'absolute', top: 8, left: 8, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 },
+  saveBtn: { position: 'absolute', top: 8, right: 8, width: 32, height: 32, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   sellerLine: { flexDirection: 'row', alignItems: 'center', gap: 3 },
   banner: { borderRadius: 20, overflow: 'hidden', minHeight: 170, justifyContent: 'flex-end' },
   bannerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, padding: 16 },
