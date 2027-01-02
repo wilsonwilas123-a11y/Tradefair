@@ -1,6 +1,6 @@
 /** Order lists and the order page, for the buyer and for the seller's desk. */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Alert, FlatList, Linking, RefreshControl, ScrollView, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, FlatList, Linking, RefreshControl, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
 import { useTradeFairColors } from '@theme';
@@ -69,17 +69,23 @@ export const OrderListScreen: React.FC<ListProps> = ({ navigation, businessId })
         }
         ListEmptyComponent={<Text style={styles.empty}>{error ?? 'No orders here.'}</Text>}
         renderItem={({ item }) => (
+          // Android order card: 16dp rounded surface with a status pill on the top row.
           <TouchableOpacity
-            style={styles.card}
+            style={[ol.card, { backgroundColor: c.surface, borderColor: c.divider }]}
             onPress={() =>
               navigation.navigate('OrderDetail', { orderId: item.id, side: businessId ? 'seller' : 'buyer', businessId })
             }
           >
-            <Text style={styles.text}>
-              {item.order_number} · {businessId ? item.buyer?.name : item.seller?.name}
-            </Text>
+            <View style={ol.topRow}>
+              <Text style={[styles.text, ol.flex]} numberOfLines={1}>
+                {item.order_number} · {businessId ? item.buyer?.name : item.seller?.name}
+              </Text>
+              <View style={[ol.pill, { backgroundColor: c.primaryContainer }]}>
+                <Text style={[ol.pillText, { color: c.onPrimaryContainer }]}>{STATUS_LABEL[item.status]}</Text>
+              </View>
+            </View>
             <Text style={styles.muted}>
-              {item.items.length} item{item.items.length === 1 ? '' : 's'} · {STATUS_LABEL[item.status]}
+              {item.items.length} item{item.items.length === 1 ? '' : 's'}
             </Text>
             <Text style={styles.price}>{formatNaira(item.total_minor / 100)}</Text>
           </TouchableOpacity>
@@ -88,6 +94,16 @@ export const OrderListScreen: React.FC<ListProps> = ({ navigation, businessId })
     </SafeAreaView>
   );
 };
+
+// Android orders screens: 16dp cards with 1dp divider outline and a status pill.
+const ol = StyleSheet.create({
+  card: { borderWidth: 1, borderRadius: 16, padding: 14, gap: 8, elevation: 2 },
+  topRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  flex: { flex: 1 },
+  pill: { borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
+  pillText: { fontSize: 12, fontWeight: '700' },
+  hero: { borderBottomLeftRadius: 28, borderBottomRightRadius: 28, padding: 18, paddingBottom: 24, gap: 6, marginHorizontal: -16, marginTop: -16 },
+});
 
 type DetailProps = {
   navigation: NavigationProp<any>;
@@ -206,9 +222,12 @@ export const OrderDetailScreen: React.FC<DetailProps> = ({ navigation, route }) 
     <SafeAreaView style={styles.safe}>
       <Header title={order.order_number} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={styles.body}>
-        <Text style={styles.h1}>{STATUS_LABEL[s]}</Text>
-        <Text style={styles.muted}>{side === 'seller' ? `From ${order.buyer?.name}` : `To ${order.seller?.name}`}</Text>
-        <View style={styles.card}>
+        {/* Android order detail: status hero band with rounded bottom corners. */}
+        <View style={[ol.hero, { backgroundColor: c.primary }]}>
+          <Text style={[styles.h1, { color: '#FFFFFF' }]}>{STATUS_LABEL[s]}</Text>
+          <Text style={{ color: 'rgba(255,255,255,0.86)' }}>{side === 'seller' ? `From ${order.buyer?.name}` : `To ${order.seller?.name}`}</Text>
+        </View>
+        <View style={[ol.card, { backgroundColor: c.surface, borderColor: c.divider }]}>
           {order.items.map((i, n) => (
             <View key={n} style={styles.row}>
               <Text style={[styles.text, styles.flex]}>
