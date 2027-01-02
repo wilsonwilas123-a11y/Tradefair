@@ -1,6 +1,6 @@
 /** One product: photos, retail and wholesale prices, and the order request. */
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Image, ScrollView, Text, TextInput, View } from 'react-native';
+import { Alert, Image, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
 import { useTradeFairColors } from '@theme';
@@ -16,6 +16,14 @@ type Props = {
   navigation: NavigationProp<any>;
   route: RouteProp<{ ListingDetail: { listingId: string } }, 'ListingDetail'>;
 };
+
+// Android listing detail: 20dp photo card (4:3), 14-16dp panels. Local to this screen so the shared
+// market styles used by other screens stay the same.
+const ls = StyleSheet.create({
+  photoCard: { borderRadius: 20, borderWidth: 1, overflow: 'hidden', marginHorizontal: 16, marginBottom: 12 },
+  photo: { width: '100%', aspectRatio: 4 / 3 },
+  panel: { borderRadius: 16, borderWidth: 1, padding: 14, marginHorizontal: 16, marginVertical: 6 },
+});
 
 const newReference = () => `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -120,7 +128,9 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
       <Header title={listing.name} onBack={() => navigation.goBack()} />
       <ScrollView contentContainerStyle={styles.body}>
         {listing.photos.map((p) => (
-          <Image key={p.id} source={{ uri: apiService.mediaUrl(p.url) }} style={styles.photo} resizeMode="cover" />
+          <View key={p.id} style={[ls.photoCard, { borderColor: c.divider }]}>
+            <Image source={{ uri: apiService.mediaUrl(p.url) }} style={ls.photo} resizeMode="cover" />
+          </View>
         ))}
         <Text style={styles.h1}>{listing.name}</Text>
         <Text
@@ -132,13 +142,15 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
           {listing.seller.verified ? '  ✓ Verified' : ''}
         </Text>
         {listing.description ? <Text style={styles.text}>{listing.description}</Text> : null}
-        <Text style={styles.price}>
-          {listing.retail_price_minor != null
-            ? `${formatNaira(listing.retail_price_minor / 100)} per ${listing.unit}`
-            : 'Ask the seller for a price'}
-        </Text>
+        <View style={[ls.panel, { backgroundColor: c.surface, borderColor: c.divider }]}>
+          <Text style={styles.price}>
+            {listing.retail_price_minor != null
+              ? `${formatNaira(listing.retail_price_minor / 100)} per ${listing.unit}`
+              : 'Ask the seller for a price'}
+          </Text>
+        </View>
         {listing.wholesale_tiers.length ? (
-          <View style={styles.card}>
+          <View style={[ls.panel, { backgroundColor: c.surface, borderColor: c.divider }]}>
             <Text style={styles.h2}>Wholesale prices</Text>
             {listing.wholesale_tiers.map((t) => (
               <Text key={t.min_quantity} style={styles.text}>
