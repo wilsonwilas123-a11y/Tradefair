@@ -24,6 +24,7 @@ import { MarketplaceChat } from './MarketplaceChat';
 import { FeedFiltersOverlay } from './FeedFiltersOverlay';
 import { LinearGradient } from 'expo-linear-gradient';
 import { DiscoverContent, type DiscoverScope } from './DiscoverContent';
+import { FeaturedCarousel, type CarouselSlide } from './market/FeaturedCarousel';
 import { NotificationsPanel } from './market/NotificationsPanel';
 import { TradeFairMark } from './auth/AuthShared';
 import { readJson } from '../services/storage';
@@ -293,6 +294,29 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
       </View>
     </View>
   </TouchableOpacity>;
+  const carouselSlides = useMemo<CarouselSlide[]>(() => {
+    const live = [featured, ...(guestListings ?? [])]
+      .filter((item): item is MarketListing => item !== null)
+      .filter((item, i, all) => all.findIndex(other => other.id === item.id) === i)
+      .slice(0, 8);
+    if (live.length) return live.map(item => ({
+      id: item.id,
+      title: item.name,
+      subtitle: `${item.seller.name}${item.seller.city ? ` · ${item.seller.city}` : ''}`,
+      price: item.retail_price_minor != null ? formatNaira(item.retail_price_minor / 100) : 'Ask for price',
+      photo: item.photos[0] ? { uri: apiService.mediaUrl(item.photos[0].url) } : undefined,
+      onPress: () => navigation.navigate('ListingDetail', { listingId: item.id }),
+    }));
+    return examples.map((item, i) => ({
+      id: `sample-${i}`,
+      title: item.name,
+      subtitle: `Sample listing · ${item.seller}`,
+      price: item.price,
+      photo: item.image,
+      onPress: () => setDetail(i),
+    }));
+  }, [featured, guestListings, navigation]);
+
   return <SafeAreaView style={[s.safe, { backgroundColor: c.background }]}>
     {selected && detail !== null ? <MarketplaceProductPreview product={selected} saved={saved.includes(detail)}
       onSave={() => toggleSaved(detail)}
@@ -341,10 +365,6 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
             </TouchableOpacity>
           </View>
         </View>
-        {tab === 'Feed' && <TouchableOpacity onPress={() => chooseTab('Business')} accessibilityRole="button" accessibilityLabel="Business" style={s.businessPill}>
-          <MaterialIcons name="storefront" size={16} color="#201C00" />
-          <Text style={[typography.labelMd, { color: '#201C00' }]}>Business</Text>
-        </TouchableOpacity>}
         <TouchableOpacity style={tab === 'Feed' ? [s.profileHeaderIcon, { backgroundColor: 'rgba(255,255,255,0.15)', borderColor: 'transparent' }] : tab === 'Chat' || tab === 'Discover' ? [s.profileHeaderIcon, { backgroundColor: c.field, borderColor: c.divider }] : s.headerIcon} onPress={() => setSheet('notifications')} accessibilityLabel="Notifications">
           <MaterialIcons name="notifications-none" size={23} color={tab === 'Feed' ? '#FFFFFF' : c.onSurface} />
           {tab === 'Feed' && unreadNotice && <View style={[s.noticeDot, { backgroundColor: c.primaryContainer }]} />}
@@ -417,23 +437,7 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
                 </View>
               </TouchableOpacity>
             )}
-            {featured && <TouchableOpacity style={[s.featured, { backgroundColor: c.surface }]}
-              onPress={() => navigation.navigate('ListingDetail', { listingId: featured.id })}>
-              {featured.photos[0] ? <Image source={{ uri: apiService.mediaUrl(featured.photos[0].url) }} style={s.featuredImage} /> :
-                <View style={[s.featuredImage, { backgroundColor: c.field, alignItems: 'center', justifyContent: 'center' }]}>
-                  <MaterialIcons name="inventory-2" size={22} color={c.primary} /></View>}
-              <View style={s.flex}>
-                <Text numberOfLines={1} style={[typography.labelMd, text()]}>{featured.name} · {featured.seller.name}</Text>
-                <Text numberOfLines={1} style={[typography.bodySm, text(c.onSurfaceVariant)]}> {featured.seller.city || 'Local seller'}</Text>
-              </View>
-              {featured.retail_price_minor != null && <Text style={[typography.monoSm, text(c.primary)]}>{formatNaira(featured.retail_price_minor / 100)}</Text>}
-            </TouchableOpacity>}
-            {!featured && <TouchableOpacity style={[s.featured, { backgroundColor: c.surface }]} onPress={() => setDetail(0)}>
-              <Image source={examples[0].image} style={s.featuredImage} resizeMode="cover" />
-              <View style={s.flex}><Text numberOfLines={1} style={[typography.labelMd, text()]}>{examples[0].name}</Text>
-                <Text style={[typography.bodySm, text(c.onSurfaceVariant)]}>Sample listing · {examples[0].seller}</Text></View>
-              <Text style={[typography.monoSm, text(c.primary)]}>{examples[0].price}</Text>
-            </TouchableOpacity>}
+            <FeaturedCarousel slides={carouselSlides} />
           </View>
         </> : <>
           <View style={[s.hero, { backgroundColor: c.primaryContainer }]}>
@@ -587,7 +591,7 @@ const s = StyleSheet.create({
   filterPill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 7, borderWidth: 1, borderRadius: 24 },
   filterCount: { minWidth: 20, height: 20, borderRadius: 10, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4 },
   feedMicroLabel: { letterSpacing: 0.2 },
-  feedHero: { marginHorizontal: 16, marginTop: 12, padding: 16, borderRadius: 20, gap: 14 },
+  feedHero: { marginTop: 12, gap: 14 },
   heroBadge: { flexDirection: 'row', alignItems: 'center', gap: 4, borderRadius: 20, paddingHorizontal: 9, paddingVertical: 3 },
   heroBottom: { flexDirection: 'row', alignItems: 'flex-end', gap: 10 },
   featured: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: 12 },
@@ -608,7 +612,7 @@ const s = StyleSheet.create({
   liveBadge: { position: 'absolute', top: 8, left: 8, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 3 },
   saveBtn: { position: 'absolute', top: 8, right: 8, width: 32, height: 32, borderRadius: 16, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
   sellerLine: { flexDirection: 'row', alignItems: 'center', gap: 3 },
-  banner: { borderRadius: 20, overflow: 'hidden', minHeight: 170, justifyContent: 'flex-end' },
+  banner: { overflow: 'hidden', minHeight: 190, justifyContent: 'flex-end' },
   bannerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, padding: 16 },
   bannerCopy: { flex: 1, gap: 4 },
   bannerTag: { alignSelf: 'flex-start', backgroundColor: '#FDE400', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 2 },
