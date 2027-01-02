@@ -8,7 +8,7 @@ function authColors(c: typeof lightColors) {
     borderFocus: c.primary, borderError: c.error, textPrimary: c.onSurface,
     textSecondary: c.onSurfaceVariant, textHint: c.onSurfaceVariant, textError: c.error,
     textLink: c.primary, buttonPrimary: c.primaryContainer, buttonPrimaryText: c.onPrimaryContainer,
-    buttonSecondaryBorder: c.divider, buttonSecondaryBg: c.subtle,
+    buttonSecondaryBorder: c.divider, buttonSecondaryBg: c.surface,
     buttonSecondaryText: c.onSurface, checkboxBg: c.surface, checkboxBorder: c.outlineVariant,
     checkboxCheckedBg: c.primary, checkboxCheckedBorder: c.primary, checkboxIcon: c.onPrimary,
     dividerLine: c.divider, dividerText: c.onSurfaceVariant, footerBg: c.surface,
