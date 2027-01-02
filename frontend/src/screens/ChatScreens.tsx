@@ -13,11 +13,35 @@ import type { AudioPlayer } from 'expo-audio';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import type { NavigationProp, RouteProp } from '@react-navigation/native';
 import { useTradeFairColors, type TradeFairColors } from '@theme';
-import { formatNaira } from '@utils/format';
+import { MaterialIcons } from '@expo/vector-icons';
+import { formatNaira, formatRelativeTime } from '@utils/format';
 import { apiService } from '../services/api';
 import { formatDuration, MAX_VOICE_SECONDS, MIN_VOICE_SECONDS } from '../utils/duration';
 import { loadEntitlements } from '../utils/entitlements';
 import type { ChatMessage, Conversation } from '../services/api';
+
+// Android Messages screen styles. Local to this file.
+const ci = StyleSheet.create({
+  flex: { flex: 1, minWidth: 0 },
+  band: { borderBottomLeftRadius: 28, borderBottomRightRadius: 28, padding: 16, paddingBottom: 22 },
+  bandTop: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  backBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' },
+  bandTitle: { color: '#FFFFFF', fontSize: 20, fontWeight: '700' },
+  bandSub: { color: 'rgba(255,255,255,0.84)', fontSize: 13 },
+  unreadPill: { backgroundColor: '#FDE400', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
+  unreadPillText: { color: '#201C00', fontSize: 12, fontWeight: '700' },
+  list: { padding: 16, gap: 10 },
+  card: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderWidth: 1, borderRadius: 16, elevation: 1 },
+  avatar: { width: 48, height: 48, borderRadius: 24, alignItems: 'center', justifyContent: 'center', borderWidth: 2 },
+  avatarText: { fontSize: 17, fontWeight: '700' },
+  nameRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  name: { flex: 1, fontSize: 15 },
+  time: { fontSize: 12 },
+  orderTag: { alignSelf: 'flex-start', borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2, marginTop: 4 },
+  orderTagText: { fontSize: 12, fontWeight: '600' },
+  unreadDot: { width: 24, height: 24, borderRadius: 12, backgroundColor: '#FDE400', alignItems: 'center', justifyContent: 'center' },
+  unreadDotText: { color: '#201C00', fontSize: 12, fontWeight: '700' },
+});
 
 export const ChatInboxScreen: React.FC<{ navigation: NavigationProp<any> }> = ({ navigation }) => {
   const c = useTradeFairColors();
@@ -48,12 +72,22 @@ export const ChatInboxScreen: React.FC<{ navigation: NavigationProp<any> }> = ({
 
   return (
     <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityRole="button">
-          <Text style={styles.link}>Back</Text>
-        </TouchableOpacity>
-        <Text style={styles.title}>Messages</Text>
-        <View style={{ width: 40 }} />
+      {/* Android Messages header: emerald band, white title, gold unread pill. */}
+      <View style={[ci.band, { backgroundColor: c.primary }]}>
+        <View style={ci.bandTop}>
+          <TouchableOpacity onPress={() => navigation.goBack()} accessibilityRole="button" style={ci.backBtn} accessibilityLabel="Go back">
+            <MaterialIcons name="arrow-back" size={20} color="#FFFFFF" />
+          </TouchableOpacity>
+          <View style={ci.flex}>
+            <Text style={ci.bandTitle}>Messages</Text>
+            <Text style={ci.bandSub}>{rows ? `${rows.length} active threads` : ' '}</Text>
+          </View>
+          {rows && rows.some((r) => r.unread > 0) ? (
+            <View style={ci.unreadPill}>
+              <Text style={ci.unreadPillText}>{`${rows.filter((r) => r.unread > 0).length} unread`}</Text>
+            </View>
+          ) : null}
+        </View>
       </View>
       {error ? (
         <View style={styles.center}>
@@ -71,27 +105,41 @@ export const ChatInboxScreen: React.FC<{ navigation: NavigationProp<any> }> = ({
           data={rows}
           keyExtractor={(c) => c.id}
           ListEmptyComponent={<Text style={styles.empty}>No conversations yet.</Text>}
-          renderItem={({ item }) => (
-            <TouchableOpacity
-              style={styles.row}
-              onPress={() => navigation.navigate('ChatThread', { conversation: item })}
-            >
-              <View style={styles.flex}>
-                <Text style={styles.rowTitle}>
-                  {item.side === 'seller' ? item.buyer.name : item.business.name}
-                  {item.order_id ? '  · order' : ''}
-                </Text>
-                <Text style={styles.preview} numberOfLines={1}>
-                  {item.last_message ?? 'No messages yet'}
-                </Text>
-              </View>
-              {item.unread > 0 ? (
-                <View style={styles.badge}>
-                  <Text style={styles.badgeText}>{item.unread}</Text>
+          contentContainerStyle={ci.list}
+          renderItem={({ item }) => {
+            const name = item.side === 'seller' ? item.buyer.name : item.business.name;
+            const unread = item.unread > 0;
+            return (
+              // Android conversation card: 16dp surface, 48dp initial avatar, unread rows get a gold ring.
+              <TouchableOpacity
+                style={[ci.card, { backgroundColor: c.surface, borderColor: unread ? c.primary : c.divider }]}
+                onPress={() => navigation.navigate('ChatThread', { conversation: item })}
+              >
+                <View style={[ci.avatar, { backgroundColor: unread ? c.primaryContainer : c.secondaryContainer, borderColor: unread ? '#FDE400' : 'transparent' }]}>
+                  <Text style={[ci.avatarText, { color: unread ? c.onPrimaryContainer : c.onSecondaryContainer }]}>{(name || '?').charAt(0).toUpperCase()}</Text>
                 </View>
-              ) : null}
-            </TouchableOpacity>
-          )}
+                <View style={ci.flex}>
+                  <View style={ci.nameRow}>
+                    <Text style={[ci.name, { color: c.onSurface, fontWeight: unread ? '700' : '600' }]} numberOfLines={1}>{name}</Text>
+                    <Text style={[ci.time, { color: unread ? c.primary : c.onSurfaceVariant }]}>{formatRelativeTime(item.last_message_at)}</Text>
+                  </View>
+                  <Text style={styles.preview} numberOfLines={1}>
+                    {item.last_message ?? 'No messages yet'}
+                  </Text>
+                  {item.order_id ? (
+                    <View style={[ci.orderTag, { backgroundColor: c.secondaryContainer }]}>
+                      <Text style={[ci.orderTagText, { color: c.onSecondaryContainer }]}>Order</Text>
+                    </View>
+                  ) : null}
+                </View>
+                {unread ? (
+                  <View style={ci.unreadDot}>
+                    <Text style={ci.unreadDotText}>{item.unread}</Text>
+                  </View>
+                ) : null}
+              </TouchableOpacity>
+            );
+          }}
         />
       )}
     </SafeAreaView>
