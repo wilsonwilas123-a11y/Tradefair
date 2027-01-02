@@ -142,3 +142,18 @@ class OrderEvent(UUIDPrimaryKeyMixin, Base):
 
 
 _ = Any  # kept for type-checkers that scan annotations
+
+
+class SellerFollow(UUIDPrimaryKeyMixin, Base):
+    """A buyer following a shop. One row per (buyer, shop); removing the row unfollows."""
+
+    __tablename__ = "seller_follows"
+    __table_args__ = (UniqueConstraint("user_id", "business_id", name="uq_seller_follow"),)
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    business_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("businesses.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now, nullable=False)

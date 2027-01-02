@@ -279,3 +279,35 @@ async def test_you_cannot_order_from_your_own_shop_or_a_hidden_one(client) -> No
                              json={"lines": [{"listing_id": lid, "quantity": 2}]})
     assert late.status_code == 404
     assert (await client.post("/api/v1/marketplace/orders", json={"lines": []})).status_code == 401
+
+
+async def test_buyers_follow_a_shop_and_the_count_follows(client) -> None:
+    tok, biz, base, rice = await _seller(client, phone="08037001120")
+    await _publish(client, tok, base, rice)
+    await _go_public(client, tok, base)
+    code = biz["seller_code"]
+    fan = await register_verified(client, phone="08037001121", email="fan@e.ng", full_name="Fan One")
+    other = await register_verified(client, phone="08037001122", email="other@e.ng", full_name="Fan Two")
+    ftok, otok = fan["access_token"], other["access_token"]
+    url = f"/api/v1/marketplace/sellers/{code}/follow"
+
+    assert (await client.get(url, headers=headers(ftok))).json() == {"is_followed": False, "followers_count": 0}
+    first = await client.put(url, headers=headers(ftok))
+    assert first.status_code == 200 and first.json() == {"is_followed": True, "followers_count": 1}
+    again = await client.put(url, headers=headers(ftok))  # double tap: still one follow
+    assert again.json() == {"is_followed": True, "followers_count": 1}
+    await client.put(url, headers=headers(otok))
+    detail = (await client.get(f"/api/v1/marketplace/sellers/{code}")).json()
+    assert detail["followers_count"] == 2 and "is_followed" not in detail  # public view has no viewer state
+
+    gone = await client.delete(url, headers=headers(ftok))
+    assert gone.json() == {"is_followed": False, "followers_count": 1}
+    assert (await client.delete(url, headers=headers(ftok))).json()["followers_count"] == 1  # idempotent
+
+    assert (await client.put(url)).status_code == 401
+    missing = await client.put("/api/v1/marketplace/sellers/NOPE99/follow", headers=headers(ftok))
+    assert missing.status_code == 404
+
+    await client.patch(f"{base}/storefront", headers=headers(tok), json={"is_discoverable": False})
+    hidden = await client.put(url, headers=headers(ftok))
+    assert hidden.status_code == 404  # a hidden shop cannot gain followers

@@ -22,7 +22,7 @@ from app.core.time import utc_now
 from app.modules.auth.models import User
 from app.modules.businesses.models import Business, BusinessMembership
 from app.modules.marketplace.models import (
-    Listing, ListingPhoto, ListingPriceTier, Order, OrderEvent, OrderItem, OrderStatus,
+    Listing, ListingPhoto, ListingPriceTier, Order, OrderEvent, OrderItem, OrderStatus, SellerFollow,
 )
 from app.modules.billing.models import Plan, PlanFeature, Subscription
 from app.modules.payments import service as pay_service
@@ -284,7 +284,53 @@ async def get_seller(db: AsyncSession, seller_code: str) -> dict[str, Any]:
                Product.is_active.is_(True), Product.category.is_not(None))
         .group_by(func.lower(Product.category)).order_by(func.lower(Product.category)))
     out["categories"] = [{"category": c, "listings": n} for c, n in cats.all()]
+    out["followers_count"] = await _followers(db, row[0].id)
     return out
+
+
+async def _followers(db: AsyncSession, business_id: str) -> int:
+    return int(await db.scalar(select(func.count(SellerFollow.id)).where(
+        SellerFollow.business_id == business_id)) or 0)
+
+
+# ------------------------------------------------------------ buyer follows ----
+
+
+async def _discoverable_shop(db: AsyncSession, seller_code: str) -> Business:
+    business = await db.scalar(select(Business).where(
+        Business.seller_code == seller_code.strip().upper(),
+        Business.is_active.is_(True), Business.is_discoverable.is_(True)))
+    if business is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Seller not found.")
+    return business
+
+
+async def _follow_state(db: AsyncSession, business_id: str, user_id: str) -> dict[str, Any]:
+    followed = await db.scalar(select(SellerFollow.id).where(
+        SellerFollow.business_id == business_id, SellerFollow.user_id == user_id))
+    return {"is_followed": followed is not None, "followers_count": await _followers(db, business_id)}
+
+
+async def follow_state(db: AsyncSession, user: User, seller_code: str) -> dict[str, Any]:
+    business = await _discoverable_shop(db, seller_code)
+    return await _follow_state(db, business.id, user.id)
+
+
+async def set_follow(db: AsyncSession, user: User, seller_code: str, follow: bool) -> dict[str, Any]:
+    """Follow or unfollow a shop. Both directions are idempotent: repeating one is not an error."""
+    business = await _discoverable_shop(db, seller_code)
+    existing = await db.scalar(select(SellerFollow).where(
+        SellerFollow.business_id == business.id, SellerFollow.user_id == user.id))
+    if follow and existing is None:
+        db.add(SellerFollow(user_id=user.id, business_id=business.id, created_at=utc_now()))
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()  # a double tap won the race: the follow exists, which is the goal
+    elif not follow and existing is not None:
+        await db.delete(existing)
+        await db.commit()
+    return await _follow_state(db, business.id, user.id)
 
 
 # --------------------------------------------------------- seller: listings ----

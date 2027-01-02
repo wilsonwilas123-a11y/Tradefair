@@ -77,6 +77,24 @@ async def get_seller(seller_code: str, db: AsyncSession = Depends(get_db)) -> di
     return await service.get_seller(db, seller_code)
 
 
+@public_router.get("/sellers/{seller_code}/follow")
+async def seller_follow_state(seller_code: str, user: User = Depends(get_current_user),
+                              db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    return await service.follow_state(db, user, seller_code)
+
+
+@public_router.put("/sellers/{seller_code}/follow")
+async def follow_seller(seller_code: str, user: User = Depends(get_current_user),
+                        db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    return await service.set_follow(db, user, seller_code, True)
+
+
+@public_router.delete("/sellers/{seller_code}/follow")
+async def unfollow_seller(seller_code: str, user: User = Depends(get_current_user),
+                          db: AsyncSession = Depends(get_db)) -> dict[str, Any]:
+    return await service.set_follow(db, user, seller_code, False)
+
+
 @public_router.get("/photos/{photo_id}")
 async def get_photo(photo_id: str, db: AsyncSession = Depends(get_db)) -> Response:
     photo, data = await service.public_photo(db, photo_id)
