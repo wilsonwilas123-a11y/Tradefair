@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Alert, StyleSheet, Text, TouchableOpacity, View, Platform } from 'react-native';
+import { Alert, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { isPowTimeoutFailure, showPowTimeoutAlert } from './powTimeoutAlert';
 import { Ionicons } from '@expo/vector-icons';
 import { StackActions } from '@react-navigation/native';
@@ -352,19 +352,17 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
                 {oauthLoading === 'google' ? 'Connecting…' : 'Google'}
               </Text>
             </TouchableOpacity>
-            {Platform.OS === 'ios' ? (
-              <TouchableOpacity
-                style={styles.socialButton}
-                onPress={() => runOAuth('apple')}
-                disabled={oauthLoading !== null}
-                activeOpacity={0.8}
-              >
-                <Ionicons name="logo-apple" size={scaleFont(17)} color={authTokens.colors.textPrimary} />
-                <Text style={styles.socialText}>
-                  {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
-                </Text>
-              </TouchableOpacity>
-            ) : null}
+            <TouchableOpacity
+              style={styles.socialButton}
+              onPress={() => runOAuth('apple')}
+              disabled={oauthLoading !== null}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="logo-apple" size={scaleFont(17)} color={authTokens.colors.textPrimary} />
+              <Text style={styles.socialText}>
+                {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
       </AuthLayout>

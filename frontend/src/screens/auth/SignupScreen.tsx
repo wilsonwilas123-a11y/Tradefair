@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, Animated, StyleSheet, Text, TouchableOpacity, View, Platform } from 'react-native';
+import { Alert, Animated, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { isPowTimeoutFailure, showPowTimeoutAlert } from './powTimeoutAlert';
 import { Ionicons } from '@expo/vector-icons';
 import { StackActions } from '@react-navigation/native';
@@ -502,19 +502,17 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
                 {oauthLoading === 'google' ? 'Connecting…' : 'Google'}
               </Text>
             </TouchableOpacity>
-            {Platform.OS === 'ios' ? (
-              <TouchableOpacity
-                style={styles.socialButton}
-                onPress={() => runOAuth('apple')}
-                disabled={oauthLoading !== null}
-                activeOpacity={0.8}
-              >
-                <Ionicons name="logo-apple" size={scaleFont(17)} color={authTokens.colors.textPrimary} />
-                <Text style={styles.socialText} maxFontSizeMultiplier={1.15}>
-                  {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
-                </Text>
-              </TouchableOpacity>
-            ) : null}
+            <TouchableOpacity
+              style={styles.socialButton}
+              onPress={() => runOAuth('apple')}
+              disabled={oauthLoading !== null}
+              activeOpacity={0.8}
+            >
+              <Ionicons name="logo-apple" size={scaleFont(17)} color={authTokens.colors.textPrimary} />
+              <Text style={styles.socialText} maxFontSizeMultiplier={1.15}>
+                {oauthLoading === 'apple' ? 'Connecting…' : 'Apple'}
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
       </AuthLayout>
