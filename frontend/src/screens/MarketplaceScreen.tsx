@@ -380,9 +380,8 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
         ) : <TouchableOpacity style={tab === 'Chat' ? [s.profileHeaderIcon, { backgroundColor: c.field, borderColor: c.divider }] : s.headerIcon} onPress={() => tab === 'Chat' && (buyer || workspace) ? navigation.navigate('Messages') : chooseTab('Chat')} accessibilityLabel="Active conversations">
           <MaterialIcons name="chat-bubble-outline" size={22} color={c.onSurface} />
         </TouchableOpacity>}
-        {!buyer && !workspace && <TouchableOpacity onPress={signIn} style={[s.signIn, { borderColor: tab === 'Feed' ? 'rgba(255,255,255,0.55)' : c.divider }, tab === 'Feed' && s.signInFeed]}>
-          {/* On the green feed header the label must be white; primary green text was invisible there. */}
-          <Text style={[typography.labelMd, text(tab === 'Feed' ? '#FFFFFF' : c.primary)]}>Sign in</Text>
+        {!buyer && !workspace && <TouchableOpacity onPress={signIn} style={[s.signIn, { borderColor: c.divider }]}>
+          <Text style={[typography.labelMd, text(c.primary)]}>Sign in</Text>
         </TouchableOpacity>}
       </View>}
       <View style={s.mainTabContent} {...tabSwipe.panHandlers}>
@@ -580,7 +579,6 @@ const s = StyleSheet.create({
   brand: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 9 }, mark: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   businessPill: { flexDirection: 'row', alignItems: 'center', gap: 5, backgroundColor: '#FDE400', borderRadius: 999, paddingHorizontal: 11, paddingVertical: 7, minHeight: 36 },
   signIn: { borderWidth: 1, borderRadius: 18, paddingHorizontal: 13, paddingVertical: 8, minHeight: 44, justifyContent: 'center' },
-  signInFeed: { paddingHorizontal: 10, minHeight: 40 },
   searchWrap: { paddingHorizontal: 16, paddingVertical: 10 }, search: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1, borderRadius: 24, paddingHorizontal: 10, minHeight: 44 },
   // Transparent background is load-bearing on Android: without it the
   // platform draws its default thick EditText box inside the search pill.
