@@ -22,6 +22,13 @@ import { BillingPanel } from './BillingPanel';
  * them would be a lie on a money surface.
  */
 
+// Android profile hub band. Local to this screen; the shared makeStyles above is unchanged.
+const ls = StyleSheet.create({
+  band: { borderBottomLeftRadius: 28, borderBottomRightRadius: 28, padding: 16, paddingBottom: 28, gap: 14, marginHorizontal: -16, marginTop: -16 },
+  topBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  backBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' },
+});
+
 function makeStyles(c: ReturnType<typeof useTradeFairColors>) {
   return StyleSheet.create({
     safe: { flex: 1, backgroundColor: c.background },
@@ -111,14 +118,16 @@ export function BuyerProfileScreen({ navigation, user, onUserChange }: BuyerProf
   const verified = !!user?.is_phone_verified || !!user?.is_email_verified;
   return (
     <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back">
-          <MaterialIcons name="arrow-back" size={24} color={c.onSurface} />
-        </TouchableOpacity>
-        <Text style={[typography.titleLg, { color: c.onSurface }]}>{t('buyerProfileTitle')}</Text>
-        <View style={{ width: 24 }} />
-      </View>
       <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
+        {/* Android profile hub: emerald identity band with 28dp rounded bottom corners */}
+        <View style={[ls.band, { backgroundColor: c.primary }]}>
+          <View style={ls.topBar}>
+            <TouchableOpacity onPress={() => navigation.goBack()} accessibilityLabel="Go back" style={ls.backBtn}>
+              <MaterialIcons name="arrow-back" size={20} color="#FFFFFF" />
+            </TouchableOpacity>
+            <Text style={[typography.titleLg, { color: '#FFFFFF' }]}>{t('buyerProfileTitle')}</Text>
+            <View style={{ width: 36 }} />
+          </View>
         <View style={styles.center}>
           {avatarUri ? (
             <Image source={{ uri: avatarUri }} style={styles.avatar} accessibilityLabel="Profile photo" />
@@ -127,9 +136,9 @@ export function BuyerProfileScreen({ navigation, user, onUserChange }: BuyerProf
               <Text style={styles.avatarText}>{initials(user?.full_name ?? draftName ?? '')}</Text>
             </View>
           )}
-          <Text style={[typography.headlineMd, { color: c.onSurface }]}>{user?.full_name ?? '—'}</Text>
-          {!!contact && <Text style={[typography.bodySm, styles.muted]}>{contact}</Text>}
-          <Text style={[typography.labelMd, verified ? styles.primary : styles.muted]}>
+          <Text style={[typography.headlineMd, { color: '#FFFFFF' }]}>{user?.full_name ?? '—'}</Text>
+          {!!contact && <Text style={[typography.bodySm, { color: 'rgba(255,255,255,0.84)' }]}>{contact}</Text>}
+          <Text style={[typography.labelMd, { color: verified ? '#FDE400' : 'rgba(255,255,255,0.84)' }]}>
             {verified ? t('verifiedLabel') : t('notVerifiedLabel')}
           </Text>
           <TouchableOpacity
@@ -138,8 +147,9 @@ export function BuyerProfileScreen({ navigation, user, onUserChange }: BuyerProf
             accessibilityRole="button"
             accessibilityLabel="Change profile photo"
           >
-            <Text style={[typography.labelLg, styles.primary]}>{photoBusy ? 'Working…' : 'Change photo'}</Text>
+            <Text style={[typography.labelLg, { color: '#FDE400' }]}>{photoBusy ? 'Working…' : 'Change photo'}</Text>
           </TouchableOpacity>
+        </View>
         </View>
 
         <Text style={styles.sectionLabel}>{t('account')}</Text>
