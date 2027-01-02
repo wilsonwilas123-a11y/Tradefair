@@ -30,6 +30,12 @@ const ls = StyleSheet.create({
   locText: { color: 'rgba(255,255,255,0.88)', fontSize: 13, flexShrink: 1 },
   pill: { borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.16)', paddingHorizontal: 10, paddingVertical: 5 },
   pillText: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
+  actionRow: { flexDirection: 'row', gap: 10 },
+  actionBtn: { flex: 1, height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  followBtn: { backgroundColor: '#FDE400' },
+  followText: { color: '#201C00', fontSize: 15, fontWeight: '700' },
+  followingBtn: { backgroundColor: 'rgba(255,255,255,0.18)' },
+  followingText: { color: '#FFFFFF', fontSize: 15, fontWeight: '700' },
   outlineBtn: { height: 48, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(255,255,255,0.55)', alignItems: 'center', justifyContent: 'center' },
   outlineBtnText: { color: '#FFFFFF', fontSize: 15, fontWeight: '600' },
   item: { borderRadius: 16, borderWidth: 1, overflow: 'hidden', marginHorizontal: 0 },
@@ -44,10 +50,23 @@ export const SellerPageScreen: React.FC<Props> = ({ navigation, route }) => {
   const [items, setItems] = useState<MarketListing[]>([]);
   const [category, setCategory] = useState<string | undefined>();
   const [error, setError] = useState<string | null>(null);
+  const [follow, setFollow] = useState<{ is_followed: boolean; followers_count: number } | null>(null);
+  const [followBusy, setFollowBusy] = useState(false);
 
   useEffect(() => {
     apiService.getSeller(code).then((r) => (r.data ? setSeller(r.data) : setError(r.error ?? 'Seller not found.')));
+    // Follow state needs a signed-in buyer; guests get the public count only.
+    apiService.getSellerFollow(code).then((r) => r.data && setFollow(r.data)).catch(() => {});
   }, [code]);
+
+  const toggleFollow = async () => {
+    if (!follow || followBusy) return;
+    setFollowBusy(true);
+    const res = await apiService.setSellerFollow(code, !follow.is_followed);
+    setFollowBusy(false);
+    if (res.data) setFollow(res.data);
+    else Alert.alert('Could not update follow', res.error ?? 'Try again.');
+  };
   useEffect(() => {
     apiService.searchListings({ seller_code: code, category, limit: 50 }).then((r) => r.data && setItems(r.data.items));
   }, [code, category]);
@@ -98,10 +117,28 @@ export const SellerPageScreen: React.FC<Props> = ({ navigation, route }) => {
                   <View style={ls.pill}>
                     <Text style={ls.pillText}>{`${seller.categories.reduce((n, cat) => n + cat.listings, 0)} listings`}</Text>
                   </View>
+                  <View style={ls.pill}>
+                    <Text style={ls.pillText}>{`${(follow?.followers_count ?? seller.followers_count)} followers`}</Text>
+                  </View>
                 </View>
-                <TouchableOpacity onPress={message} accessibilityRole="button" style={ls.outlineBtn}>
-                  <Text style={ls.outlineBtnText}>Chat seller</Text>
-                </TouchableOpacity>
+                <View style={ls.actionRow}>
+                  {follow ? (
+                    <TouchableOpacity
+                      onPress={toggleFollow}
+                      disabled={followBusy}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: follow.is_followed }}
+                      style={[ls.actionBtn, follow.is_followed ? ls.followingBtn : ls.followBtn]}
+                    >
+                      <Text style={follow.is_followed ? ls.followingText : ls.followText}>
+                        {follow.is_followed ? 'Following' : 'Follow shop'}
+                      </Text>
+                    </TouchableOpacity>
+                  ) : null}
+                  <TouchableOpacity onPress={message} accessibilityRole="button" style={[ls.actionBtn, ls.outlineBtn]}>
+                    <Text style={ls.outlineBtnText}>Chat seller</Text>
+                  </TouchableOpacity>
+                </View>
               </View>
               {seller.location_lat != null && seller.location_lng != null ? (
                 <ShopMap

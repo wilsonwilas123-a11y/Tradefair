@@ -798,6 +798,12 @@ export interface SellerDetail extends SellerSummary {
   announcement: string | null;
   contact_whatsapp: string | null;
   categories: { category: string; listings: number }[];
+  followers_count: number;
+}
+
+export interface SellerFollowState {
+  is_followed: boolean;
+  followers_count: number;
 }
 
 export interface MarketOrder {
@@ -2362,6 +2368,13 @@ class APIService {
   }
   getSeller(code: string) {
     return this.call<SellerDetail>(() => this.client.get(`/marketplace/sellers/${code}`));
+  }
+  getSellerFollow(code: string) {
+    return this.call<SellerFollowState>(() => this.client.get(`/marketplace/sellers/${code}/follow`));
+  }
+  setSellerFollow(code: string, follow: boolean) {
+    return this.call<SellerFollowState>(() =>
+      follow ? this.client.put(`/marketplace/sellers/${code}/follow`) : this.client.delete(`/marketplace/sellers/${code}/follow`));
   }
   placeOrder(body: { lines: { listing_id: string; quantity: number }[]; note?: string; client_reference: string }) {
     return this.call<MarketOrder>(() => this.client.post('/marketplace/orders', body));
