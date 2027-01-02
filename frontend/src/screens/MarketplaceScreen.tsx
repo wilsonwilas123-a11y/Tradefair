@@ -21,6 +21,7 @@ import { SavedItemsPanel } from './market/SavedItemsPanel';
 import { BuyerProfileHub } from './BuyerProfileHub';
 import { MarketplaceChat } from './MarketplaceChat';
 import { FeedFiltersOverlay } from './FeedFiltersOverlay';
+import { LinearGradient } from 'expo-linear-gradient';
 import { DiscoverContent, type DiscoverScope } from './DiscoverContent';
 import { NotificationsPanel } from './market/NotificationsPanel';
 import { TradeFairMark } from './auth/AuthShared';
@@ -239,21 +240,22 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
   </TouchableOpacity>;
   const liveCard = (item: MarketListing) => <TouchableOpacity key={item.id}
     accessibilityRole="button" onPress={() => navigation.navigate('ListingDetail', { listingId: item.id })}
-    style={[s.product, { width: width >= 700 ? '32%' : '48.5%', backgroundColor: c.surface, borderColor: c.divider }]}>
+    style={[s.product, s.liveProduct, { width: width >= 700 ? '32%' : '48.5%', backgroundColor: c.surface, borderColor: c.divider }]}>
     {item.photos[0] ? (
-      <Image source={{ uri: apiService.mediaUrl(item.photos[0].url) }} style={s.photo} resizeMode="cover" />
+      <Image source={{ uri: apiService.mediaUrl(item.photos[0].url) }} style={s.livePhoto} resizeMode="cover" />
     ) : (
-      <View style={[s.photo, { backgroundColor: c.surfaceContainer, alignItems: 'center', justifyContent: 'center' }]}>
+      <View style={[s.livePhoto, { backgroundColor: c.surfaceContainer, alignItems: 'center', justifyContent: 'center' }]}>
         <MaterialIcons name="storefront" size={34} color={c.onSurfaceVariant} />
       </View>
     )}
-    {item.seller.verified && <View style={[s.cardBadge, { backgroundColor: c.primaryContainer }]}>
-      <Text style={[typography.labelSm, text(c.onPrimaryContainer)]}>VERIFIED</Text></View>}
     <View style={s.cardBody}>
       <Text style={[typography.labelMd, text()]} numberOfLines={2}>{item.name}</Text>
-      <Text style={[typography.bodySm, text(c.onSurfaceVariant)]} numberOfLines={1}>
-        {item.seller.name}{item.seller.city ? ` · ${item.seller.city}` : ''}
-      </Text>
+      <View style={s.sellerLine}>
+        <Text style={[typography.bodySm, text(c.onSurfaceVariant), s.flex]} numberOfLines={1}>
+          {item.seller.name}{item.seller.city ? ` · ${item.seller.city}` : ''}
+        </Text>
+        {item.seller.verified && <MaterialIcons name="verified" size={13} color={c.primary} accessibilityLabel="Verified seller" />}
+      </View>
       <View style={[s.cardFooter, { borderColor: c.divider }]}>
         <Text style={[typography.monoSm, text(c.primary), s.flex]} numberOfLines={1}>
           {item.retail_price_minor != null ? formatNaira(item.retail_price_minor / 100) : 'Ask for price'}
@@ -379,24 +381,25 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
               <MaterialIcons name="close" size={16} color={c.onPrimaryContainer} />
             </TouchableOpacity>)}
           </ScrollView>}
-          <View style={[s.feedHero, { backgroundColor: c.primaryContainer }]}>
-            <View style={s.sectionTitle}>
-              <View style={[s.heroBadge, { backgroundColor: c.secondaryContainer }]}>
-                <MaterialIcons name="bolt" size={15} color={c.onSecondaryContainer} />
-                <Text style={[typography.labelSm, s.feedMicroLabel, text(c.onSecondaryContainer)]}>{featured ? 'LIVE DROPS' : 'SAMPLE DROPS'}</Text>
-              </View>
-              <Text numberOfLines={1} style={[typography.monoSm, s.feedMicroLabel, s.flex, { color: c.onPrimaryContainer, textAlign: 'right' }]}>{location.toUpperCase()} · 15 KM</Text>
-            </View>
-            <View style={s.heroBottom}>
-              <View style={s.heroCopy}>
-                <Text style={[typography.headlineMd, text(c.onPrimaryContainer)]}>Fresh stock near {location.split(',')[0]}</Text>
-                <Text style={[typography.bodySm, text(c.onPrimaryContainer)]}>Direct wholesale and retail products from local merchants.</Text>
-              </View>
-              <TouchableOpacity style={[s.heroButton, { backgroundColor: c.onPrimaryContainer }]} onPress={() => chooseTab('Discover')}>
-                <Text style={[typography.labelMd, text(c.primaryContainer)]}>Explore</Text>
-                <MaterialIcons name="arrow-forward" size={16} color={c.primaryContainer} />
+          <View style={s.feedHero}>
+            {!query.trim() && selectedCategories.length === 0 && (
+              <TouchableOpacity accessibilityRole="button" onPress={() => chooseTab('Discover')} style={s.banner}>
+                <Image source={require('../assets/intro/img_market_hero.jpg')} style={StyleSheet.absoluteFill} resizeMode="cover" />
+                <LinearGradient colors={['rgba(0,33,11,0.13)', 'rgba(0,36,18,0.88)']} style={StyleSheet.absoluteFill} />
+                <View style={s.bannerRow}>
+                  <View style={s.bannerCopy}>
+                    <View style={s.bannerTag}>
+                      <Text style={[typography.labelSm, { color: '#201C00', fontWeight: '700' }]}>WHOLESALE HUBS · LIVE</Text>
+                    </View>
+                    <Text style={[typography.titleMd, { color: '#FFFFFF' }]}>Direct from Computer Village, Balogun & Ariaria</Text>
+                    <Text style={[typography.bodySm, { color: 'rgba(255,255,255,0.88)' }]}>Compare bulk tiers & chat verified sellers</Text>
+                  </View>
+                  <View style={s.bannerPill}>
+                    <Text style={[typography.labelSm, { color: '#FFFFFF', fontWeight: '700' }]}>Explore →</Text>
+                  </View>
+                </View>
               </TouchableOpacity>
-            </View>
+            )}
             {featured && <TouchableOpacity style={[s.featured, { backgroundColor: c.surface }]}
               onPress={() => navigation.navigate('ListingDetail', { listingId: featured.id })}>
               {featured.photos[0] ? <Image source={{ uri: apiService.mediaUrl(featured.photos[0].url) }} style={s.featuredImage} /> :
@@ -429,7 +432,7 @@ export function MarketplaceScreen({ navigation, route, workspace = false, buyer 
         <View style={s.section}>
           <View style={s.sectionTitle}>
             <View style={s.flex}>
-              <Text accessibilityRole="header" style={[typography.titleLg, text()]}>{tab === 'Feed' ? `Trending near ${location.split(',')[0]}` : 'Explore products'}</Text>
+              <Text accessibilityRole="header" style={[typography.titleLg, text()]}>{tab === 'Feed' ? (selectedCategories.length ? selectedCategories.join(', ') : 'Trending Listings') : 'Explore products'}</Text>
               <Text style={[typography.bodySm, s.feedMicroLabel, text(c.onSurfaceVariant)]}>{showLiveTrending && buyerFeedLoading ? 'Loading recommendations…' : 'Live listings'}</Text>
             </View>
             {tab === 'Feed' && <TouchableOpacity onPress={() => chooseTab('Discover')} style={s.heroBadge}>
@@ -581,7 +584,16 @@ const s = StyleSheet.create({
   liveList: { gap: 8 }, liveItem: { padding: 12, borderWidth: 1, borderRadius: 12, gap: 5, minWidth: 0 },
   liveName: { flexShrink: 1, minWidth: 0 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8 },
-  product: { borderWidth: 1, borderRadius: 12, overflow: 'hidden' }, photo: { width: '100%', height: 128 }, cardBody: { flexGrow: 1, padding: 12, gap: 4 },
+  product: { borderWidth: 1, borderRadius: 12, overflow: 'hidden' },
+  liveProduct: { borderRadius: 16, elevation: 2 },
+  livePhoto: { width: '100%', aspectRatio: 1.18 },
+  sellerLine: { flexDirection: 'row', alignItems: 'center', gap: 3 },
+  banner: { borderRadius: 20, overflow: 'hidden', minHeight: 170, justifyContent: 'flex-end' },
+  bannerRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, padding: 16 },
+  bannerCopy: { flex: 1, gap: 4 },
+  bannerTag: { alignSelf: 'flex-start', backgroundColor: '#FDE400', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 2 },
+  bannerPill: { borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.22)', paddingHorizontal: 12, paddingVertical: 7 },
+  photo: { width: '100%', height: 128 }, cardBody: { flexGrow: 1, padding: 12, gap: 4 },
   hub: { width: '48%', borderWidth: 1, borderRadius: 12, padding: 12, gap: 5 },
   detailBody: { padding: 16, gap: 14 }, detailPhoto: { width: '100%', aspectRatio: 1.4, borderRadius: 12 },
   outline: { minHeight: 48, borderWidth: 1, borderRadius: 10, padding: 12, flexDirection: 'row', alignItems: 'center', gap: 8 },
