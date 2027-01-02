@@ -46,6 +46,9 @@ export const OrderListScreen: React.FC<ListProps> = ({ navigation, businessId })
     <SafeAreaView style={styles.safe}>
       <Header title={businessId ? 'Order requests' : 'My orders'} onBack={() => navigation.goBack()} />
       {!businessId && <SyncStrip scope={apiService.buyerScope()} onSynced={load} />}
+      <Text style={[styles.muted, { paddingHorizontal: 16, paddingTop: 12 }]}>
+        {`${orders.length} ${businessId ? 'order requests' : 'total orders'}`}
+      </Text>
       <View style={[styles.body, { paddingBottom: 0 }]}>
         <View style={styles.wrap}>
           {FILTERS.map((f) => (

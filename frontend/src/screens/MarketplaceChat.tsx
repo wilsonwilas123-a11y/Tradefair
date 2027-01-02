@@ -37,7 +37,11 @@ export function MarketplaceChat({ navigation, authenticated, onDiscover, onBrows
     secondary: { minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: c.divider, backgroundColor: light ? c.subtle : c.surfaceContainer, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20 },
     strip: { flexDirection: 'row', alignItems: 'center', gap: 12, borderRadius: 16, borderWidth: 1, borderColor: c.divider, backgroundColor: light ? c.subtle : c.surfaceContainerLow, padding: 16 },
     tile: { width: 40, height: 40, borderRadius: 12, borderWidth: 1, borderColor: c.divider, backgroundColor: light ? '#FFFFFF' : c.surfaceContainerHigh, alignItems: 'center', justifyContent: 'center' },
-    row: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.divider },
+    // Android Messages card: rounded 16dp surface rows; unread rows get a primary border.
+    row: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, marginHorizontal: 16, marginTop: 10, borderRadius: 16, borderWidth: 1, borderColor: c.divider, backgroundColor: c.surface },
+    band: { borderBottomLeftRadius: 28, borderBottomRightRadius: 28, padding: 16, paddingBottom: 22, gap: 4, backgroundColor: c.primary },
+    bandRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    bandPill: { backgroundColor: '#FDE400', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 4 },
     listHeader: { padding: 16, gap: 12, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: c.divider },
     search: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: 28, paddingHorizontal: 14, minHeight: 48 },
     input: { flex: 1, minWidth: 0, paddingVertical: 6 },
@@ -74,9 +78,18 @@ export function MarketplaceChat({ navigation, authenticated, onDiscover, onBrows
       return matches && (filter === 'All' || (filter === 'Unread' && item.unread > 0) ||
         (filter === 'Pinned' && pinned.includes(item.id)) || (filter === 'Orders' && !!item.order_id));
     });
+    const unreadThreads = rows.filter(item => item.unread > 0).length;
     return <View style={{ flex: 1 }}>
+      <View style={s.band}>
+        <View style={s.bandRow}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text accessibilityRole="header" style={{ color: '#FFFFFF', fontSize: 20, fontWeight: '700' }}>Messages</Text>
+            <Text style={{ color: 'rgba(255,255,255,0.84)', fontSize: 13 }}>{`${rows.length} active threads`}</Text>
+          </View>
+          {unreadThreads > 0 && <View style={s.bandPill}><Text style={{ color: '#201C00', fontSize: 12, fontWeight: '700' }}>{`${unreadThreads} unread`}</Text></View>}
+        </View>
+      </View>
       <View style={s.listHeader}>
-        <Text accessibilityRole="header" style={[typography.headlineMd, { color: c.onSurface }]}>Chats</Text>
         <View style={[s.search, { backgroundColor: light ? c.field : c.surfaceContainerHigh, borderColor: c.divider }]}>
           <MaterialIcons name="search" size={22} color={c.onSurfaceVariant} />
           <TextInput value={query} onChangeText={setQuery} placeholder="Search suppliers, buyers, or orders..."
@@ -93,13 +106,13 @@ export function MarketplaceChat({ navigation, authenticated, onDiscover, onBrows
       </View>
       <ScrollView keyboardShouldPersistTaps="handled">
         {visible.length === 0 && <Text style={[typography.bodyMd, { color: c.onSurfaceVariant, textAlign: 'center', padding: 32 }]}>No matching conversations found.</Text>}
-        {visible.map(item => <TouchableOpacity key={item.id} style={s.row}
+        {visible.map(item => <TouchableOpacity key={item.id} style={[s.row, item.unread > 0 && { borderColor: c.primary }]}
           onPress={() => navigation.navigate('ChatThread', { conversation: item })}
           onLongPress={() => Alert.alert(name(item), undefined, [
             { text: pinned.includes(item.id) ? 'Unpin' : 'Pin', onPress: () => setPinned(prev => prev.includes(item.id) ? prev.filter(id => id !== item.id) : [...prev, item.id]) },
             { text: 'Cancel', style: 'cancel' },
           ])}>
-          <View style={s.avatar}><Text style={[typography.titleMd, { color: c.onSurface }]}>{name(item).split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase()}</Text></View>
+          <View style={[s.avatar, item.unread > 0 && { borderWidth: 2, borderColor: '#FDE400' }]}><Text style={[typography.titleMd, { color: c.onSurface }]}>{name(item).split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase()}</Text></View>
           <View style={{ flex: 1, gap: 4 }}>
             <View style={s.line}><Text numberOfLines={1} style={[typography.titleMd, s.input, { color: c.onSurface }]}>{name(item)}</Text>
               <Text style={[typography.labelSm, { color: c.onSurfaceVariant }]}>{formatChatDate(item.last_message_at)}</Text></View>
