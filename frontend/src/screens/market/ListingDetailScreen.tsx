@@ -23,6 +23,8 @@ const ls = StyleSheet.create({
   photoCard: { borderRadius: 20, borderWidth: 1, overflow: 'hidden', marginHorizontal: 16, marginBottom: 12 },
   photo: { width: '100%', aspectRatio: 4 / 3 },
   panel: { borderRadius: 16, borderWidth: 1, padding: 14, marginHorizontal: 16, marginVertical: 6 },
+  footer: { flexDirection: 'row', gap: 10, padding: 12, borderTopWidth: StyleSheet.hairlineWidth },
+  footerSide: { flex: 1 },
 });
 
 const newReference = () => `ord-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -195,10 +197,13 @@ export const ListingDetailScreen: React.FC<Props> = ({ navigation, route }) => {
           placeholderTextColor={c.outline}
           maxLength={500}
         />
-        <Button label={busy ? 'Sending…' : 'Request order'} onPress={order} disabled={busy || !valid || unit === null} />
         <Text style={styles.muted}>The seller reviews your request. Payment is arranged directly with the seller.</Text>
-        <Button label="Message seller" tone="plain" onPress={message} />
       </ScrollView>
+      {/* Android: sticky bottom bar with Chat (outlined) and Request order (primary). */}
+      <View style={[ls.footer, { backgroundColor: c.surface, borderColor: c.divider }]}>
+        <View style={ls.footerSide}><Button label="Message seller" tone="plain" onPress={message} /></View>
+        <View style={ls.footerSide}><Button label={busy ? 'Sending…' : 'Request order'} onPress={order} disabled={busy || !valid || unit === null} /></View>
+      </View>
     </SafeAreaView>
   );
 };
