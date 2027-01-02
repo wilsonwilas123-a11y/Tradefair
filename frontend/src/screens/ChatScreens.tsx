@@ -41,6 +41,14 @@ const ci = StyleSheet.create({
   orderTagText: { fontSize: 12, fontWeight: '600' },
   unreadDot: { width: 24, height: 24, borderRadius: 12, backgroundColor: '#FDE400', alignItems: 'center', justifyContent: 'center' },
   unreadDotText: { color: '#201C00', fontSize: 12, fontWeight: '700' },
+  threadAvatar: { width: 34, height: 34, borderRadius: 17, borderWidth: 1.5, borderColor: '#FDE400', backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' },
+  threadAvatarText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  bubbleShape: { maxWidth: '80%', padding: 10 },
+  bubbleMine: { borderTopLeftRadius: 16, borderTopRightRadius: 16, borderBottomLeftRadius: 16, borderBottomRightRadius: 4 },
+  bubbleTheirs: { borderTopLeftRadius: 16, borderTopRightRadius: 16, borderBottomLeftRadius: 4, borderBottomRightRadius: 16 },
+  composer: { borderTopWidth: StyleSheet.hairlineWidth },
+  pillInput: { minHeight: 44, borderRadius: 24, borderWidth: 1, paddingHorizontal: 16, paddingVertical: 10 },
+  goldBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#FDE400', alignItems: 'center', justifyContent: 'center' },
 });
 
 export const ChatInboxScreen: React.FC<{ navigation: NavigationProp<any> }> = ({ navigation }) => {
@@ -326,12 +334,17 @@ export const ChatThreadScreen: React.FC<ThreadProps> = ({ navigation, route }) =
   const title = conversation.side === 'seller' ? conversation.buyer.name : conversation.business.name;
   return (
     <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()} accessibilityRole="button">
-          <Text style={styles.link}>Back</Text>
-        </TouchableOpacity>
-        <Text style={styles.title}>{title}</Text>
-        <View style={{ width: 40 }} />
+      {/* Android thread header: emerald band, round back button, initial avatar with gold ring. */}
+      <View style={[ci.band, { backgroundColor: c.primary }]}>
+        <View style={ci.bandTop}>
+          <TouchableOpacity onPress={() => navigation.goBack()} accessibilityRole="button" accessibilityLabel="Go back" style={ci.backBtn}>
+            <MaterialIcons name="arrow-back" size={20} color="#FFFFFF" />
+          </TouchableOpacity>
+          <Text style={[ci.bandTitle, ci.flex]} numberOfLines={1}>{title}</Text>
+          <View style={ci.threadAvatar}>
+            <Text style={ci.threadAvatarText}>{(title || 'S').charAt(0).toUpperCase()}</Text>
+          </View>
+        </View>
       </View>
       {chatPersist === false ? (
         <View style={styles.ttlNote}>
@@ -348,7 +361,7 @@ export const ChatThreadScreen: React.FC<ThreadProps> = ({ navigation, route }) =
           item.kind === 'system' ? (
             <Text style={styles.system}>{item.body}</Text>
           ) : (
-            <View style={[styles.bubble, item.sender_side === conversation.side ? styles.mine : styles.theirs]}>
+            <View style={[styles.bubble, item.sender_side === conversation.side ? styles.mine : styles.theirs, ci.bubbleShape, item.sender_side === conversation.side ? ci.bubbleMine : ci.bubbleTheirs]}>
               {item.listing ? (
                 <Text style={styles.product}>
                   {item.listing.name}
@@ -380,19 +393,19 @@ export const ChatThreadScreen: React.FC<ThreadProps> = ({ navigation, route }) =
             </TouchableOpacity>
           </View>
         ) : (
-          <View style={styles.composer}>
+          <View style={[styles.composer, ci.composer, { backgroundColor: c.surface }]}>
             <TextInput
-              style={[styles.input, styles.flex]}
+              style={[ci.pillInput, styles.flex, { backgroundColor: c.surfaceContainerLow ?? c.field, color: c.onSurface, borderColor: c.divider }]}
               value={text}
               onChangeText={setText}
-              placeholder="Write a message"
+              placeholder="Write a message..."
               placeholderTextColor={c.outline}
               maxLength={2000}
               multiline
             />
             {text.trim() ? (
-              <TouchableOpacity onPress={send} disabled={sending} accessibilityRole="button">
-                <Text style={[styles.link, sending && styles.dim]}>Send</Text>
+              <TouchableOpacity onPress={send} disabled={sending} accessibilityRole="button" accessibilityLabel="Send message" style={[ci.goldBtn, sending && styles.dim]}>
+                <MaterialIcons name="send" size={20} color="#201C00" />
               </TouchableOpacity>
             ) : (
               <TouchableOpacity
@@ -400,8 +413,9 @@ export const ChatThreadScreen: React.FC<ThreadProps> = ({ navigation, route }) =
                 disabled={sending}
                 accessibilityRole="button"
                 accessibilityLabel="Record a voice note"
+                style={[ci.goldBtn, sending && styles.dim]}
               >
-                <Text style={[styles.link, sending && styles.dim]}>🎤 Voice</Text>
+                <MaterialIcons name="mic" size={20} color="#201C00" />
               </TouchableOpacity>
             )}
           </View>
