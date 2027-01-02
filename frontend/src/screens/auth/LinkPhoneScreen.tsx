@@ -244,9 +244,6 @@ export const LinkPhoneScreen: React.FC<LinkPhoneScreenProps> = ({
               <Text style={styles.primaryButtonText}>
                 {loading ? 'Sending…' : 'Send Code'}
               </Text>
-              {!loading && (
-                <Ionicons name="arrow-forward" size={scaleFont(16)} color={authTokens.colors.buttonPrimaryText} />
-              )}
             </TouchableOpacity>
 
             <View style={styles.noteRow}>

@@ -477,9 +477,6 @@ export const SignupScreen: React.FC<SignupScreenProps> = ({
             <Text style={styles.primaryButtonText} maxFontSizeMultiplier={1.15}>
               {loading ? 'Creating account…' : 'Create Account'}
             </Text>
-            {!loading && (
-              <Ionicons name="arrow-forward" size={scaleFont(18)} color={authTokens.colors.buttonPrimaryText} />
-            )}
           </TouchableOpacity>
           {powSlow && (
             <Text testID="pow-slow-hint" style={styles.powSlowHint} accessibilityLiveRegion="polite">

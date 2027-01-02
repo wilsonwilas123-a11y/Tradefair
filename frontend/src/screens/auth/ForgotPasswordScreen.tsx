@@ -9,7 +9,6 @@ import CountryPicker, {
 } from 'react-native-country-picker-modal';
 import { AnimatedInput } from '@components/common';
 import { useAuthTokens, type AuthTokens } from '@theme/auth-tokens';
-import { useResponsive } from '@utils/scaling';
 import { AuthLayout } from './AuthLayout';
 import { goBackSafe } from './authBack';
 
@@ -33,7 +32,6 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
 }) => {
   const authTokens = useAuthTokens();
   const styles = makeStyles(authTokens);
-  const { scaleFont } = useResponsive();
   const [mode, setMode] = useState<'phone' | 'email'>('phone');
   const [identifier, setIdentifier] = useState('');
   const [identifierError, setIdentifierError] = useState<string | undefined>(undefined);
@@ -285,9 +283,6 @@ export const ForgotPasswordScreen: React.FC<ForgotPasswordScreenProps> = ({
             <Text style={styles.primaryButtonText}>
               {loading ? 'Sending…' : 'Send Reset Code'}
             </Text>
-            {!loading && (
-              <Ionicons name="arrow-forward" size={scaleFont(16)} color={authTokens.colors.buttonPrimaryText} />
-            )}
           </TouchableOpacity>
         </View>
         )}

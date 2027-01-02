@@ -327,9 +327,6 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             <Text style={styles.primaryButtonText}>
               {loading ? 'Signing in…' : 'Sign In to TradeFair'}
             </Text>
-            {!loading && (
-              <Ionicons name="arrow-forward" size={scaleFont(16)} color={authTokens.colors.buttonPrimaryText} />
-            )}
           </TouchableOpacity>
           {powSlow && (
             <Text testID="pow-slow-hint" style={styles.powSlowHint} accessibilityLiveRegion="polite">
